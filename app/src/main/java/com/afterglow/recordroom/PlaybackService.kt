@@ -1,0 +1,100 @@
+package com.afterglow.recordroom
+
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.BaseAudioProcessor
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.abs
+import kotlin.math.sqrt
+
+/** PCM observer: reads decoded playback only; no microphone or recording permission. */
+object AudioPulse {
+    @Volatile var energy: Float = 0f
+    @Volatile var bass: Float = 0f
+    @Volatile var beat: Float = 0f
+}
+
+@UnstableApi
+private class PulseProcessor : BaseAudioProcessor() {
+    private var low = 0f
+    private var baseline = .02f
+    private var envelope = 0f
+
+    override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
+        return if (inputAudioFormat.encoding == C.ENCODING_PCM_16BIT) inputAudioFormat
+        else AudioProcessor.AudioFormat.NOT_SET
+    }
+
+    override fun queueInput(inputBuffer: ByteBuffer) {
+        val read = inputBuffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+        var total = 0.0
+        var bassTotal = 0.0
+        var n = 0
+        while (read.remaining() >= 2) {
+            val x = read.short / 32768f
+            low += .025f * (x - low)
+            total += (x * x).toDouble()
+            bassTotal += abs(low).toDouble()
+            n++
+        }
+        if (n > 0) {
+            val rms = sqrt(total / n).toFloat()
+            val b = (bassTotal / n).toFloat()
+            baseline = baseline * .96f + b * .04f
+            val hit = ((b - baseline * 1.18f) * 30f).coerceIn(0f, 1f)
+            envelope = maxOf(hit, envelope * .86f)
+            AudioPulse.energy = (rms * 3.8f).coerceIn(0f, 1f)
+            AudioPulse.bass = (b * 7f).coerceIn(0f, 1f)
+            AudioPulse.beat = envelope
+        }
+        replaceOutputBuffer(inputBuffer.remaining()).put(inputBuffer).flip()
+    }
+
+    override fun onFlush() { low = 0f; baseline = .02f; envelope = 0f; AudioPulse.energy = 0f; AudioPulse.beat = 0f }
+    override fun onReset() { onFlush() }
+}
+
+@UnstableApi
+class PlaybackService : MediaSessionService() {
+    private var session: MediaSession? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        val factory = object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(
+                context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean
+            ): AudioSink = DefaultAudioSink.Builder(context)
+                .setAudioProcessors(arrayOf(PulseProcessor()))
+                .setEnableFloatOutput(false)
+                .setEnableAudioTrackPlaybackParams(false)
+                .build()
+        }
+        val player = ExoPlayer.Builder(this, factory)
+            .setAudioAttributes(AudioAttributes.DEFAULT, true)
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+        val activity = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        session = MediaSession.Builder(this, player).setSessionActivity(activity).build()
+    }
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
+
+    override fun onDestroy() {
+        session?.let { it.player.release(); it.release() }
+        session = null
+        super.onDestroy()
+    }
+}

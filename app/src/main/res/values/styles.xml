@@ -1,0 +1,9 @@
+<resources>
+    <style name="Theme.Afterglow" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowBackground">#151117</item>
+        <item name="android:colorAccent">#F1B7A5</item>
+    </style>
+</resources>

@@ -1,0 +1,198 @@
+package com.afterglow.recordroom
+
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlin.math.*
+
+val Ink = Color(0xfffcf7f3)
+val Muted = Color(0xffc2b8bc)
+val Accent = Color(0xfff1b7a5)
+val Night = Color(0xff121016)
+
+fun Modifier.glass(radius: Int = 26, strength: Float = 1f): Modifier {
+    val shape = RoundedCornerShape(radius.dp)
+    return this.clip(shape)
+        .background(Brush.linearGradient(listOf(Color.White.copy(alpha=.09f*strength),Color.White.copy(alpha=.025f*strength),Color.White.copy(alpha=.06f*strength))))
+        .drawWithContent {
+            drawContent()
+            val corner=radius.dp.toPx()
+            // Thin, directional curved highlights keep the glyph on a separate sharp layer.
+            drawRoundRect(
+                Brush.verticalGradient(listOf(Color.White.copy(alpha=.22f*strength),Color.Transparent,Color.White.copy(alpha=.11f*strength))),
+                cornerRadius=CornerRadius(corner,corner),style=Stroke(.75.dp.toPx())
+            )
+        }
+        .border(1.dp,Brush.verticalGradient(listOf(Color.White.copy(alpha=.20f*strength),Color.White.copy(alpha=.045f*strength),Color.White.copy(alpha=.095f*strength))),shape)
+}
+
+@Composable
+fun GlassIcon(icon: ImageVector, label:String, modifier:Modifier=Modifier, selected:Boolean=false,
+    size:Int=44, onClick:()->Unit) {
+    val interaction=remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(if(pressed).955f else 1f,spring(dampingRatio=.65f,stiffness=Spring.StiffnessMedium),label="glass press")
+    Box(modifier.size(size.dp).graphicsLayer { scaleX=scale;scaleY=scale }.glass(size/2,if(selected)1.35f else .82f)
+        .clickable(interactionSource=interaction,indication=null,role=Role.Button,onClick=onClick),contentAlignment=Alignment.Center) {
+        Icon(icon,label,tint=if(selected)Accent else Ink,modifier=Modifier.size(if(size>52)30.dp else 22.dp))
+    }
+}
+
+@Composable
+fun ProviderIcon(source: Source, modifier: Modifier = Modifier, color:Color=Ink) {
+    if(source==Source.LOCAL){ Icon(RecordIcons.Note,source.label,modifier,tint=color); return }
+    if(source==Source.BOTH) {
+        Row(modifier,verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.Center) {
+            ProviderIcon(Source.SPOTIFY,Modifier.size(15.dp),color)
+            Spacer(Modifier.width(2.dp)); ProviderIcon(Source.YOUTUBE,Modifier.size(15.dp),color)
+        }; return
+    }
+    Icon(
+        if(source==Source.SPOTIFY)RecordIcons.Spotify else RecordIcons.YouTube,
+        source.label, modifier, tint=color
+    )
+}
+
+@Composable
+fun Cover(record:Record,modifier:Modifier=Modifier, description:String?=null, scale:ContentScale=ContentScale.Crop) {
+    if(record.art!=0) {
+        Image(painterResource(record.art),description,modifier,contentScale=scale);return
+    }
+    val context=LocalContext.current
+    val bitmap by produceState<ImageBitmap?>(null,record.artUri) {
+        value=withContext(Dispatchers.IO) { runCatching {
+            record.artUri?.let { uri ->
+                val parsed=Uri.parse(uri)
+                val opts=BitmapFactory.Options().apply { inJustDecodeBounds=true }
+                context.contentResolver.openInputStream(parsed)?.use { BitmapFactory.decodeStream(it,null,opts) }
+                var sample=1
+                while(max(opts.outWidth,opts.outHeight)/sample>1200) sample*=2
+                opts.inJustDecodeBounds=false;opts.inSampleSize=sample
+                context.contentResolver.openInputStream(parsed)?.use { BitmapFactory.decodeStream(it,null,opts)?.asImageBitmap() }
+            }
+        }.getOrNull() }
+    }
+    val art=bitmap
+    if(art!=null)Image(art,description,modifier,contentScale=scale)
+    else Box(modifier.background(Brush.linearGradient(record.colors.ifEmpty { listOf(Night,Night) }.let { if(it.size==1)it+Night else it })),contentAlignment=Alignment.Center){Icon(RecordIcons.Album,description,tint=Ink.copy(alpha=.6f),modifier=Modifier.fillMaxSize(.30f))}
+}
+
+@Composable
+fun FluidAtmosphere(record:Record, active:Boolean, modifier:Modifier=Modifier) {
+    // Smooth continuous advection of cover colors; the audio envelope only perturbs the motion.
+    val transition=rememberInfiniteTransition(label="fluid")
+    val phase by transition.animateFloat(0f,(PI*2).toFloat(),infiniteRepeatable(tween(26000,easing=LinearEasing)),label="flow")
+    var smoothed by remember { mutableFloatStateOf(0f) }
+    var impulse by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(active) {
+        var last=0L
+        while(true) withFrameNanos { now ->
+            val dt=if(last==0L).016f else ((now-last)/1e9f).coerceIn(.001f,.06f)
+            last=now
+            val target=if(active)AudioPulse.energy*.4f+AudioPulse.beat*.6f else 0f
+            smoothed+=(target-smoothed)*(1-exp(-dt*3.5f))
+            impulse+=(smoothed-impulse)*(1-exp(-dt*1.7f))
+        }
+    }
+    val colors=record.colors.ifEmpty { listOf(Color(0xff746b7b)) }
+    Canvas(modifier.background(Color.Black)) {
+        val w=size.width;val h=size.height;val span=max(w,h)
+        colors.take(12).forEachIndexed { i,c ->
+            val p=phase+(i*2.39996f)
+            val x=w*(.5f+(.36f+.07f*impulse)*sin(p+i*.37f))
+            val y=h*(.31f+.24f*cos(p*1.0f+i*.8f))
+            val radius=span*(.38f+.11f*sin(p+i)+smoothed*.13f)
+            drawRect(Brush.radialGradient(listOf(c.copy(alpha=.44f+smoothed*.13f),c.copy(alpha=.11f),Color.Transparent),Offset(x,y),radius))
+        }
+        drawRect(Brush.verticalGradient(listOf(Color.Black.copy(alpha=.10f),Color.Black.copy(alpha=.12f),Color.Black.copy(alpha=.79f),Color.Black),0f,h))
+    }
+}
+
+@Composable
+fun Vinyl(record: Record, spinning:Boolean, modifier:Modifier=Modifier, glow:Boolean=false) {
+    var rotation by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(spinning) {
+        if(spinning) {
+            var last=0L
+            while(true)withFrameNanos { now ->
+                if(last!=0L) rotation=(rotation+(now-last)/1e9f*18f)%360f
+                last=now
+            }
+        }
+    }
+    Box(modifier.aspectRatio(1f),contentAlignment=Alignment.Center) {
+        if(glow) Box(Modifier.fillMaxSize().clip(CircleShape).background(Brush.radialGradient(listOf(record.colors.maxByOrNull { it.luminance() }!!.copy(alpha=.45f),Color.Transparent))))
+        Canvas(Modifier.fillMaxSize(.965f)) {
+            val r=size.minDimension/2
+            drawCircle(Color(0xff111116))
+            drawCircle(Color(0xff302a33),r*.98f,style=Stroke(1.2.dp.toPx()))
+            for(i in 0..59) {
+                val radius=r*(.49f+i*.0082f)
+                drawCircle(if(i%3==0)Color(0xff343039) else Color(0xff201e25),radius,style=Stroke(.7.dp.toPx()))
+            }
+            rotate(rotation) {
+                drawCircle(Brush.sweepGradient(listOf(Color.Transparent,Color.White.copy(alpha=.12f),Color.Transparent,Color.Transparent,Color.White.copy(alpha=.13f),Color.Transparent)))
+            }
+        }
+        Cover(record,Modifier.fillMaxSize(.45f).clip(CircleShape).graphicsLayer { rotationZ=rotation })
+        Box(Modifier.size(7.dp).background(Color(0xff18151b),CircleShape).border(1.dp,Color.White.copy(alpha=.15f),CircleShape))
+    }
+}
+
+@Composable
+fun Eyebrow(text:String,color:Color=Accent) { Text(text,color=color,fontSize=10.sp,letterSpacing=1.5.sp,fontWeight=FontWeight.Medium) }
+@Composable
+fun Headline(text:String,size:Int=40,modifier:Modifier=Modifier) { Text(text,modifier,color=Ink,fontSize=size.sp,fontWeight=FontWeight.Light,letterSpacing=(-1.6).sp,lineHeight=(size+2).sp) }
+@Composable
+fun SourceBadge(source:Source) { Box(Modifier.size(40.dp).glass(20),contentAlignment=Alignment.Center){ProviderIcon(source,Modifier.size(22.dp))} }
+@Composable
+fun SourceRail(source:Source,onSource:(Source)->Unit) {
+    val list=listOf(Source.SPOTIFY,Source.YOUTUBE,Source.BOTH)
+    val offset by animateDpAsState((list.indexOf(source).coerceAtLeast(0)*44).dp, spring(dampingRatio=.76f, stiffness=Spring.StiffnessLow),label="source lens")
+    Box(Modifier.width(132.dp).height(40.dp).glass(20)) {
+        Box(Modifier.offset(x=offset).padding(3.dp).width(38.dp).fillMaxHeight().glass(19,1.6f))
+        Row(Modifier.fillMaxSize()) {
+            list.forEach { s ->
+                Box(Modifier.width(44.dp).fillMaxHeight().semantics { selected=source==s; contentDescription=s.label }.clickable(role=Role.Tab){onSource(s)},contentAlignment=Alignment.Center) {
+                    ProviderIcon(s,Modifier.size(if(s==Source.BOTH)34.dp else 21.dp),if(source==s)Ink else Ink.copy(alpha=.55f))
+                }
+            }
+        }
+    }
+}
