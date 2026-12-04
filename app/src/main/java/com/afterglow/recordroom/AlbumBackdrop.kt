@@ -40,7 +40,7 @@ private fun albumTones(record: Record, bottom: Color? = null): AlbumTones {
 private fun sampleCoverBottom(context: Context, record: Record): Color? = runCatching {
     fun decode(options: BitmapFactory.Options) = when {
         record.art != 0 -> BitmapFactory.decodeResource(context.resources, record.art, options)
-        record.artUri != null -> context.contentResolver.openInputStream(Uri.parse(record.artUri))?.use {
+        record.artUri != null -> openCoverStream(context, Uri.parse(record.artUri))?.use {
             BitmapFactory.decodeStream(it, null, options)
         }
         else -> null

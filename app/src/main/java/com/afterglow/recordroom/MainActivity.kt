@@ -8,6 +8,9 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
@@ -23,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
@@ -43,11 +47,24 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        hideStatusBar()
         setContent {
             MaterialTheme(colorScheme=darkColorScheme(background=Night,surface=Color(0xff251d27),onSurface=Ink,primary=Accent)) {
                 RecordRoom(room)
             }
         }
+    }
+
+    private fun hideStatusBar() {
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(WindowInsetsCompat.Type.statusBars())
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideStatusBar()
     }
 }
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalSharedTransitionApi::class)
@@ -58,6 +75,7 @@ fun RecordRoom(m:RoomModel) {
     val cover=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){ uri -> val record=coverFor; if(uri!=null && record!=null)m.setCover(record,uri) }
     val chooseCover:(Record)->Unit={ coverFor=it;cover.launch(arrayOf("image/*")) }
     var sheet by remember { mutableStateOf<String?>(null) }
+    var showAccountLogin by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(m.message) { m.message?.let { message=it; m.message=null } }
     LaunchedEffect(message) { if(message!=null) { delay(2800);message=null } }
@@ -104,7 +122,7 @@ fun RecordRoom(m:RoomModel) {
                             when(route) {
                                 Screen.HOME -> HomeScreen(m,{ sheet="About" })
                                 Screen.SEARCH -> SearchScreen(m)
-                                Screen.LIBRARY -> LibraryScreen(m,{ audio.launch(arrayOf("audio/*")) },{ sheet="Liked songs" })
+                                Screen.LIBRARY -> LibraryScreen(m,{ audio.launch(arrayOf("audio/*")) },{ sheet="Liked songs" },{ sheet="YouTube Music account" })
                                 Screen.LOADING -> LoadingScreen(m,artHandoff)
                                 Screen.ALBUM -> AlbumScreen(m,chooseCover,{ sheet=it })
                                 Screen.PLAYER -> PlayerScreen(m,chooseCover,{sheet=it})
@@ -142,6 +160,21 @@ fun RecordRoom(m:RoomModel) {
                 Column(Modifier.fillMaxWidth().padding(horizontal=22.dp).padding(bottom=28.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                     Headline(name,28)
                     when(name) {
+                        "YouTube Music account" -> {
+                            Text(if (m.youtubeAccountBusy) "Checking account…" else if (m.youtubeAccountConnected)
+                                m.youtubeAccountName ?: "Connected" else "Not connected", color=Ink, fontSize=17.sp)
+                            Text("Connect your account to personalize browsing and authenticate playback requests. Some tracks may still be unavailable.",
+                                color=Muted, fontSize=13.sp)
+                            m.youtubeAccountError?.let { Text(it, color=Accent, fontSize=13.sp) }
+                            if (m.youtubeAccountSaved) {
+                                TextButton(onClick=m::disconnectYoutubeAccount, enabled=!m.youtubeAccountBusy){Text("Disconnect account")}
+                            }
+                            if (!m.youtubeAccountConnected) {
+                                Button(onClick={sheet=null;showAccountLogin=true}, enabled=!m.youtubeAccountBusy, modifier=Modifier.fillMaxWidth()){
+                                    Text(if(m.youtubeAccountSaved) "Reconnect account" else "Sign in with Google")
+                                }
+                            }
+                        }
                         "Queue" -> (m.currentRecord?.tracks ?: emptyList()).forEachIndexed { i,t ->
                             Row(Modifier.fillMaxWidth().clickable { m.currentRecord?.let { m.play(it,i) };sheet=null }.padding(vertical=12.dp),verticalAlignment=Alignment.CenterVertically){
                                 Icon(if(i==m.trackIndex)RecordIcons.Equalizer else RecordIcons.Note,null,tint=Accent)
@@ -151,8 +184,8 @@ fun RecordRoom(m:RoomModel) {
                         "Liked songs" -> m.records.filter { it.id in m.liked }.forEach { record ->
                             RecordRow(record,"Saved record",{ sheet=null;m.open(record) })
                         }
-                        "Liner notes" -> Text(if(r.isDemo)"A record-room concept from the original Afterglow design. This sample catalog simulates music playback. Import your own audio on Your shelf to listen to actual music." else "Add artwork to your local track and make this record room your own.",color=Muted,lineHeight=23.sp)
-                        "About" -> Text("Afterglow / Record Room\nMusic, in your hands.\n\nAn offline prototype: the source badges and collection counts reproduce the HTML sample data. Spotify and YouTube Music are not yet connected. Import real audio from Your shelf.",color=Muted,lineHeight=24.sp)
+                        "Liner notes" -> Text(if(r.isDemo)"A record-room concept from the original Afterglow design. This sample catalog simulates music playback. Import your own audio on Your shelf to listen to actual music." else if(r.remoteKind!=null) "A record from the YouTube Music catalog. Playback uses the in-app player when a direct audio stream is available." else "Add artwork to your local track and make this record room your own.",color=Muted,lineHeight=23.sp)
+                        "About" -> Text("Afterglow / Record Room\nMusic, in your hands.\n\nYouTube Music browsing uses our own Kotlin client. Remote playback uses Media3 when a direct audio stream is available; Spotify is still sample data. Import local audio for native playback and cover-reactive atmosphere.",color=Muted,lineHeight=24.sp)
                         else -> {
                             Text(r.title+" · "+r.artist,color=Muted)
                             TextButton(onClick={m.toggleLike(r);sheet=null}){Text(if(r.id in m.liked)"Remove from your shelf" else "Save to your shelf")}
@@ -162,6 +195,10 @@ fun RecordRoom(m:RoomModel) {
                     }
                 }
             }
+        }
+        if (showAccountLogin) YouTubeLoginScreen(m) {
+            if (!m.youtubeAccountConnected) m.cancelYoutubeLogin()
+            showAccountLogin = false
         }
     }
 }
@@ -203,7 +240,7 @@ private fun MiniPlayer(m:RoomModel,r:Record) {
             Text(t.title,fontWeight=FontWeight.Medium,color=Ink,maxLines=1,overflow=TextOverflow.Ellipsis)
             Text(r.artist,fontSize=11.sp,color=Muted,maxLines=1,overflow=TextOverflow.Ellipsis)
         }
-        GlassIcon(if(m.playing)RecordIcons.Pause else RecordIcons.Play,"Play or pause",size=38,onClick=m::toggle)
+        GlassIcon(if(m.playing || m.buffering)RecordIcons.Pause else RecordIcons.Play,"Play or pause",size=38,onClick=m::toggle)
         Spacer(Modifier.width(5.dp));GlassIcon(RecordIcons.Next,"Next",size=38,onClick=m::next)
     }
 }
@@ -217,11 +254,22 @@ private fun Primary(label:String,icon:ImageVector=RecordIcons.Play,modifier:Modi
 }
 @Composable
 private fun HomeScreen(m:RoomModel,about:()->Unit) {
-    val r=m.demos.firstOrNull { m.source==Source.BOTH || it.source==m.source } ?:m.demos.first()
+    val live = m.remoteHome.firstOrNull { it.remoteKind == YouTubeKind.ALBUM }
+        ?: m.remoteHome.firstOrNull { it.remoteKind == YouTubeKind.PLAYLIST || it.remoteKind == YouTubeKind.SONG }
+    val r = if (m.includesYouTube) live ?: m.demos.firstOrNull { m.source == Source.BOTH && it.source == Source.SPOTIFY }
+            else m.demos.firstOrNull { it.source == m.source }
+    var retry by remember { mutableIntStateOf(0) }
+    LaunchedEffect(m.source, m.youtubeAccountRevision, retry) { if (m.includesYouTube) m.loadRemoteHome() }
     val liked=m.records.filter { it.id in m.liked }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=20.dp),verticalArrangement=Arrangement.spacedBy(13.dp)) {
         Spacer(Modifier.height(5.dp))
         Column { Eyebrow("THE LISTENING ROOM");Spacer(Modifier.height(4.dp));Headline("Music, in your hands.",29) }
+        if (m.includesYouTube && m.remoteHomeLoading) { LinearProgressIndicator(Modifier.fillMaxWidth(), color=Accent) }
+        if (m.includesYouTube && m.remoteHomeError != null) {
+            Text(m.remoteHomeError.orEmpty(), color=Muted, fontSize=13.sp)
+            TextButton(onClick={retry++}) { Text("Retry YouTube Music") }
+        }
+        if (r != null) {
         BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(1.43f).clickable{m.open(r)}) {
             val sleeve=maxWidth*.70f
             Vinyl(r,false,Modifier.align(Alignment.CenterEnd).width(maxWidth*.63f))
@@ -229,13 +277,22 @@ private fun HomeScreen(m:RoomModel,about:()->Unit) {
             Box(Modifier.align(Alignment.TopStart).padding(11.dp).glass(14).background(Color.Black.copy(alpha=.23f)).padding(horizontal=10.dp,vertical=8.dp)){Eyebrow("ON YOUR DECK",Ink)}
         }
         Column {
-            Eyebrow("ALBUM / "+r.genre.uppercase());Spacer(Modifier.height(2.dp));Headline(r.title,43)
+            Eyebrow((if(r.remoteKind != null) "YOUTUBE MUSIC / " else "DEMO / ")+r.genre.uppercase());Spacer(Modifier.height(2.dp));Headline(r.title,43)
             Text(r.artist,fontSize=18.sp,color=Muted)
         }
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(9.dp),verticalAlignment=Alignment.CenterVertically) {
-            Primary("Drop the needle",modifier=Modifier.weight(1f)){m.play(r)}
-            GlassIcon(RecordIcons.Heart,"Save album",selected=r.id in m.liked){m.toggleLike(r)}
-            GlassIcon(RecordIcons.More,"About this preview",onClick=about)
+            Primary("Play",modifier=Modifier.weight(1f)){m.play(r)}
+            GlassIcon(RecordIcons.Heart,"Save album",size=54,selected=r.id in m.liked){m.toggleLike(r)}
+            GlassIcon(RecordIcons.More,"About this preview",size=54,onClick=about)
+        }
+        } else if (!m.remoteHomeLoading && m.remoteHomeError == null) {
+            Text("No records found in this feed.", color=Muted)
+        }
+        if (m.includesYouTube && m.remoteHome.isNotEmpty()) {
+            Text("From YouTube Music",fontSize=23.sp,color=Ink,fontWeight=FontWeight.Medium)
+            m.remoteHome.filter { it.id != r?.id }.take(12).forEach { item ->
+                RecordRow(item,item.artist,{m.open(item)})
+            }
         }
         Spacer(Modifier.height(10.dp))
         Row(verticalAlignment=Alignment.CenterVertically){Text("Your shelf",fontSize=23.sp,color=Ink,fontWeight=FontWeight.Medium);Spacer(Modifier.weight(1f));Text("${12+liked.size} records",fontSize=13.sp,color=Muted)}
@@ -248,7 +305,7 @@ private fun HomeScreen(m:RoomModel,about:()->Unit) {
             Column(Modifier.weight(1f)) { Text("Late night collection",color=Ink,fontSize=14.sp);Text("Saved albums & playlists",color=Muted,fontSize=11.sp) }
             Icon(RecordIcons.Chevron,null,tint=Muted)
         }
-        Text("DEMO RECORD ROOM",fontSize=9.sp,letterSpacing=1.sp,color=Muted.copy(alpha=.7f))
+        Text(if(m.includesYouTube) "YOUTUBE MUSIC / SPOTIFY PREVIEW" else "DEMO RECORD ROOM",fontSize=9.sp,letterSpacing=1.sp,color=Muted.copy(alpha=.7f))
         Spacer(Modifier.height(8.dp))
     }
 }
@@ -257,7 +314,11 @@ private fun HomeScreen(m:RoomModel,about:()->Unit) {
 private fun SearchScreen(m:RoomModel) {
     var query by rememberSaveableString()
     var tab by remember { mutableIntStateOf(0) }
-    val filtered = m.demos.filter { (m.source==Source.BOTH||it.source==m.source) && (query.isBlank()||it.title.contains(query,true)||it.artist.contains(query,true)||it.tracks.any{t->t.title.contains(query,true)}) }
+    var retry by remember { mutableIntStateOf(0) }
+    val kind = listOf(YouTubeKind.ALBUM,YouTubeKind.ARTIST,YouTubeKind.PLAYLIST,YouTubeKind.SONG)[tab]
+    LaunchedEffect(query, tab, m.source, m.youtubeAccountRevision, retry) { delay(350); m.loadRemoteSearch(query, kind) }
+    val samples = m.demos.filter { (m.source==Source.BOTH||it.source==m.source) && it.source==Source.SPOTIFY && (query.isBlank()||it.title.contains(query,true)||it.artist.contains(query,true)||it.tracks.any{t->t.title.contains(query,true)}) }
+    val filtered = (if(m.includesYouTube) m.remoteSearch else emptyList()) + (if(tab!=3) samples else emptyList())
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
         Headline("Dig through\nsound.",43)
         Row(Modifier.fillMaxWidth().height(49.dp).glass(25).padding(horizontal=15.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -267,24 +328,29 @@ private fun SearchScreen(m:RoomModel) {
             if(query.isNotEmpty())IconButton(onClick={query=""}){Icon(RecordIcons.Close,"Clear query")}
         }
         BoxWithConstraints(Modifier.fillMaxWidth().height(40.dp).glass(22).padding(3.dp)) {
-            val width=maxWidth/3
+            val width=maxWidth/4
             val offset by animateDpAsState(width*tab,spring(dampingRatio=.8f,stiffness=Spring.StiffnessMediumLow),label="catalog")
             Box(Modifier.offset(x=offset).width(width).fillMaxHeight().glass(19,1.4f))
             Row(Modifier.fillMaxSize()) {
-                listOf("Albums","Artists","Playlists").forEachIndexed { i,label->Box(Modifier.weight(1f).fillMaxHeight().clickable{tab=i},contentAlignment=Alignment.Center){Text(label,fontSize=14.sp,color=if(tab==i)Ink else Muted)} }
+                listOf("Albums","Artists","Playlists","Songs").forEachIndexed { i,label->Box(Modifier.weight(1f).fillMaxHeight().clickable{tab=i},contentAlignment=Alignment.Center){Text(label,fontSize=14.sp,color=if(tab==i)Ink else Muted)} }
             }
         }
         Column {Eyebrow("RECORD WALL",Color(0xffc2e5dd));Text(if(query.isBlank())"New in the crate" else "Search results",fontSize=23.sp,color=Ink,fontWeight=FontWeight.Medium)}
-        if(filtered.isEmpty())Text("Nothing in this crate. Try another search.",Modifier.padding(vertical=30.dp),color=Muted)
+        if(m.includesYouTube && m.remoteSearchLoading) LinearProgressIndicator(Modifier.fillMaxWidth(), color=Accent)
+        if(m.includesYouTube && m.remoteSearchError != null) {
+            Text(m.remoteSearchError.orEmpty(),color=Muted,fontSize=13.sp)
+            TextButton(onClick={retry++}){Text("Retry YouTube Music")}
+        }
+        if(filtered.isEmpty() && !m.remoteSearchLoading && m.remoteSearchError==null)Text("Nothing in this crate. Try another search.",Modifier.padding(vertical=30.dp),color=Muted)
         else {
-            val arranged=if(query.isBlank()&&m.source==Source.BOTH)listOf(2,4,3,1,0,5).map{m.demos[it]} else filtered
-            val columns=listOf(arranged.filterIndexed{i,_->i<2||i==4},arranged.filterIndexed{i,_->i in 2..3||i==5})
+            val arranged=filtered
+            val columns=listOf(arranged.filterIndexed{i,_->i%2==0},arranged.filterIndexed{i,_->i%2==1})
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                 columns.forEachIndexed { col,list ->
                     Column(Modifier.weight(if(col==0)1.1f else 1f),verticalArrangement=Arrangement.spacedBy(12.dp)) {
                         list.forEachIndexed { i,r ->
-                            val title=when(tab){1->r.artist;2->r.title+" mix";else->r.title}
-                            val subtitle=when(tab){1->r.title;2->"Playlist";else->r.artist}
+                            val title=if(r.remoteKind!=null)r.title else when(tab){1->r.artist;2->r.title+" mix";else->r.title}
+                            val subtitle=if(r.remoteKind!=null)r.artist else when(tab){1->r.title;2->"Playlist";else->r.artist}
                             Box(Modifier.fillMaxWidth().height(if(i==0 && col==0)226.dp else if(i==0)123.dp else if(i==1 && col==0)116.dp else 171.dp).clip(RoundedCornerShape(17.dp)).clickable{m.open(r)}) {
                                 Cover(r,Modifier.fillMaxSize())
                                 Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent,Color.Transparent,Color.Black.copy(alpha=.74f)))))
@@ -298,18 +364,28 @@ private fun SearchScreen(m:RoomModel) {
                 }
             }
         }
-        Text("SAMPLE CATALOG  ·  NOT LIVE STREAMING",fontSize=9.sp,letterSpacing=1.sp,color=Muted)
+        if(m.includesYouTube && m.searchContinuation!=null && !m.remoteSearchLoading) TextButton(onClick=m::loadMoreRemote){Text("Load more results")}
+        Text(if(m.includesYouTube) "YOUTUBE MUSIC CATALOG" else "SPOTIFY SAMPLE CATALOG",fontSize=9.sp,letterSpacing=1.sp,color=Muted)
         Spacer(Modifier.height(5.dp))
     }
 }
 @Composable private fun rememberSaveableString():MutableState<String> = androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
 
 @Composable
-private fun LibraryScreen(m:RoomModel,importAudio:()->Unit,likedSongs:()->Unit) {
+private fun LibraryScreen(m:RoomModel,importAudio:()->Unit,likedSongs:()->Unit,account:()->Unit) {
     val liked=m.records.filter { it.id in m.liked }
     val collected=(m.demos.take(3)+liked).distinctBy { it.id }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=20.dp),verticalArrangement=Arrangement.spacedBy(15.dp)) {
         Column {Eyebrow("THE COLLECTION",Muted);Headline("Your shelf.",38);Text("Keep what moves you.",color=Muted,fontSize=15.sp)}
+        Row(Modifier.fillMaxWidth().height(64.dp).glass(20).clickable(onClick=account).padding(10.dp),verticalAlignment=Alignment.CenterVertically) {
+            Box(Modifier.size(45.dp).glass(22),contentAlignment=Alignment.Center){ProviderIcon(Source.YOUTUBE,Modifier.size(24.dp))}
+            Column(Modifier.weight(1f).padding(start=12.dp)) {
+                Text("YouTube Music account",color=Ink,fontSize=16.sp,fontWeight=FontWeight.Medium)
+                Text(if(m.youtubeAccountBusy)"Checking…" else if(m.youtubeAccountConnected)m.youtubeAccountName ?: "Connected" else "Sign in",
+                    color=Muted,fontSize=12.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+            }
+            Icon(RecordIcons.Chevron,"Manage YouTube Music account",tint=Ink)
+        }
         Row(Modifier.fillMaxWidth().height(64.dp).glass(20).clickable(onClick=likedSongs).padding(10.dp),verticalAlignment=Alignment.CenterVertically) {
             Box(Modifier.size(45.dp).glass(24,1.5f).background(Color(0xffad5670).copy(alpha=.25f),CircleShape),contentAlignment=Alignment.Center){Icon(RecordIcons.Heart,null,tint=Ink)}
             Column(Modifier.weight(1f).padding(start=12.dp)){Text("Liked songs",fontSize=18.sp,color=Ink,fontWeight=FontWeight.Medium);Text("${24+liked.size} songs · from your services",fontSize=12.sp,color=Muted)}
@@ -370,7 +446,7 @@ private fun LoadingScreen(m:RoomModel,artHandoff:Modifier) {
             Vinyl(r,true,Modifier.size(maxWidth*.63f).offset(x=60.dp*movement,y=(-36).dp*movement))
             Cover(r,Modifier.size(maxWidth*.635f).offset(x=(-50).dp*movement,y=35.dp*movement).then(artHandoff).clip(RoundedCornerShape(8.dp)))
         }
-        Spacer(Modifier.height(21.dp));Headline("Opening the sleeve…",34);Text("Getting the album ready for you.",color=Muted,fontSize=14.sp)
+        Spacer(Modifier.height(21.dp));Headline("Loading album…",34)
         Spacer(Modifier.height(25.dp))
         Box(Modifier.width(128.dp).height(30.dp).glass(15).padding(4.dp)){
             Box(Modifier.offset(x=78.dp*anim.value).width(42.dp).fillMaxHeight().glass(12,1.6f).background(Accent.copy(alpha=.14f)))
@@ -379,37 +455,60 @@ private fun LoadingScreen(m:RoomModel,artHandoff:Modifier) {
         Spacer(Modifier.weight(1f))
     }
 }
+private fun Modifier.albumScrollFade(scroll: ScrollState): Modifier =
+    this.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+        .drawWithContent {
+            drawContent()
+            val fade = min(52.dp.toPx(), size.height * .24f)
+            if (fade > 0f) {
+                val top = (scroll.value / fade).coerceIn(0f, 1f)
+                val bottom = ((scroll.maxValue - scroll.value) / fade).coerceIn(0f, 1f)
+                if (top > 0f || bottom > 0f) {
+                    val edge = fade / size.height
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            0f to Color.Black.copy(alpha = 1f - top),
+                            edge to Color.Black,
+                            (1f - edge) to Color.Black,
+                            1f to Color.Black.copy(alpha = 1f - bottom),
+                            startY = 0f,
+                            endY = size.height
+                        ),
+                        blendMode = BlendMode.DstIn
+                    )
+                }
+            }
+        }
+
 @Composable
 private fun AlbumScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->Unit) {
     val r=m.selected
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
+    val scroll=rememberScrollState()
+    Column(Modifier.fillMaxSize().padding(horizontal=20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
         DetailHeader(m,r){more("Album options")}
         Spacer(Modifier.height(100.dp))
-        Column {
-            Box(Modifier.glass(15).padding(horizontal=12.dp,vertical=7.dp)){Eyebrow("THE SLEEVE",Ink)}
-            Spacer(Modifier.height(6.dp));Headline(r.title,48)
-            Text(r.artist,fontSize=18.sp,color=Muted);Spacer(Modifier.height(7.dp))
-            Text(if(r.isDemo)"2026 · ${r.genre} · ${r.tracks.size} tracks" else "Local audio · ${r.tracks.size} track",fontSize=13.sp,color=Muted)
+        Column(verticalArrangement=Arrangement.spacedBy(5.dp)) {
+            Headline(r.title,43)
+            Text(r.artist,fontSize=18.sp,color=Muted)
         }
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(9.dp),verticalAlignment=Alignment.CenterVertically) {
-            Primary("Play this album",modifier=Modifier.weight(1f)){m.play(r)}
-            GlassIcon(RecordIcons.Heart,"Save record",selected=r.id in m.liked){m.toggleLike(r)}
-            GlassIcon(RecordIcons.Shuffle,"Shuffle album"){m.play(r,if(r.tracks.size>1)r.tracks.indices.random() else 0,true)}
+            GlassIcon(RecordIcons.Play,"Play album",size=54,selected=true){m.play(r)}
+            GlassIcon(RecordIcons.Heart,"Save record",size=54,selected=r.id in m.liked){m.toggleLike(r)}
+            GlassIcon(RecordIcons.Shuffle,"Shuffle album",size=54){m.play(r,if(r.tracks.size>1)r.tracks.indices.random() else 0,true)}
         }
-        r.tracks.chunked(2).forEachIndexed { side,tracks ->
-            Row(Modifier.padding(top=7.dp),verticalAlignment=Alignment.CenterVertically){Eyebrow(if(side==0)"SIDE A" else "SIDE B");Spacer(Modifier.weight(1f));Text(if(side==0)"First half" else "Second half",fontSize=12.sp,color=Muted)}
-            Column {
-                tracks.forEachIndexed { i,t->
-                    val index=side*2+i
-                    Row(Modifier.fillMaxWidth().height(53.dp).clickable { m.play(r,index) },verticalAlignment=Alignment.CenterVertically) {
-                        Text((index+1).toString().padStart(2,'0'),modifier=Modifier.width(34.dp),fontSize=12.sp,color=Accent)
-                        Column(Modifier.weight(1f)){Text(t.title,color=Ink,fontSize=16.sp,fontWeight=FontWeight.Medium,maxLines=1,overflow=TextOverflow.Ellipsis);Text(r.artist,fontSize=11.sp,color=Muted)}
-                        Text(time(t.seconds*1000L),fontSize=12.sp,color=Muted)
-                        IconButton(onClick={more("Album options")}){Icon(RecordIcons.More,"Track options",tint=Muted)}
-                    }
-                    HorizontalDivider(color=Ink.copy(alpha=.055f))
+        // Only the track viewport scrolls and fades. Header and album controls stay pinned.
+        Column(
+            Modifier.weight(1f).fillMaxWidth().albumScrollFade(scroll).verticalScroll(scroll)
+        ) {
+            r.tracks.forEachIndexed { index,t ->
+                Row(Modifier.fillMaxWidth().height(53.dp).clickable { m.play(r,index) },verticalAlignment=Alignment.CenterVertically) {
+                    Text((index+1).toString().padStart(2,'0'),modifier=Modifier.width(34.dp),fontSize=12.sp,color=Accent)
+                    Column(Modifier.weight(1f)){Text(t.title,color=Ink,fontSize=16.sp,fontWeight=FontWeight.Medium,maxLines=1,overflow=TextOverflow.Ellipsis);Text(r.artist,fontSize=11.sp,color=Muted)}
+                    IconButton(onClick={more("Album options")}){Icon(RecordIcons.More,"Track options",tint=Muted)}
                 }
+                if(index < r.tracks.lastIndex) HorizontalDivider(color=Ink.copy(alpha=.055f))
             }
+            if(r.remoteKind!=null && r.tracks.isEmpty()) Text("No tracks available.",color=Muted,fontSize=13.sp)
         }
         if(r.source==Source.LOCAL)Primary("Change cover art",RecordIcons.Image,Modifier.fillMaxWidth()){chooseCover(r)}
         Row(Modifier.fillMaxWidth().height(58.dp).glass(21).clickable{more("Liner notes")}.padding(horizontal=13.dp),verticalAlignment=Alignment.CenterVertically){
@@ -428,7 +527,7 @@ private fun PlayerScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->U
     val seek by rememberUpdatedState<(Float)->Unit>(m::seek)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=20.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(13.dp)) {
         DetailHeader(m,r){more("Album options")}
-        Eyebrow("NOW SPINNING",Ink)
+        Eyebrow(if(m.buffering) "BUFFERING…" else if(m.playing) "NOW SPINNING" else "PLAYER",Ink)
         Box(Modifier.widthIn(max=336.dp).fillMaxWidth().aspectRatio(1f),contentAlignment=Alignment.Center) {
             Cover(r,Modifier.fillMaxSize(.9f).clip(CircleShape).blur(38.dp))
             Vinyl(r,m.playing,Modifier.fillMaxSize(.965f),glow=true)
@@ -461,7 +560,7 @@ private fun PlayerScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->U
         Text("${time(m.position)}  /  ${time(m.duration)}",fontSize=13.sp,color=Accent)
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Eyebrow("SIDE ${if(m.trackIndex<2)"A" else "B"} / TRACK ${(m.trackIndex+1).toString().padStart(2,'0')}")
+                Eyebrow("TRACK ${(m.trackIndex+1).toString().padStart(2,'0')}")
                 Text(track.title,fontSize=41.sp,color=Ink,fontWeight=FontWeight.Light,letterSpacing=(-2).sp,maxLines=1,overflow=TextOverflow.Ellipsis)
                 Text(r.artist,color=Muted,fontSize=18.sp)
             }
@@ -470,17 +569,20 @@ private fun PlayerScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->U
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
             IconButton(onClick=m::toggleShuffle){Icon(RecordIcons.Shuffle,"Shuffle",tint=if(m.shuffle)Accent else Ink)}
             IconButton(onClick=m::previous){Icon(RecordIcons.Previous,"Previous",modifier=Modifier.size(29.dp),tint=Ink)}
-            GlassIcon(if(m.playing)RecordIcons.Pause else RecordIcons.Play,if(m.playing)"Pause" else "Play",size=68,selected=m.playing,onClick=m::toggle)
+            GlassIcon(if(m.playing || m.buffering)RecordIcons.Pause else RecordIcons.Play,if(m.playing || m.buffering)"Pause" else "Play",size=68,selected=m.playing || m.buffering,onClick=m::toggle)
             IconButton(onClick=m::next){Icon(RecordIcons.Next,"Next",modifier=Modifier.size(29.dp),tint=Ink)}
             IconButton(onClick=m::toggleRepeat){Icon(RecordIcons.Repeat,"Repeat",tint=if(m.repeat)Accent else Ink)}
         }
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Eyebrow(if(r.isDemo)"LYRICS" else "LOCAL AUDIO")
+                Eyebrow(if(r.isDemo)"LYRICS" else if(r.remoteKind!=null)"YOUTUBE MUSIC" else "LOCAL AUDIO")
                 Text(if(r.isDemo)"The night comes folding in…" else "From your record shelf",fontSize=17.sp,color=Ink,maxLines=1,overflow=TextOverflow.Ellipsis)
                 Text(if(r.isDemo)"We leave the noise behind." else "Cover-reactive atmosphere",fontSize=15.sp,color=Muted,maxLines=1)
             }
             Text("Queue",Modifier.glass(22).clickable{more("Queue")}.padding(horizontal=18.dp,vertical=11.dp),color=Ink,fontSize=13.sp)
+        }
+        if(r.remoteKind!=null) TextButton(onClick={more("YouTube Music account")}) {
+            Text(if(m.youtubeAccountConnected)"YouTube Music account" else "Connect YouTube Music")
         }
         if(r.source==Source.LOCAL)TextButton(onClick={chooseCover(r)}){Text("Change cover artwork")}
         Spacer(Modifier.height(10.dp))

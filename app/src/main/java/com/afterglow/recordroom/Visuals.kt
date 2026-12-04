@@ -100,11 +100,11 @@ fun Cover(record:Record,modifier:Modifier=Modifier, description:String?=null, sc
             record.artUri?.let { uri ->
                 val parsed=Uri.parse(uri)
                 val opts=BitmapFactory.Options().apply { inJustDecodeBounds=true }
-                context.contentResolver.openInputStream(parsed)?.use { BitmapFactory.decodeStream(it,null,opts) }
+                openCoverStream(context, parsed)?.use { BitmapFactory.decodeStream(it,null,opts) }
                 var sample=1
                 while(max(opts.outWidth,opts.outHeight)/sample>1200) sample*=2
                 opts.inJustDecodeBounds=false;opts.inSampleSize=sample
-                context.contentResolver.openInputStream(parsed)?.use { BitmapFactory.decodeStream(it,null,opts)?.asImageBitmap() }
+                openCoverStream(context, parsed)?.use { BitmapFactory.decodeStream(it,null,opts)?.asImageBitmap() }
             }
         }.getOrNull() }
     }

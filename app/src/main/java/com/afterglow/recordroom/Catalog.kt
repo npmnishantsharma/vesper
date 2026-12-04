@@ -11,7 +11,8 @@ data class Record(
     val id: String, val title: String, val artist: String, val source: Source, val genre: String,
     val art: Int = 0, val artUri: String? = null, val tracks: List<Track>,
     val colors: List<Color> = listOf(Color(0xffadacba), Color(0xff574c57), Color(0xff252126)),
-    val isDemo: Boolean = false
+    val isDemo: Boolean = false, val remoteKind: YouTubeKind? = null,
+    val remoteId: String? = null, val remoteParams: String? = null
 ) {
     fun artworkUri(context: Context): Uri? = when {
         artUri != null -> Uri.parse(artUri)

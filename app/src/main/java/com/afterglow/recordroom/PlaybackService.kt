@@ -8,6 +8,12 @@ import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
@@ -81,7 +87,22 @@ class PlaybackService : MediaSessionService() {
                 .setEnableAudioTrackPlaybackParams(false)
                 .build()
         }
+        val youtube = InnerTubeClient(applicationContext)
+        val http = DefaultHttpDataSource.Factory().setUserAgent(youtube.agent)
+            .setConnectTimeoutMs(10000).setReadTimeoutMs(15000)
+        val sources = ResolvingDataSource.Factory(
+            DefaultDataSource.Factory(this, http), RemoteAudioResolver(youtube)
+        )
         val player = ExoPlayer.Builder(this, factory)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(sources).setLoadErrorHandlingPolicy(
+                object : DefaultLoadErrorHandlingPolicy() {
+                    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+                        if (generateSequence<Throwable>(loadErrorInfo.exception) { it.cause }
+                                .any { it is RemoteAudioUnavailable }) return C.TIME_UNSET
+                        return super.getRetryDelayMsFor(loadErrorInfo)
+                    }
+                }
+            ))
             .setAudioAttributes(AudioAttributes.DEFAULT, true)
             .setHandleAudioBecomingNoisy(true)
             .build()

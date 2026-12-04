@@ -23,13 +23,21 @@ No network is required to acquire the artwork.
 - Listening room, record crate, your shelf, open sleeve, loading and now-spinning screens.
 - Monochrome provider switch only on Home and Search; a source badge on album/player.
 - Spring glass selection lenses, pressed-button motion, native shared artwork handoff.
-- Search and filtering, album sides, saved albums, queue, radial seeking, shuffle/repeat.
-- The original HTML catalog is simulated, including its display metadata, lyrics and
-  durations. Spotify and YouTube Music are not live integrations.
+- Search and filtering, fixed album controls and a scrolling track list, saved albums, queue, radial seeking, shuffle/repeat.
+- Native YouTube Music provider in the existing app package: public client bootstrap, visitor context, home, album/artist/playlist details, filtered search, continuation pages and remote thumbnails. The internal API is undocumented and availability can change. Playback resolves provider-returned direct audio URLs inside Media3, without external app handoff. Tracks without a supported direct stream report a playback error; live availability is not guaranteed. Spotify remains sample data.
 - Import music from the phone in Your shelf: embedded cover extraction, custom
   artwork, persisted file access, actual Media3 playback, background media session,
   and a cover-derived fluid atmosphere affected by decoded PCM bass/energy.
 - The glass finish uses native Compose gradients and specular edges, not the web
   SVG backdrop displacement renderer. The original HTML remains unchanged.
+
+## Connect a YouTube Music account
+
+Your shelf → YouTube Music account → Sign in with Google. The app opens Google's
+own sign-in page, then verifies the account through the Music account menu.
+Once connected, the app-private WebView session authenticates all Music-origin InnerTube requests, including browsing and playback;
+there is no password form, cookie import, external credential server, or credential
+backup. Disconnect clears this app's session. Google may block embedded sign-in
+or still decline direct audio streams; this integration does not bypass challenges.
 
 Minimum Android version: 8.0 (API 26).
