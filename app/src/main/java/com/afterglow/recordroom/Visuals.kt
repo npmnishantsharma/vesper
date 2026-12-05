@@ -95,18 +95,10 @@ fun Cover(record:Record,modifier:Modifier=Modifier, description:String?=null, sc
         Image(painterResource(record.art),description,modifier,contentScale=scale);return
     }
     val context=LocalContext.current
-    val bitmap by produceState<ImageBitmap?>(null,record.artUri) {
-        value=withContext(Dispatchers.IO) { runCatching {
-            record.artUri?.let { uri ->
-                val parsed=Uri.parse(uri)
-                val opts=BitmapFactory.Options().apply { inJustDecodeBounds=true }
-                openCoverStream(context, parsed)?.use { BitmapFactory.decodeStream(it,null,opts) }
-                var sample=1
-                while(max(opts.outWidth,opts.outHeight)/sample>1200) sample*=2
-                opts.inJustDecodeBounds=false;opts.inSampleSize=sample
-                openCoverStream(context, parsed)?.use { BitmapFactory.decodeStream(it,null,opts)?.asImageBitmap() }
-            }
-        }.getOrNull() }
+    val bitmap by key(record.artUri) {
+        produceState(CoverMemory.peek(record.artUri), record.artUri) {
+            value = CoverMemory.load(context, record.artUri)
+        }
     }
     val art=bitmap
     if(art!=null)Image(art,description,modifier,contentScale=scale)

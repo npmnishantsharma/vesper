@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Afterglow — Diagnostics</title>
+<link rel="stylesheet" href="/dashboard.css">
+<script defer src="/dashboard.js"></script>
+</head>
+<body>
+<aside class="sidebar">
+  <a class="brand" href="/"><span class="brand-mark">✳</span> afterglow<span class="accent">.</span></a>
+  <div class="side-caption">DEVELOPER CONSOLE</div>
+  <nav aria-label="Dashboard sections">
+    <a class="nav-item active" href="#overview"><span>◈</span> Overview</a>
+    <a class="nav-item" href="#reports"><span>≡</span> Error reports</a>
+    <a class="nav-item" href="#components"><span>▥</span> Components</a>
+  </nav>
+  <div class="side-bottom"><span class="small-dot"></span> Local development<br><small>Private diagnostics · Debug APK</small></div>
+</aside>
+<main id="overview">
+<header class="topbar"><div class="crumb">Workspace <span>/</span> Diagnostics</div><div id="connection" class="connection" role="status">Connecting…</div></header>
+<section class="page-title"><div><div class="eyebrow">OBSERVABILITY / AFTERGLOW</div><h1>Error monitor<span class="accent">.</span></h1><p>See what's going wrong across music, artwork and the app.</p></div><div class="actions"><label for="range" class="sr-only">Time range</label><select id="range"><option value="1h">Last hour</option><option value="24h" selected>Last 24 hours</option><option value="7d">Last 7 days</option><option value="all">All retained reports</option></select><button id="refresh">↻ Refresh</button></div></section>
+<div id="notice" class="notice" role="status" hidden></div>
+<section class="metrics" aria-label="Error summary">
+  <article class="metric"><span>Total reports</span><strong id="total">—</strong><small>Unique received events</small></article>
+  <article class="metric"><span>Playback</span><strong id="playback">—</strong><small>Stream &amp; player failures</small></article>
+  <article class="metric"><span>Artwork</span><strong id="artwork">—</strong><small>Image &amp; decoding failures</small></article>
+  <article class="metric"><span>App crashes</span><strong id="crashes">—</strong><small>Unhandled exceptions</small></article>
+</section>
+<section class="charts">
+ <article class="panel timeline"><div class="panel-head"><div><h2>Error activity</h2><p>Reports received over time</p></div><span class="muted small" id="range-label">Last 24 hours</span></div>
+ <svg id="chart" viewBox="0 0 680 214" role="img" aria-label="Error activity chart"></svg><div id="chart-empty" class="chart-empty" hidden>No reports in this time range.</div></article>
+ <article id="components" class="panel"><div class="panel-head"><div><h2>By component</h2><p>Select a component to filter reports</p></div></div><div id="breakdown" class="breakdown"></div></article>
+</section>
+<section class="panel operations"><div class="panel-head"><div><h2>Recurring issues</h2><p>Most frequent operations in this time range</p></div></div><div id="top-issues"></div></section>
+<section id="reports" class="panel reports">
+ <div class="panel-head"><div><h2>Error reports</h2><p id="result-count">Waiting for reports…</p></div><button id="live-toggle" aria-pressed="true">Pause live updates</button></div>
+ <div class="filters"><label for="component" class="sr-only">Component</label><select id="component"><option value="all">All components</option><option value="playback">Playback</option><option value="artwork">Artwork</option><option value="catalog">Catalog</option><option value="account">Account</option><option value="library">Library</option><option value="app">App</option></select><label class="search"><span>⌕</span><input id="query" placeholder="Search operation, exception or code" type="search" autocomplete="off"></label><button id="clear">Clear filters</button></div>
+ <div class="table-wrap"><table><thead><tr><th>Received</th><th>Component</th><th>Operation</th><th>Error type</th><th>Code</th><th>Details</th></tr></thead><tbody id="rows"></tbody></table></div>
+ <div id="empty" class="empty" hidden><div class="empty-icon">✳</div><strong>No matching reports</strong><p>New events will appear here automatically. Use the app's Send test report button to check delivery.</p></div>
+ <div class="pagination"><span id="page-label">—</span><div><button id="prev">Previous</button><button id="next">Next</button></div></div>
+</section>
+<footer><span>Sanitized events only · No account credentials or stream URLs</span><span id="updated">Not yet refreshed</span></footer>
+</main>
+<dialog id="details"><div class="dialog-head"><div><div class="eyebrow">EVENT DETAILS</div><h2 id="detail-title">Report</h2></div><button id="close-detail" aria-label="Close details">×</button></div><dl id="detail-fields"></dl><h3>App stack frames</h3><pre id="detail-frames"></pre><div class="dialog-actions"><button id="copy">Copy JSON</button><span id="copy-status" role="status"></span></div></dialog>
+</body></html>

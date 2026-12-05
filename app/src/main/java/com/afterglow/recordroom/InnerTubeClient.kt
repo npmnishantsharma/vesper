@@ -16,6 +16,8 @@ import java.util.Locale
 enum class YouTubeKind { SONG, ALBUM, ARTIST, PLAYLIST }
 data class YouTubePage(val records: List<Record>, val continuation: String? = null)
 
+private class CatalogHttpException(val status: Int) : IOException("YouTube Music returned HTTP $status")
+
 class InnerTubeClient(context: Context) {
     private val prefs = context.getSharedPreferences("youtube_public_context", Context.MODE_PRIVATE)
     private val session = YouTubeSession(context)
@@ -98,7 +100,7 @@ class InnerTubeClient(context: Context) {
                 connection.outputStream.use { it.write(bytes) }
             }
             val status = connection.responseCode
-            if (status !in 200..299) throw IOException("YouTube Music returned HTTP $status")
+            if (status !in 200..299) throw CatalogHttpException(status)
             return connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
         } finally { connection.disconnect() }
     }
@@ -106,6 +108,15 @@ class InnerTubeClient(context: Context) {
     private fun post(
         endpoint: String, arguments: JSONObject, continuation: String? = null,
         verifySession: Boolean = false
+    ): JSONObject = try {
+        postInternal(endpoint, arguments, continuation, verifySession)
+    } catch (error: Exception) {
+        ErrorReporter.report("catalog", endpoint.replace('/', '_'), error, (error as? CatalogHttpException)?.status)
+        throw error
+    }
+
+    private fun postInternal(
+        endpoint: String, arguments: JSONObject, continuation: String?, verifySession: Boolean
     ): JSONObject {
         val client = publicProfile()
         val ctx = JSONObject().put("client", JSONObject().apply {
@@ -209,11 +220,18 @@ class InnerTubeClient(context: Context) {
     internal fun resolveAudio(videoId: String): RemoteAudioStream {
         val doc = playerDocument(videoId)
         val status = doc.optJSONObject("playabilityStatus")?.optString("status")
-        if (status != "OK") throw RemoteAudioUnavailable(when (status) {
+        if (status != "OK") {
+            ErrorReporter.report("playback", when(status) {
+                "LOGIN_REQUIRED" -> "login_required"
+                "UNPLAYABLE" -> "unplayable"
+                else -> "provider_rejected"
+            })
+            throw RemoteAudioUnavailable(when (status) {
             "LOGIN_REQUIRED" -> "YouTube Music requires sign-in or verification before playback."
             "UNPLAYABLE" -> "YouTube Music marked this track as unavailable."
             else -> "This track is not available for playback."
-        })
+            })
+        }
         val data = doc.optJSONObject("streamingData")
             ?: throw RemoteAudioUnavailable("No audio stream was returned for this track.")
         val candidates = mutableListOf<DirectAudioFormat>()

@@ -10,6 +10,19 @@ import java.security.MessageDigest
 
 // Share a bounded thumbnail cache between the original cover, palette and album backdrop.
 internal fun openCoverStream(context: Context, uri: Uri): InputStream? {
+    return try {
+        openCoverStreamInternal(context, uri).also {
+            if (it == null) ErrorReporter.report("artwork", "open_cover_failed")
+        }
+    } catch (error: Exception) {
+        ErrorReporter.report("artwork", "open_cover_failed", error)
+        throw error
+    }
+}
+
+private val artworkLocks = Array(32) { Any() }
+
+private fun openCoverStreamInternal(context: Context, uri: Uri): InputStream? {
     if (uri.scheme != "https") return context.contentResolver.openInputStream(uri)
     val host = uri.host.orEmpty().lowercase()
     if (!(host == "i.ytimg.com" || host == "yt3.ggpht.com" || host.endsWith(".googleusercontent.com") ||
@@ -17,14 +30,24 @@ internal fun openCoverStream(context: Context, uri: Uri): InputStream? {
     val key = MessageDigest.getInstance("SHA-256").digest(uri.toString().toByteArray())
         .joinToString("") { "%02x".format(it) }
     val directory = File(context.cacheDir, "youtube_covers").apply { mkdirs() }
+    return synchronized(artworkLocks[(key.hashCode() and Int.MAX_VALUE) % artworkLocks.size]) {
+        cachedRemoteCover(uri, directory, key)
+    }
+}
+
+private fun cachedRemoteCover(uri: Uri, directory: File, key: String): InputStream? {
     val saved = File(directory, key)
-    if (saved.isFile && saved.length() > 0) return saved.inputStream()
+    if (saved.isFile && saved.length() > 0) { saved.setLastModified(System.currentTimeMillis()); return saved.inputStream() }
     val temp = File.createTempFile("cover-", ".tmp", directory)
     val conn = URL(uri.toString()).openConnection() as HttpURLConnection
     try {
         conn.connectTimeout = 8000; conn.readTimeout = 10000
         conn.instanceFollowRedirects = false
-        if (conn.responseCode != 200 || conn.contentType?.startsWith("image/") != true) return null
+        val status = conn.responseCode
+        if (status != 200 || conn.contentType?.startsWith("image/") != true) {
+            ErrorReporter.report("artwork", "http_cover_failed", code=status)
+            return null
+        }
         conn.inputStream.use { input ->
             temp.outputStream().use { output ->
                 val buffer = ByteArray(16384); var size = 0L

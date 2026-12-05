@@ -41,3 +41,68 @@ backup. Disconnect clears this app's session. Google may block embedded sign-in
 or still decline direct audio streams; this integration does not bypass challenges.
 
 Minimum Android version: 8.0 (API 26).
+
+
+## Local development error reporting
+
+The debug APK automatically queues sanitized reports for playback, artwork,
+catalog, account, library and uncaught app failures. Release builds do not
+enable the reporter. No music titles, queries, user identifiers, exception
+messages, cookies, URLs, request bodies, or authorization headers are included.
+Reports contain only a random event ID, component, operation, exception type,
+optional numeric error code, project-only stack frames, Android SDK and app
+version. The device retains at most 64 pending reports in its private no-backup
+directory; duplicate failures are throttled for 60 seconds. Failed deliveries
+retry while the process is running; an uncaught crash is saved for the next
+launch. The server retains the latest 5,000 unique reports.
+
+On the computer running ADB, from a local copy of this repository:
+
+```sh
+python3 diagnostics/server.py
+```
+
+In a separate terminal on the same computer, with your Android phone connected:
+
+```sh
+adb reverse tcp:8765 tcp:8765
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+Use the Spotlight card's About menu → Send test report, or reproduce an error.
+The server prints reports as they arrive and stores them in
+`diagnostics/errors.sqlite3`. To read the latest reports:
+
+```sh
+python3 diagnostics/server.py --recent 20
+```
+
+Stop the server with Ctrl+C, remove the forwarding with
+`adb reverse --remove tcp:8765`, or install a release build to disable
+reporting. This is a loopback-only developer service, not a public telemetry
+endpoint. For a remote workspace, run the Python script on the ADB host or use
+a private tunnel; do not publicly expose the unauthenticated endpoint.
+Test the receiver with `cd diagnostics && python3 -m unittest -v`.
+
+
+### Diagnostics dashboard in GitHub Codespaces
+
+Start the receiver and dashboard together from the Codespaces terminal:
+
+```sh
+python3 diagnostics/server.py
+```
+
+Open the **Ports** panel in VS Code, forward port **8765** if it is not
+already listed, keep its visibility **Private**, and open the forwarded
+address in your browser. The dashboard at / provides received-report totals,
+playback/artwork/crash counts, a time chart, component breakdown, recurring
+operations, searchable and paginated reports, and inspectable stack frames.
+It refreshes every five seconds and supports pausing updates.
+
+The Android app still uses the existing /v1/errors receiver and ADB reverse
+plus private Codespaces forwarding; the dashboard does not require an APK
+rebuild. For a USB-connected Android phone, forward the Codespace port to
+the ADB host using `gh codespace ports forward 8765:8765`, then use
+`adb reverse tcp:8765 tcp:8765` on that host. Keep both connections active.
+No public port or external analytics service is needed.

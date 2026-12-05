@@ -185,7 +185,16 @@ fun RecordRoom(m:RoomModel) {
                             RecordRow(record,"Saved record",{ sheet=null;m.open(record) })
                         }
                         "Liner notes" -> Text(if(r.isDemo)"A record-room concept from the original Afterglow design. This sample catalog simulates music playback. Import your own audio on Your shelf to listen to actual music." else if(r.remoteKind!=null) "A record from the YouTube Music catalog. Playback uses the in-app player when a direct audio stream is available." else "Add artwork to your local track and make this record room your own.",color=Muted,lineHeight=23.sp)
-                        "About" -> Text("Afterglow / Record Room\nMusic, in your hands.\n\nYouTube Music browsing uses our own Kotlin client. Remote playback uses Media3 when a direct audio stream is available; Spotify is still sample data. Import local audio for native playback and cover-reactive atmosphere.",color=Muted,lineHeight=24.sp)
+                        "About" -> {
+                            Text("Afterglow / Record Room\nMusic, in your hands.\n\nYouTube Music browsing uses our own Kotlin client. Remote playback uses Media3 when a direct audio stream is available; Spotify is still sample data. Import local audio for native playback and cover-reactive atmosphere.",color=Muted,lineHeight=24.sp)
+                            if (BuildConfig.DEBUG) {
+                                Text("Development diagnostics: only sanitized error types and code locations are sent to your local server.",color=Muted,fontSize=12.sp)
+                                TextButton(onClick={
+                                    ErrorReporter.report("app","test_report")
+                                    m.message="Diagnostic test queued."
+                                }) { Text("Send test report") }
+                            }
+                        }
                         else -> {
                             Text(r.title+" · "+r.artist,color=Muted)
                             TextButton(onClick={m.toggleLike(r);sheet=null}){Text(if(r.id in m.liked)"Remove from your shelf" else "Save to your shelf")}
@@ -253,120 +262,71 @@ private fun Primary(label:String,icon:ImageVector=RecordIcons.Play,modifier:Modi
     }
 }
 @Composable
-private fun HomeScreen(m:RoomModel,about:()->Unit) {
-    val live = m.remoteHome.firstOrNull { it.remoteKind == YouTubeKind.ALBUM }
-        ?: m.remoteHome.firstOrNull { it.remoteKind == YouTubeKind.PLAYLIST || it.remoteKind == YouTubeKind.SONG }
-    val r = if (m.includesYouTube) live ?: m.demos.firstOrNull { m.source == Source.BOTH && it.source == Source.SPOTIFY }
-            else m.demos.firstOrNull { it.source == m.source }
-    var retry by remember { mutableIntStateOf(0) }
-    LaunchedEffect(m.source, m.youtubeAccountRevision, retry) { if (m.includesYouTube) m.loadRemoteHome() }
-    val liked=m.records.filter { it.id in m.liked }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=20.dp),verticalArrangement=Arrangement.spacedBy(13.dp)) {
-        Spacer(Modifier.height(5.dp))
-        Column { Eyebrow("THE LISTENING ROOM");Spacer(Modifier.height(4.dp));Headline("Music, in your hands.",29) }
-        if (m.includesYouTube && m.remoteHomeLoading) { LinearProgressIndicator(Modifier.fillMaxWidth(), color=Accent) }
-        if (m.includesYouTube && m.remoteHomeError != null) {
-            Text(m.remoteHomeError.orEmpty(), color=Muted, fontSize=13.sp)
-            TextButton(onClick={retry++}) { Text("Retry YouTube Music") }
-        }
-        if (r != null) {
-        BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(1.43f).clickable{m.open(r)}) {
-            val sleeve=maxWidth*.70f
-            Vinyl(r,false,Modifier.align(Alignment.CenterEnd).width(maxWidth*.63f))
-            Cover(r,Modifier.size(sleeve).align(Alignment.CenterStart).clip(RoundedCornerShape(8.dp)),"Open ${r.title}")
-            Box(Modifier.align(Alignment.TopStart).padding(11.dp).glass(14).background(Color.Black.copy(alpha=.23f)).padding(horizontal=10.dp,vertical=8.dp)){Eyebrow("ON YOUR DECK",Ink)}
-        }
-        Column {
-            Eyebrow((if(r.remoteKind != null) "YOUTUBE MUSIC / " else "DEMO / ")+r.genre.uppercase());Spacer(Modifier.height(2.dp));Headline(r.title,43)
-            Text(r.artist,fontSize=18.sp,color=Muted)
-        }
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(9.dp),verticalAlignment=Alignment.CenterVertically) {
-            Primary("Play",modifier=Modifier.weight(1f)){m.play(r)}
-            GlassIcon(RecordIcons.Heart,"Save album",size=54,selected=r.id in m.liked){m.toggleLike(r)}
-            GlassIcon(RecordIcons.More,"About this preview",size=54,onClick=about)
-        }
-        } else if (!m.remoteHomeLoading && m.remoteHomeError == null) {
-            Text("No records found in this feed.", color=Muted)
-        }
-        if (m.includesYouTube && m.remoteHome.isNotEmpty()) {
-            Text("From YouTube Music",fontSize=23.sp,color=Ink,fontWeight=FontWeight.Medium)
-            m.remoteHome.filter { it.id != r?.id }.take(12).forEach { item ->
-                RecordRow(item,item.artist,{m.open(item)})
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-        Row(verticalAlignment=Alignment.CenterVertically){Text("Your shelf",fontSize=23.sp,color=Ink,fontWeight=FontWeight.Medium);Spacer(Modifier.weight(1f));Text("${12+liked.size} records",fontSize=13.sp,color=Muted)}
-        Row(Modifier.fillMaxWidth().clickable{m.navigate(Screen.LIBRARY)},verticalAlignment=Alignment.CenterVertically) {
-            Box(Modifier.width(155.dp).height(68.dp)){
-                listOf(m.demos[4],m.demos[2],m.demos[1]).forEachIndexed { i,record ->
-                    Cover(record,Modifier.offset(x=(i*42).dp).size(64.dp).graphicsLayer{rotationZ=listOf(-5f,4f,-3f)[i]}.clip(RoundedCornerShape(7.dp)))
-                }
-            }
-            Column(Modifier.weight(1f)) { Text("Late night collection",color=Ink,fontSize=14.sp);Text("Saved albums & playlists",color=Muted,fontSize=11.sp) }
-            Icon(RecordIcons.Chevron,null,tint=Muted)
-        }
-        Text(if(m.includesYouTube) "YOUTUBE MUSIC / SPOTIFY PREVIEW" else "DEMO RECORD ROOM",fontSize=9.sp,letterSpacing=1.sp,color=Muted.copy(alpha=.7f))
-        Spacer(Modifier.height(8.dp))
-    }
-}
-
-@Composable
 private fun SearchScreen(m:RoomModel) {
-    var query by rememberSaveableString()
-    var tab by remember { mutableIntStateOf(0) }
+    val query = m.searchInput
+    val tab = m.searchTab
     var retry by remember { mutableIntStateOf(0) }
     val kind = listOf(YouTubeKind.ALBUM,YouTubeKind.ARTIST,YouTubeKind.PLAYLIST,YouTubeKind.SONG)[tab]
-    LaunchedEffect(query, tab, m.source, m.youtubeAccountRevision, retry) { delay(350); m.loadRemoteSearch(query, kind) }
+    var handledRetry by remember { mutableIntStateOf(0) }
+    LaunchedEffect(query, tab, m.source, m.youtubeAccountRevision, retry) {
+        val force = retry != handledRetry
+        handledRetry = retry
+        m.loadRemoteSearch(query, kind, force)
+    }
+    val matches = m.displayedSearchQuery == query.trim() && m.displayedSearchKind == kind
     val samples = m.demos.filter { (m.source==Source.BOTH||it.source==m.source) && it.source==Source.SPOTIFY && (query.isBlank()||it.title.contains(query,true)||it.artist.contains(query,true)||it.tracks.any{t->t.title.contains(query,true)}) }
-    val filtered = (if(m.includesYouTube) m.remoteSearch else emptyList()) + (if(tab!=3) samples else emptyList())
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
+    val filtered = (if(m.includesYouTube && matches) m.remoteSearch else emptyList()) + (if(tab!=3) samples else emptyList())
+    androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxSize().padding(horizontal=20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
+        item { Column(verticalArrangement=Arrangement.spacedBy(14.dp)) {
         Headline("Dig through\nsound.",43)
         Row(Modifier.fillMaxWidth().height(49.dp).glass(25).padding(horizontal=15.dp),verticalAlignment=Alignment.CenterVertically) {
             Icon(RecordIcons.Search,"Search",tint=Ink,modifier=Modifier.size(22.dp));Spacer(Modifier.width(10.dp))
-            BasicTextField(query,{query=it},Modifier.weight(1f),singleLine=true,textStyle=TextStyle(color=Ink,fontSize=15.sp),cursorBrush=SolidColor(Accent),
+            BasicTextField(query,{m.searchInput=it},Modifier.weight(1f),singleLine=true,textStyle=TextStyle(color=Ink,fontSize=15.sp),cursorBrush=SolidColor(Accent),
                 decorationBox={inner-> Box { if(query.isEmpty())Text("Search the record crate",color=Muted,fontSize=15.sp);inner() }})
-            if(query.isNotEmpty())IconButton(onClick={query=""}){Icon(RecordIcons.Close,"Clear query")}
+            if(query.isNotEmpty())IconButton(onClick={m.searchInput=""}){Icon(RecordIcons.Close,"Clear query")}
         }
         BoxWithConstraints(Modifier.fillMaxWidth().height(40.dp).glass(22).padding(3.dp)) {
             val width=maxWidth/4
             val offset by animateDpAsState(width*tab,spring(dampingRatio=.8f,stiffness=Spring.StiffnessMediumLow),label="catalog")
             Box(Modifier.offset(x=offset).width(width).fillMaxHeight().glass(19,1.4f))
             Row(Modifier.fillMaxSize()) {
-                listOf("Albums","Artists","Playlists","Songs").forEachIndexed { i,label->Box(Modifier.weight(1f).fillMaxHeight().clickable{tab=i},contentAlignment=Alignment.Center){Text(label,fontSize=14.sp,color=if(tab==i)Ink else Muted)} }
+                listOf("Albums","Artists","Playlists","Songs").forEachIndexed { i,label->Box(Modifier.weight(1f).fillMaxHeight().clickable{m.searchTab=i},contentAlignment=Alignment.Center){Text(label,fontSize=14.sp,color=if(tab==i)Ink else Muted)} }
             }
         }
         Column {Eyebrow("RECORD WALL",Color(0xffc2e5dd));Text(if(query.isBlank())"New in the crate" else "Search results",fontSize=23.sp,color=Ink,fontWeight=FontWeight.Medium)}
-        if(m.includesYouTube && m.remoteSearchLoading) LinearProgressIndicator(Modifier.fillMaxWidth(), color=Accent)
-        if(m.includesYouTube && m.remoteSearchError != null) {
+        if(m.includesYouTube && (!matches || m.remoteSearchLoading) && filtered.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth(), color=Accent)
+        if(m.includesYouTube && matches && m.remoteSearchError != null) {
             Text(m.remoteSearchError.orEmpty(),color=Muted,fontSize=13.sp)
             TextButton(onClick={retry++}){Text("Retry YouTube Music")}
         }
-        if(filtered.isEmpty() && !m.remoteSearchLoading && m.remoteSearchError==null)Text("Nothing in this crate. Try another search.",Modifier.padding(vertical=30.dp),color=Muted)
-        else {
-            val arranged=filtered
-            val columns=listOf(arranged.filterIndexed{i,_->i%2==0},arranged.filterIndexed{i,_->i%2==1})
+        } }
+        if(filtered.isEmpty() && matches && !m.remoteSearchLoading && m.remoteSearchError==null) item {
+            Text("Nothing in this crate. Try another search.",Modifier.padding(vertical=30.dp),color=Muted)
+        }
+        items((filtered.size + 1) / 2) { row ->
+            val pair = filtered.drop(row * 2).take(2)
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                columns.forEachIndexed { col,list ->
-                    Column(Modifier.weight(if(col==0)1.1f else 1f),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-                        list.forEachIndexed { i,r ->
-                            val title=if(r.remoteKind!=null)r.title else when(tab){1->r.artist;2->r.title+" mix";else->r.title}
-                            val subtitle=if(r.remoteKind!=null)r.artist else when(tab){1->r.title;2->"Playlist";else->r.artist}
-                            Box(Modifier.fillMaxWidth().height(if(i==0 && col==0)226.dp else if(i==0)123.dp else if(i==1 && col==0)116.dp else 171.dp).clip(RoundedCornerShape(17.dp)).clickable{m.open(r)}) {
-                                Cover(r,Modifier.fillMaxSize())
-                                Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent,Color.Transparent,Color.Black.copy(alpha=.74f)))))
-                                Column(Modifier.align(Alignment.BottomStart).padding(11.dp)) {
-                                    Headline(title,22);Text(subtitle,fontSize=12.sp,color=Ink.copy(alpha=.85f))
-                                }
-                                Box(Modifier.align(Alignment.TopEnd).padding(8.dp).size(27.dp).glass(15),contentAlignment=Alignment.Center){ProviderIcon(r.source,Modifier.size(15.dp))}
-                            }
+                pair.forEachIndexed { col,r ->
+                    val title=if(r.remoteKind!=null)r.title else when(tab){1->r.artist;2->r.title+" mix";else->r.title}
+                    val subtitle=if(r.remoteKind!=null)r.artist else when(tab){1->r.title;2->"Playlist";else->r.artist}
+                    Box(Modifier.weight(if(col==0)1.1f else 1f).height(if(row%2==0)196.dp else 156.dp).clip(RoundedCornerShape(17.dp)).clickable{m.open(r)}) {
+                        Cover(r,Modifier.fillMaxSize())
+                        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent,Color.Transparent,Color.Black.copy(alpha=.8f)))))
+                        Column(Modifier.align(Alignment.BottomStart).padding(11.dp)) {
+                            Text(title,fontSize=22.sp,color=Ink,fontWeight=FontWeight.Medium,maxLines=2,overflow=TextOverflow.Ellipsis)
+                            Text(subtitle,fontSize=12.sp,color=Ink.copy(alpha=.85f),maxLines=1,overflow=TextOverflow.Ellipsis)
                         }
+                        Box(Modifier.align(Alignment.TopEnd).padding(8.dp).size(27.dp).glass(15),contentAlignment=Alignment.Center){ProviderIcon(r.source,Modifier.size(15.dp))}
                     }
                 }
+                if(pair.size==1) Spacer(Modifier.weight(1f))
             }
         }
-        if(m.includesYouTube && m.searchContinuation!=null && !m.remoteSearchLoading) TextButton(onClick=m::loadMoreRemote){Text("Load more results")}
+        item {
+        if(m.includesYouTube && matches && m.searchContinuation!=null && !m.remoteSearchLoading) TextButton(onClick=m::loadMoreRemote){Text("Load more results")}
         Text(if(m.includesYouTube) "YOUTUBE MUSIC CATALOG" else "SPOTIFY SAMPLE CATALOG",fontSize=9.sp,letterSpacing=1.sp,color=Muted)
         Spacer(Modifier.height(5.dp))
+        }
     }
 }
 @Composable private fun rememberSaveableString():MutableState<String> = androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }

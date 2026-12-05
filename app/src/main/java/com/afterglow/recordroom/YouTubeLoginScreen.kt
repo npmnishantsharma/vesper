@@ -118,6 +118,14 @@ internal fun YouTubeLoginScreen(model: RoomModel, onClose: () -> Unit) {
                                 }
                             }
 
+                            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
+                                if (request.isForMainFrame) ErrorReporter.report("account", "login_page_error", code=error.errorCode)
+                            }
+
+                            override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: android.webkit.WebResourceResponse) {
+                                if (request.isForMainFrame) ErrorReporter.report("account", "login_http_error", code=response.statusCode)
+                            }
+
                             override fun onPageFinished(view: WebView, url: String?) {
                                 val address = url.orEmpty()
                                 val uri = Uri.parse(address)

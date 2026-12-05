@@ -58,6 +58,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
                 message = "YouTube Music account connected."
             } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
             catch (error: Exception) {
+                ErrorReporter.report("account", "verify_account", error)
                 youtubeAccountConnected = false
                 youtubeAccountName = null
                 youtubeAccountError = error.message ?: "Could not verify the account."
@@ -111,6 +112,17 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     var remoteSearchLoading by mutableStateOf(false); private set
     var remoteSearchError by mutableStateOf<String?>(null); private set
     var searchContinuation by mutableStateOf<String?>(null); private set
+    private data class SearchKey(val query: String, val kind: YouTubeKind)
+    private data class DetailKey(val id: String, val params: String?)
+    private val homeCache = CatalogCache<Unit, YouTubePage>(viewModelScope, 1, 5 * 60_000L)
+    private val searchCache = CatalogCache<SearchKey, YouTubePage>(viewModelScope, 40, 3 * 60_000L)
+    private val detailCache = CatalogCache<DetailKey, Record>(viewModelScope, 60, 15 * 60_000L)
+    private var prefetchJob: Job? = null
+    private var detailJob: Job? = null
+    var searchInput by mutableStateOf("")
+    var searchTab by mutableIntStateOf(0)
+    var displayedSearchQuery by mutableStateOf(""); private set
+    var displayedSearchKind by mutableStateOf(YouTubeKind.ALBUM); private set
     private var homeGeneration = 0
     private var searchGeneration = 0
     private var searchQuery = ""
@@ -122,6 +134,12 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         // Continuations and personalized feeds belong to the old account context.
         homeGeneration++
         searchGeneration++
+        prefetchJob?.cancel()
+        detailJob?.cancel()
+        pendingPlay?.cancel()
+        homeCache.clear()
+        searchCache.clear()
+        detailCache.clear()
         remoteHome = emptyList()
         remoteHomeLoading = false
         remoteHomeError = null
@@ -139,39 +157,94 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
             val old = known[item.id]
             known[item.id] = if (item.tracks.isEmpty() && old?.tracks?.isNotEmpty() == true) old else item
         }
-        remoteKnown = known.values.toList()
+        val pinned = known.values.filter { it.id in liked || it.id == currentRecord?.id || it.id == selected.id }
+        remoteKnown = (pinned + known.values.toList().takeLast(400)).distinctBy { it.id }
     }
-    suspend fun loadRemoteHome() {
+    private fun detailKey(record: Record) = DetailKey(record.remoteId ?: record.id, record.remoteParams)
+
+    private suspend fun fetchDetail(record: Record, force: Boolean = false): Record =
+        detailCache.get(detailKey(record), force) { youtube.details(record) }
+
+    private fun prefetchHome(records: List<Record>) {
+        prefetchJob?.cancel()
+        val revision = youtubeAccountRevision
+        prefetchJob = viewModelScope.launch {
+            // Limit speculative work. Existing requests are shared with actual navigation.
+            val likely = records.filter { it.remoteKind == YouTubeKind.ALBUM || it.remoteKind == YouTubeKind.PLAYLIST }.take(2)
+            for (record in likely) {
+                if (revision != youtubeAccountRevision) break
+                try { fetchDetail(record) }
+                catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+                catch (_: Exception) { /* Actual navigation can retry; API errors are reported centrally. */ }
+            }
+        }
+        viewModelScope.launch {
+            for (record in records.take(5)) {
+                if (revision != youtubeAccountRevision) break
+                CoverMemory.load(app, record.artUri)
+            }
+        }
+    }
+
+    suspend fun loadRemoteHome(force: Boolean = false) {
         if (!includesYouTube) return
         val generation = ++homeGeneration
-        remoteHomeLoading = true; remoteHomeError = null
+        val cached = homeCache.peek(Unit)
+        if (cached != null) {
+            remoteHome = cached.value.records
+            rememberRemote(cached.value.records)
+            if (cached.fresh && !force) {
+                remoteHomeLoading = false
+                remoteHomeError = null
+                return
+            }
+        }
+        remoteHomeLoading = remoteHome.isEmpty()
+        remoteHomeError = null
         try {
-            val result = youtube.home()
+            val result = homeCache.get(Unit, force) { youtube.home() }
             if (generation == homeGeneration) {
                 remoteHome = result.records
                 rememberRemote(result.records)
+                prefetchHome(result.records)
             }
         } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
         catch (error: Exception) {
-            if (generation == homeGeneration) remoteHomeError = error.message ?: "YouTube Music is unavailable."
+            ErrorReporter.report("catalog", "home", error)
+            if (generation == homeGeneration && remoteHome.isEmpty()) remoteHomeError = error.message ?: "YouTube Music is unavailable."
         } finally { if (generation == homeGeneration) remoteHomeLoading = false }
     }
-    suspend fun loadRemoteSearch(query: String, kind: YouTubeKind) {
+
+    suspend fun loadRemoteSearch(query: String, kind: YouTubeKind, force: Boolean = false) {
         val generation = ++searchGeneration
-        searchQuery = query.trim(); searchKind = kind
-        remoteSearch = emptyList(); searchContinuation = null; remoteSearchError = null
-        if (!includesYouTube) { remoteSearchLoading = false; return }
-        remoteSearchLoading = true
+        val key = SearchKey(query.trim(), kind)
+        searchQuery = key.query; searchKind = kind
+        displayedSearchQuery = key.query; displayedSearchKind = kind
+        remoteSearchError = null
+        if (!includesYouTube) {
+            remoteSearch = emptyList(); searchContinuation = null; remoteSearchLoading = false; return
+        }
+        val cached = searchCache.peek(key)
+        remoteSearch = cached?.value?.records.orEmpty()
+        searchContinuation = cached?.value?.continuation
+        remoteSearchLoading = cached == null
+        if (cached?.fresh == true && !force) return
         try {
-            val page = if (searchQuery.isBlank()) youtube.explore(kind) else youtube.search(searchQuery, kind)
+            // Debounce only network misses; cached searches appear without delay.
+            if (cached == null && key.query.isNotBlank()) delay(300)
+            val page = searchCache.get(key, force) {
+                if (key.query.isBlank()) youtube.explore(kind) else youtube.search(key.query, kind)
+            }
             if (generation == searchGeneration) {
                 remoteSearch = page.records; searchContinuation = page.continuation; rememberRemote(page.records)
             }
         } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
         catch (error: Exception) {
-            if (generation == searchGeneration) remoteSearchError = error.message ?: "Search unavailable."
+            ErrorReporter.report("catalog", "search", error)
+            if (generation == searchGeneration && remoteSearch.isEmpty()) remoteSearchError = error.message ?: "Search unavailable."
         } finally { if (generation == searchGeneration) remoteSearchLoading = false }
     }
+
     fun loadMoreRemote() {
         val token = searchContinuation ?: return
         if (remoteSearchLoading || !includesYouTube) return
@@ -184,10 +257,12 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
                 if (generation == searchGeneration) {
                     remoteSearch = (remoteSearch + page.records).distinctBy { it.id }
                     searchContinuation = page.continuation?.takeUnless { it == token }
+                    searchCache.put(SearchKey(query, kind), YouTubePage(remoteSearch, searchContinuation))
                     rememberRemote(page.records)
                 }
             } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
             catch (error: Exception) {
+                ErrorReporter.report("catalog", "pagination", error)
                 if (generation == searchGeneration) remoteSearchError = error.message ?: "Could not load further results."
             } finally { if (generation == searchGeneration) remoteSearchLoading = false }
         }
@@ -257,7 +332,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
                     }
                 })
                 sync()
-            }.onFailure { message = "Audio service could not start." }
+            }.onFailure { ErrorReporter.report("playback", "service_start", it); message = "Audio service could not start." }
         },app.mainExecutor)
         viewModelScope.launch {
             var previous = android.os.SystemClock.elapsedRealtime()
@@ -296,30 +371,36 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     }
     fun navigate(to: Screen) { opening++; screen=to }
     fun open(record: Record) {
-        selected=record
-        detailOrigin=if(screen==Screen.LOADING || screen==Screen.ALBUM) detailOrigin else screen
-        screen=Screen.LOADING
-        val token=++opening
-        viewModelScope.launch {
-            if (record.remoteKind == null) {
-                delay(1850)
-                if(opening==token && screen==Screen.LOADING) screen=Screen.ALBUM
-            } else {
-                try {
-                    val loaded = youtube.details(record)
+        detailJob?.cancel()
+        val cached = if (record.remoteKind != null) detailCache.peek(detailKey(record)) else null
+        selected = cached?.value ?: record
+        detailOrigin = if(screen==Screen.LOADING || screen==Screen.ALBUM) detailOrigin else screen
+        val token = ++opening
+        // Local, song and cached album details can open immediately.
+        val ready = record.remoteKind == null || record.remoteKind == YouTubeKind.SONG || cached != null || record.tracks.isNotEmpty()
+        screen = if(ready) Screen.ALBUM else Screen.LOADING
+        if(record.remoteKind == null || record.remoteKind == YouTubeKind.SONG || cached?.fresh == true) return
+        detailJob = viewModelScope.launch {
+            try {
+                val loaded = fetchDetail(record)
+                if (opening == token && screen in listOf(Screen.ALBUM, Screen.LOADING)) {
+                    selected = loaded
+                    rememberRemote(listOf(loaded))
+                    screen = Screen.ALBUM
+                }
+                // Colour extraction is optional and must not hold up album navigation.
+                if (opening == token && loaded.artUri != null) {
                     val colors = withContext(Dispatchers.IO) { palette(loaded.artUri) }
-                    val completed = loaded.copy(colors = colors)
-                    if (opening == token && screen == Screen.LOADING) {
-                        selected = completed; rememberRemote(listOf(completed))
-                        delay(420)
-                        if (opening == token && screen == Screen.LOADING) screen = Screen.ALBUM
+                    if (opening == token && screen == Screen.ALBUM && selected.id == loaded.id) {
+                        selected = loaded.copy(colors = colors)
                     }
-                } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
-                catch (error: Exception) {
-                    if (opening == token && screen == Screen.LOADING) {
-                        message = error.message ?: "Couldn't load this record."
-                        screen = Screen.ALBUM
-                    }
+                }
+            } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+            catch (error: Exception) {
+                ErrorReporter.report("catalog", "album_details", error)
+                if (opening == token && screen == Screen.LOADING) {
+                    message = error.message ?: "Couldn't load this record."
+                    screen = Screen.ALBUM
                 }
             }
         }
@@ -336,29 +417,32 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     fun play(record: Record, index:Int=0, shuffled:Boolean=false) {
         pendingPlay?.cancel()
         pendingPlay = null
-        if (record.remoteKind != null && record.tracks.isEmpty()) {
+        val cachedRecord = if (record.remoteKind != null) detailCache.peek(detailKey(record))?.value else null
+        val playable = cachedRecord?.takeIf { it.tracks.isNotEmpty() } ?: record
+        if (playable.remoteKind != null && playable.tracks.isEmpty()) {
             message = "Loading tracks…"
             pendingPlay = viewModelScope.launch {
                 try {
-                    val loaded = youtube.details(record)
+                    val loaded = fetchDetail(record)
                     if (loaded.tracks.isEmpty()) {
+                        ErrorReporter.report("playback", "empty_tracks")
                         message = "No playable tracks available."
                         return@launch
                     }
-                    val complete = loaded.copy(colors = withContext(Dispatchers.IO) { palette(loaded.artUri) })
+                    val complete = loaded
                     rememberRemote(listOf(complete))
                     if (selected.id == record.id) selected = complete
                     startPlayback(complete, index, shuffled)
                 } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
-                catch (error: Exception) { message = error.message ?: "Could not load tracks." }
+                catch (error: Exception) { ErrorReporter.report("playback", "load_tracks", error); message = error.message ?: "Could not load tracks." }
             }
             return
         }
-        startPlayback(record, index, shuffled)
+        startPlayback(playable, index, shuffled)
     }
 
     private fun startPlayback(record: Record, index:Int, shuffled:Boolean) {
-        if (record.tracks.isEmpty()) { message="No playable tracks available."; return }
+        if (record.tracks.isEmpty()) { ErrorReporter.report("playback", "empty_tracks"); message="No playable tracks available."; return }
         if(record.isDemo) {
             currentRecord=record
             controller?.stop()
@@ -370,7 +454,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         val c=controller ?: run { message="Playback is starting. Try again in a moment."; return }
         val items=record.tracks.map { t ->
             val mediaUri = if (record.remoteKind != null) {
-                t.remoteMediaUri() ?: run { message="This track has an invalid music ID."; return }
+                t.remoteMediaUri() ?: run { ErrorReporter.report("playback", "invalid_track"); message="This track has an invalid music ID."; return }
             } else Uri.parse(t.uri)
             MediaItem.Builder().setMediaId(t.id).setUri(mediaUri).setMediaMetadata(
                 MediaMetadata.Builder().setTitle(t.title).setArtist(record.artist).setAlbumTitle(record.title)
@@ -453,7 +537,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
                     val art=retriever.embeddedPicture?.let { data -> File(app.filesDir,"$id.jpg").apply { writeBytes(data) }.let { Uri.fromFile(it).toString() } }
                     Record(id,title,artist,Source.LOCAL,"Local audio",artUri=art,tracks=listOf(Track(title,seconds,uri.toString(),id)),colors=palette(art))
                 } finally { retriever.release() }
-            }.getOrNull() }
+            }.onFailure { ErrorReporter.report("library", "import_audio", it) }.getOrNull() }
             if(record==null) { message="Couldn't import this audio file."; return@launch }
             localRecords=localRecords+record; saveLocal(); selected=record; detailOrigin=Screen.LIBRARY; screen=Screen.ALBUM
         }
@@ -466,7 +550,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
                 app.contentResolver.openInputStream(uri)?.use { input -> target.outputStream().use { input.copyTo(it) } } ?: error("No image")
                 val art=Uri.fromFile(target).toString()
                 record.copy(artUri=art,colors=palette(art))
-            }.getOrNull() }
+            }.onFailure { ErrorReporter.report("artwork", "set_cover", it) }.getOrNull() }
             if(updated==null) {message="Couldn't load artwork.";return@launch}
             localRecords=localRecords.map { if(it.id==updated.id)updated else it }
             if(selected.id==updated.id) selected=updated
@@ -482,7 +566,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
             val p=Palette.from(bitmap).maximumColorCount(12).generate()
             val swatches=p.swatches.sortedByDescending { it.population }.map { Color(it.rgb) }
             bitmap.recycle(); swatches.ifEmpty { listOf(Color(0xff6d6574)) }
-        }.getOrDefault(listOf(Color(0xff6d6574)))
+        }.onFailure { ErrorReporter.report("artwork", "extract_palette", it) }.getOrDefault(listOf(Color(0xff6d6574)))
     }
     private fun saveLocal() {
         val data=JSONArray()
