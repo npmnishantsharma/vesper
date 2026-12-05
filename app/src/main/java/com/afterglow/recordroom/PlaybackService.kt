@@ -10,6 +10,7 @@ import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
@@ -88,17 +89,25 @@ class PlaybackService : MediaSessionService() {
                 .build()
         }
         val youtube = InnerTubeClient(applicationContext)
+        val audioResolver = RemoteAudioResolver(youtube)
         val http = DefaultHttpDataSource.Factory().setUserAgent(youtube.agent)
             .setConnectTimeoutMs(10000).setReadTimeoutMs(15000)
         val sources = ResolvingDataSource.Factory(
-            DefaultDataSource.Factory(this, http), RemoteAudioResolver(youtube)
+            DefaultDataSource.Factory(this, http), audioResolver
         )
         val player = ExoPlayer.Builder(this, factory)
             .setMediaSourceFactory(DefaultMediaSourceFactory(sources).setLoadErrorHandlingPolicy(
                 object : DefaultLoadErrorHandlingPolicy() {
                     override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
-                        if (generateSequence<Throwable>(loadErrorInfo.exception) { it.cause }
-                                .any { it is RemoteAudioUnavailable }) return C.TIME_UNSET
+                        val causes = generateSequence<Throwable>(loadErrorInfo.exception) { it.cause }.toList()
+                        if (causes.any { it is RemoteAudioUnavailable }) return C.TIME_UNSET
+                        val responseCode = causes
+                            .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
+                            .firstOrNull()?.responseCode
+                        if (responseCode != null && shouldRefreshAudioStream(responseCode, loadErrorInfo.errorCount)) {
+                            audioResolver.invalidate()
+                            return 0L
+                        }
                         return super.getRetryDelayMsFor(loadErrorInfo)
                     }
                 }

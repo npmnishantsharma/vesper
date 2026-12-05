@@ -24,4 +24,46 @@ class RemoteAudioFormatTest {
         val url = base + "?expire=12345&sig=opaque%2Bvalue&n=opaque"
         assertEquals(url, selectDirectAudio(listOf(DirectAudioFormat(url, "audio/mp4", 128000)))?.url)
     }
+
+    @Test fun distinguishesMissingFormatsFromMissingDirectUrls() {
+        assertEquals(AudioFailure.NO_FORMATS, classifyAudioFailure(emptyList(), 0))
+        assertEquals(AudioFailure.PROTECTED, classifyAudioFailure(emptyList(), 1))
+        assertEquals(AudioFailure.MISSING_URL, classifyAudioFailure(listOf(DirectAudioFormat("", "audio/webm", 160000)), 0))
+    }
+
+    @Test fun distinguishesUnsupportedMimeFromRejectedAddress() {
+        assertEquals(AudioFailure.UNSUPPORTED_MIME, classifyAudioFailure(listOf(DirectAudioFormat(base, "audio/example", 160000)), 0))
+        assertEquals(AudioFailure.INVALID_URL, classifyAudioFailure(listOf(DirectAudioFormat("https://example.org/path", "audio/mp4", 160000)), 0))
+        assertNull(selectDirectAudio(listOf(DirectAudioFormat("https://googlevideo.com:8080/path", "audio/mp4", 160000))))
+    }
+
+    @Test fun fallsBackWhenAPlayerClientOmitsTheDirectUrl() {
+        val first = evaluateAudioCandidate(
+            listOf(DirectAudioFormat("", "audio/mp4", 128000)), 0, 100
+        )
+        assertNull(first.stream)
+        assertEquals(AudioFailure.MISSING_URL, first.failure)
+
+        val url = base + "?itag=140&sig=opaque"
+        val alternate = evaluateAudioCandidate(
+            listOf(DirectAudioFormat(url, "audio/mp4", 128000)), 0, 100
+        )
+        assertEquals(url, alternate.stream?.url)
+    }
+
+    @Test fun refreshesRejectedStreamsOnlyOnce() {
+        assertTrue(shouldRefreshAudioStream(403, 1))
+        assertTrue(shouldRefreshAudioStream(410, 1))
+        assertFalse(shouldRefreshAudioStream(404, 1))
+        assertFalse(shouldRefreshAudioStream(403, 2))
+    }
+
+    @Test fun reportsUsefulStreamFailureMessages() {
+        assertTrue(remoteAudioFailureMessage(403).contains("rejected"))
+        assertEquals(
+            "The audio stream expired or is no longer available. Retry playback.",
+            remoteAudioFailureMessage(410)
+        )
+        assertEquals("This track is unavailable.", remoteAudioFailureMessage(null, "This track is unavailable."))
+    }
 }

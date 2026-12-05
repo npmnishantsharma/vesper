@@ -24,7 +24,7 @@ No network is required to acquire the artwork.
 - Monochrome provider switch only on Home and Search; a source badge on album/player.
 - Spring glass selection lenses, pressed-button motion, native shared artwork handoff.
 - Search and filtering, fixed album controls and a scrolling track list, saved albums, queue, radial seeking, shuffle/repeat.
-- Native YouTube Music provider in the existing app package: public client bootstrap, visitor context, home, album/artist/playlist details, filtered search, continuation pages and remote thumbnails. The internal API is undocumented and availability can change. Playback resolves provider-returned direct audio URLs inside Media3, without external app handoff. Tracks without a supported direct stream report a playback error; live availability is not guaranteed. Spotify remains sample data.
+- Native YouTube Music provider in the existing app package: public client bootstrap, visitor context, home, album/artist/playlist details, filtered search, continuation pages and remote thumbnails. The internal API is undocumented and availability can change. Playback resolves provider-returned direct audio URLs inside Media3, without external app handoff. If the web client omits direct URLs, playback tries first-party Android Music (when connected), iOS and embedded-TV player clients; it does not decipher signatures or use a third-party stream proxy, and it respects playability and DRM responses. Rejected/expired streams are refreshed once. The fallback approach is informed by [InnerTune](https://github.com/z-huang/InnerTune) (GPL-3.0), without copying its source code. Tracks without a supported direct stream report a playback error; live availability is not guaranteed. Spotify remains sample data.
 - Import music from the phone in Your shelf: embedded cover extraction, custom
   artwork, persisted file access, actual Media3 playback, background media session,
   and a cover-derived fluid atmosphere affected by decoded PCM bass/energy.
@@ -106,3 +106,15 @@ rebuild. For a USB-connected Android phone, forward the Codespace port to
 the ADB host using `gh codespace ports forward 8765:8765`, then use
 `adb reverse tcp:8765 tcp:8765` on that host. Keep both connections active.
 No public port or external analytics service is needed.
+
+
+## Native audio playback
+
+Afterglow uses Media3 for local audio and directly usable authorized audio
+streams. No embedded YouTube player is included. If a provider returns
+metadata without a playable audio URL, the native player shows the error
+and offers retry or another track. Provider access and age restrictions
+are not overridden.
+
+Native playback settings include persistent speed and pitch controls and
+a 15, 30 or 60 minute sleep timer. The timer runs in the app process.

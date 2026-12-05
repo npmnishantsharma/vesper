@@ -27,16 +27,14 @@ private fun Record.kindLabel() = if (isDemo) "Preview" else when(remoteKind) {
 }
 
 @Composable
-internal fun HomeScreen(m: RoomModel, about: () -> Unit) {
+internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit) {
     var retry by remember { mutableIntStateOf(0) }
     var handledRetry by remember { mutableIntStateOf(0) }
-    val state = rememberLazyListState()
     LaunchedEffect(m.source, m.youtubeAccountRevision, retry) {
         val force = retry != handledRetry
         handledRetry = retry
         if(m.includesYouTube) m.loadRemoteHome(force = force)
     }
-    LaunchedEffect(m.source) { state.scrollToItem(0) }
     val live = if(m.includesYouTube) m.remoteHome.distinctBy { it.id } else emptyList()
     val demos = if(m.source == Source.SPOTIFY || m.source == Source.BOTH) m.demos.filter { it.source == Source.SPOTIFY } else emptyList()
     val albums = live.filter { it.remoteKind == YouTubeKind.ALBUM }
@@ -50,7 +48,11 @@ internal fun HomeScreen(m: RoomModel, about: () -> Unit) {
     LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(top=8.dp,bottom=24.dp), verticalArrangement=Arrangement.spacedBy(24.dp)) {
         item {
             Column(Modifier.padding(horizontal=gutter)) {
-                Eyebrow("THE LISTENING ROOM")
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                    Eyebrow("THE LISTENING ROOM")
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick={retry++}) { Text("Refresh",fontSize=12.sp,color=Muted) }
+                }
                 Spacer(Modifier.height(5.dp))
                 Headline("Discover.",43)
                 Text("Find something worth listening to.",color=Muted,fontSize=13.sp)

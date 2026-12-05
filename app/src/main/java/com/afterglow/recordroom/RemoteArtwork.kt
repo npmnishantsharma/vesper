@@ -63,8 +63,14 @@ private fun cachedRemoteCover(uri: Uri, directory: File, key: String): InputStre
         if (temp.length() == 0L) return null
         if (!temp.renameTo(saved) && !saved.isFile) return null
         val files = directory.listFiles()?.filter { it.isFile && !it.name.endsWith(".tmp") }.orEmpty()
-        if (files.size > 180) files.sortedBy { it.lastModified() }.take(files.size - 140)
-            .filter { it != saved }.forEach { it.delete() }
+        // Cap both item count and disk usage, not just the number of thumbnails.
+        var bytes = files.sumOf { it.length() }
+        var count = files.size
+        for (file in files.filter { it != saved }.sortedBy { it.lastModified() }) {
+            if (count <= 180 && bytes <= 96L * 1024 * 1024) break
+            val length = file.length()
+            if (file.delete()) { bytes -= length; count-- }
+        }
         return saved.inputStream()
     } finally { conn.disconnect(); temp.delete() }
 }

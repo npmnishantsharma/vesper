@@ -17,6 +17,9 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -27,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
@@ -77,6 +81,10 @@ fun RecordRoom(m:RoomModel) {
     var sheet by remember { mutableStateOf<String?>(null) }
     var showAccountLogin by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+    val homeScroll = rememberLazyListState()
+    val searchScroll = rememberLazyListState()
+    LaunchedEffect(m.source) { homeScroll.scrollToItem(0) }
+    LaunchedEffect(m.searchInput, m.searchTab, m.source) { searchScroll.scrollToItem(0) }
     LaunchedEffect(m.message) { m.message?.let { message=it; m.message=null } }
     LaunchedEffect(message) { if(message!=null) { delay(2800);message=null } }
     BackHandler(m.screen!=Screen.HOME || sheet!=null) { if(sheet!=null)sheet=null else m.back() }
@@ -120,8 +128,8 @@ fun RecordRoom(m:RoomModel) {
                         if(!detail) Spacer(Modifier.height(64.dp))
                         Box(Modifier.weight(1f)) {
                             when(route) {
-                                Screen.HOME -> HomeScreen(m,{ sheet="About" })
-                                Screen.SEARCH -> SearchScreen(m)
+                                Screen.HOME -> HomeScreen(m,homeScroll,{ sheet="About" })
+                                Screen.SEARCH -> SearchScreen(m,searchScroll)
                                 Screen.LIBRARY -> LibraryScreen(m,{ audio.launch(arrayOf("audio/*")) },{ sheet="Liked songs" },{ sheet="YouTube Music account" })
                                 Screen.LOADING -> LoadingScreen(m,artHandoff)
                                 Screen.ALBUM -> AlbumScreen(m,chooseCover,{ sheet=it })
@@ -175,6 +183,7 @@ fun RecordRoom(m:RoomModel) {
                                 }
                             }
                         }
+                        "Playback settings" -> PlaybackOptions(m)
                         "Queue" -> (m.currentRecord?.tracks ?: emptyList()).forEachIndexed { i,t ->
                             Row(Modifier.fillMaxWidth().clickable { m.currentRecord?.let { m.play(it,i) };sheet=null }.padding(vertical=12.dp),verticalAlignment=Alignment.CenterVertically){
                                 Icon(if(i==m.trackIndex)RecordIcons.Equalizer else RecordIcons.Note,null,tint=Accent)
@@ -262,11 +271,18 @@ private fun Primary(label:String,icon:ImageVector=RecordIcons.Play,modifier:Modi
     }
 }
 @Composable
-private fun SearchScreen(m:RoomModel) {
+private fun SearchScreen(m:RoomModel, scroll:LazyListState) {
     val query = m.searchInput
     val tab = m.searchTab
     var retry by remember { mutableIntStateOf(0) }
-    val kind = listOf(YouTubeKind.ALBUM,YouTubeKind.ARTIST,YouTubeKind.PLAYLIST,YouTubeKind.SONG)[tab]
+    val kind = listOf(YouTubeKind.ALBUM,YouTubeKind.ARTIST,YouTubeKind.PLAYLIST,YouTubeKind.SONG,null)[tab]
+    var editing by remember { mutableStateOf(false) }
+    LaunchedEffect(query, editing, m.source, m.youtubeAccountRevision) {
+        if (editing) m.loadSearchSuggestions(query)
+    }
+    val suggestions = m.searchSuggestions.takeIf {
+        editing && m.includesYouTube && m.suggestionQuery == query.trim()
+    }
     var handledRetry by remember { mutableIntStateOf(0) }
     LaunchedEffect(query, tab, m.source, m.youtubeAccountRevision, retry) {
         val force = retry != handledRetry
@@ -276,21 +292,43 @@ private fun SearchScreen(m:RoomModel) {
     val matches = m.displayedSearchQuery == query.trim() && m.displayedSearchKind == kind
     val samples = m.demos.filter { (m.source==Source.BOTH||it.source==m.source) && it.source==Source.SPOTIFY && (query.isBlank()||it.title.contains(query,true)||it.artist.contains(query,true)||it.tracks.any{t->t.title.contains(query,true)}) }
     val filtered = (if(m.includesYouTube && matches) m.remoteSearch else emptyList()) + (if(tab!=3) samples else emptyList())
-    androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxSize().padding(horizontal=20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
+    LazyColumn(Modifier.fillMaxSize().padding(horizontal=20.dp),state=scroll,verticalArrangement=Arrangement.spacedBy(14.dp)) {
         item { Column(verticalArrangement=Arrangement.spacedBy(14.dp)) {
         Headline("Dig through\nsound.",43)
         Row(Modifier.fillMaxWidth().height(49.dp).glass(25).padding(horizontal=15.dp),verticalAlignment=Alignment.CenterVertically) {
             Icon(RecordIcons.Search,"Search",tint=Ink,modifier=Modifier.size(22.dp));Spacer(Modifier.width(10.dp))
-            BasicTextField(query,{m.searchInput=it},Modifier.weight(1f),singleLine=true,textStyle=TextStyle(color=Ink,fontSize=15.sp),cursorBrush=SolidColor(Accent),
+            BasicTextField(query,{m.searchInput=it},Modifier.weight(1f).onFocusChanged { editing=it.isFocused },singleLine=true,textStyle=TextStyle(color=Ink,fontSize=15.sp),cursorBrush=SolidColor(Accent),
                 decorationBox={inner-> Box { if(query.isEmpty())Text("Search the record crate",color=Muted,fontSize=15.sp);inner() }})
             if(query.isNotEmpty())IconButton(onClick={m.searchInput=""}){Icon(RecordIcons.Close,"Clear query")}
         }
+        if (suggestions != null && (suggestions.queries.isNotEmpty() || suggestions.records.isNotEmpty())) {
+            Column(Modifier.fillMaxWidth().glass(16).padding(10.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
+                Eyebrow("SUGGESTIONS",Muted)
+                suggestions.queries.take(5).forEach { suggestion ->
+                    Row(Modifier.fillMaxWidth().clickable { m.searchInput=suggestion; editing=false }.padding(vertical=9.dp),verticalAlignment=Alignment.CenterVertically) {
+                        Icon(RecordIcons.Search,null,tint=Muted,modifier=Modifier.size(16.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Text(suggestion,color=Ink,fontSize=13.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    }
+                }
+                suggestions.records.take(3).forEach { record ->
+                    Row(Modifier.fillMaxWidth().clickable { editing=false; m.open(record) }.padding(vertical=5.dp),verticalAlignment=Alignment.CenterVertically) {
+                        Cover(record,Modifier.size(38.dp).clip(RoundedCornerShape(7.dp)))
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(record.title,color=Ink,fontSize=13.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                            Text(record.artist,color=Muted,fontSize=11.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
         BoxWithConstraints(Modifier.fillMaxWidth().height(40.dp).glass(22).padding(3.dp)) {
-            val width=maxWidth/4
+            val width=maxWidth/5
             val offset by animateDpAsState(width*tab,spring(dampingRatio=.8f,stiffness=Spring.StiffnessMediumLow),label="catalog")
             Box(Modifier.offset(x=offset).width(width).fillMaxHeight().glass(19,1.4f))
             Row(Modifier.fillMaxSize()) {
-                listOf("Albums","Artists","Playlists","Songs").forEachIndexed { i,label->Box(Modifier.weight(1f).fillMaxHeight().clickable{m.searchTab=i},contentAlignment=Alignment.Center){Text(label,fontSize=14.sp,color=if(tab==i)Ink else Muted)} }
+                listOf("Albums","Artists","Playlists","Songs","All").forEachIndexed { i,label->Box(Modifier.weight(1f).fillMaxHeight().clickable{m.searchTab=i},contentAlignment=Alignment.Center){Text(label,fontSize=12.sp,color=if(tab==i)Ink else Muted,maxLines=1)} }
             }
         }
         Column {Eyebrow("RECORD WALL",Color(0xffc2e5dd));Text(if(query.isBlank())"New in the crate" else "Search results",fontSize=23.sp,color=Ink,fontWeight=FontWeight.Medium)}
@@ -415,14 +453,20 @@ private fun LoadingScreen(m:RoomModel,artHandoff:Modifier) {
         Spacer(Modifier.weight(1f))
     }
 }
-private fun Modifier.albumScrollFade(scroll: ScrollState): Modifier =
+private fun Modifier.albumScrollFade(scroll: LazyListState): Modifier =
     this.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
         .drawWithContent {
             drawContent()
             val fade = min(52.dp.toPx(), size.height * .24f)
             if (fade > 0f) {
-                val top = (scroll.value / fade).coerceIn(0f, 1f)
-                val bottom = ((scroll.maxValue - scroll.value) / fade).coerceIn(0f, 1f)
+                val top = if (scroll.firstVisibleItemIndex > 0) 1f else (scroll.firstVisibleItemScrollOffset / fade).coerceIn(0f, 1f)
+                val info = scroll.layoutInfo
+                val last = info.visibleItemsInfo.lastOrNull()
+                val bottom = when {
+                    !scroll.canScrollForward -> 0f
+                    last == null || last.index < info.totalItemsCount - 1 -> 1f
+                    else -> ((last.offset + last.size - info.viewportEndOffset) / fade).coerceIn(0f, 1f)
+                }
                 if (top > 0f || bottom > 0f) {
                     val edge = fade / size.height
                     drawRect(
@@ -443,7 +487,7 @@ private fun Modifier.albumScrollFade(scroll: ScrollState): Modifier =
 @Composable
 private fun AlbumScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->Unit) {
     val r=m.selected
-    val scroll=rememberScrollState()
+    val scroll=key(r.id) { rememberLazyListState() }
     Column(Modifier.fillMaxSize().padding(horizontal=20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
         DetailHeader(m,r){more("Album options")}
         Spacer(Modifier.height(100.dp))
@@ -457,18 +501,21 @@ private fun AlbumScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->Un
             GlassIcon(RecordIcons.Shuffle,"Shuffle album",size=54){m.play(r,if(r.tracks.size>1)r.tracks.indices.random() else 0,true)}
         }
         // Only the track viewport scrolls and fades. Header and album controls stay pinned.
-        Column(
-            Modifier.weight(1f).fillMaxWidth().albumScrollFade(scroll).verticalScroll(scroll)
+        LazyColumn(
+            Modifier.weight(1f).fillMaxWidth().albumScrollFade(scroll), state=scroll
         ) {
-            r.tracks.forEachIndexed { index,t ->
+            items(r.tracks.size, key={ index -> r.tracks[index].id + "-" + index }) { index ->
+                val t = r.tracks[index]
+                Column {
                 Row(Modifier.fillMaxWidth().height(53.dp).clickable { m.play(r,index) },verticalAlignment=Alignment.CenterVertically) {
                     Text((index+1).toString().padStart(2,'0'),modifier=Modifier.width(34.dp),fontSize=12.sp,color=Accent)
                     Column(Modifier.weight(1f)){Text(t.title,color=Ink,fontSize=16.sp,fontWeight=FontWeight.Medium,maxLines=1,overflow=TextOverflow.Ellipsis);Text(r.artist,fontSize=11.sp,color=Muted)}
                     IconButton(onClick={more("Album options")}){Icon(RecordIcons.More,"Track options",tint=Muted)}
                 }
                 if(index < r.tracks.lastIndex) HorizontalDivider(color=Ink.copy(alpha=.055f))
+                }
             }
-            if(r.remoteKind!=null && r.tracks.isEmpty()) Text("No tracks available.",color=Muted,fontSize=13.sp)
+            if(r.remoteKind!=null && r.tracks.isEmpty()) item { Text("No tracks available.",color=Muted,fontSize=13.sp) }
         }
         if(r.source==Source.LOCAL)Primary("Change cover art",RecordIcons.Image,Modifier.fillMaxWidth()){chooseCover(r)}
         Row(Modifier.fillMaxWidth().height(58.dp).glass(21).clickable{more("Liner notes")}.padding(horizontal=13.dp),verticalAlignment=Alignment.CenterVertically){
@@ -541,8 +588,18 @@ private fun PlayerScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->U
             }
             Text("Queue",Modifier.glass(22).clickable{more("Queue")}.padding(horizontal=18.dp,vertical=11.dp),color=Ink,fontSize=13.sp)
         }
-        if(r.remoteKind!=null) TextButton(onClick={more("YouTube Music account")}) {
-            Text(if(m.youtubeAccountConnected)"YouTube Music account" else "Connect YouTube Music")
+        TextButton(onClick={more("Playback settings")}) { Text("Playback settings") }
+        if(r.remoteKind!=null) {
+            m.remotePlaybackError?.let { Text(it,color=Accent,fontSize=13.sp) }
+            if(m.remotePlaybackError!=null) {
+                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick=m::retryNativePlayback) { Text("Retry native playback") }
+                    if(r.tracks.size>1) TextButton(onClick=m::next) { Text("Next track") }
+                }
+            }
+            TextButton(onClick={more("YouTube Music account")}) {
+                Text(if(m.youtubeAccountConnected)"YouTube Music account" else "Connect YouTube Music")
+            }
         }
         if(r.source==Source.LOCAL)TextButton(onClick={chooseCover(r)}){Text("Change cover artwork")}
         Spacer(Modifier.height(10.dp))
