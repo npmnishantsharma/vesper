@@ -64,6 +64,7 @@ class InnerTubeClient(context: Context) {
     private val prefs = context.getSharedPreferences("youtube_public_context", Context.MODE_PRIVATE)
     private val session = YouTubeSession(context)
     internal val sessionRevision: Long get() = session.revision
+    internal val hasConnectedAccount: Boolean get() = session.enabled
     private var language = Locale.getDefault().language.ifBlank { "en" }
     private var country = Locale.getDefault().country.ifBlank { "IN" }
     private var networkProxy: Proxy? = null

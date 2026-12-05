@@ -3,8 +3,17 @@ pluginManagement {
 }
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-    repositories { google(); mavenCentral() }
+    repositories {
+        google()
+        mavenCentral()
+        maven("https://jitpack.io") {
+            content {
+                includeGroup("com.github.MetrolistGroup.innertubex")
+                includeGroup("com.github.MetrolistGroup.quackjs")
+                includeGroup("com.github.MetrolistGroup")
+            }
+        }
+    }
 }
 rootProject.name = "Afterglow"
 include(":app")
-include(":innertube")

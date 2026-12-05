@@ -602,9 +602,9 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
                         if (currentRecord?.remoteKind != null) {
                             val causes = generateSequence<Throwable>(error) { it.cause }.toList()
                             val unavailable = causes.filterIsInstance<RemoteAudioUnavailable>().firstOrNull()
-                            val responseCode = causes
-                                .filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>()
-                                .firstOrNull()?.responseCode
+                            val responseCode = causes.filterIsInstance<MediaHttpFailure>().firstOrNull()?.status
+                                ?: causes.filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>()
+                                    .firstOrNull()?.responseCode
                             remotePlaybackError = remoteAudioFailureMessage(responseCode, unavailable?.message)
                             message = remotePlaybackError
                         } else {

@@ -2,12 +2,11 @@ import java.util.Base64
 
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
 android {
     namespace = "com.afterglow.recordroom"
-    compileSdk = 35
+    compileSdk = 37
     defaultConfig {
         applicationId = "com.afterglow.recordroom"
         minSdk = 26
@@ -20,9 +19,16 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions { jvmTarget = "17" }
+
+}
+kotlin {
+    compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) }
 }
 dependencies {
+    implementation("com.github.MetrolistGroup.innertubex:innertubex:v0.13.2")
+    implementation(libs.ktor.client.okhttp)
+    implementation(libs.ktor.client.content.negotiation)
+    implementation(libs.ktor.serialization.json)
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
     implementation("androidx.activity:activity-compose:1.10.0")
     implementation("androidx.compose.ui:ui")
@@ -32,6 +38,7 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.media3:media3-exoplayer:1.5.1")
+    implementation("androidx.media3:media3-exoplayer-hls:1.5.1")
     implementation("androidx.media3:media3-session:1.5.1")
     implementation("androidx.palette:palette-ktx:1.0.0")
     implementation("org.brotli:dec:0.1.2")
@@ -59,5 +66,5 @@ val extractPrototypeArtwork by tasks.registering {
         }
     }
 }
-android.sourceSets.getByName("main").res.srcDir(generatedArtwork)
+android.sourceSets.getByName("main").res.srcDir(generatedArtwork.get().asFile)
 tasks.named("preBuild").configure { dependsOn(extractPrototypeArtwork) }

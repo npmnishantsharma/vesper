@@ -5,11 +5,10 @@ Kotlin, Jetpack Compose, Material 3 and AndroidX Media3. No WebView or bundled w
 
 ## Build
 
-Open the repository root in Android Studio. Use JDK 17 or 21 and Android SDK
-35 (build tools 35.0.0). With Gradle 8.9:
+Open the repository root in Android Studio. Use JDK 21 and Android SDK
+37.0 (build tools 36.0.0). The checked-in wrapper uses Gradle 9.8.2:
 
 ```sh
-gradle wrapper --gradle-version 8.9 --distribution-type bin
 ./gradlew :app:assembleDebug
 ```
 
@@ -24,7 +23,7 @@ No network is required to acquire the artwork.
 - Monochrome provider switch only on Home and Search; a source badge on album/player.
 - Spring glass selection lenses, pressed-button motion, native shared artwork handoff.
 - Search and filtering, fixed album controls and a scrolling track list, saved albums, queue, radial seeking, shuffle/repeat.
-- Native YouTube Music provider in the existing app package: public client bootstrap, visitor context, home, album/artist/playlist details, filtered search, continuation pages and remote thumbnails. The internal API is undocumented and availability can change. Playback resolves provider-returned direct audio URLs inside Media3, without external app handoff. If the web client omits direct URLs, playback tries first-party Android Music (when connected), iOS and embedded-TV player clients; it does not decipher signatures or use a third-party stream proxy, and it respects playability and DRM responses. Rejected/expired streams are refreshed once. The fallback approach is informed by [InnerTune](https://github.com/z-huang/InnerTune) (GPL-3.0), without copying its source code. Tracks without a supported direct stream report a playback error; live availability is not guaranteed. Spotify remains sample data.
+- Native YouTube Music provider in the existing app package: public client bootstrap, visitor context, home, album/artist/playlist details, filtered search, continuation pages and remote thumbnails. The internal API is undocumented and availability can change. Playback now uses the hosted [InnerTubeX](https://github.com/MetrolistGroup/innertubex) v0.13.2 GPL-3.0 dependency to check public playability and resolve audio for Media3. The player routes direct, HLS, bounded HTTP range, and experimental SABR streams. SABR uses a private temporary contiguous byte buffer (64 MiB per source), not a persistent offline download; sparse seeks, attestation tokens, automatic transport recovery, and authenticated extraction are not implemented. Signed-in catalog access decisions are still respected; account cookies are not forwarded to the anonymous extractor. Direct/ranged media URLs can be refreshed; HLS/SABR failures may require retry. Live availability is not guaranteed. Spotify remains sample data.
 - Import music from the phone in Your shelf: embedded cover extraction, custom
   artwork, persisted file access, actual Media3 playback, background media session,
   and a cover-derived fluid atmosphere affected by decoded PCM bass/energy.
@@ -35,7 +34,7 @@ No network is required to acquire the artwork.
 
 Your shelf → YouTube Music account → Sign in with Google. The app opens Google's
 own sign-in page, then verifies the account through the Music account menu.
-Once connected, the app-private WebView session authenticates all Music-origin InnerTube requests, including browsing and playback;
+Once connected, the app-private WebView session authenticates Music-origin catalog requests and the account playability check; the separate InnerTubeX extractor remains anonymous;
 there is no password form, cookie import, external credential server, or credential
 backup. Disconnect clears this app's session. Google may block embedded sign-in
 or still decline direct audio streams; this integration does not bypass challenges.
@@ -118,3 +117,7 @@ are not overridden.
 
 Native playback settings include persistent speed and pitch controls and
 a 15, 30 or 60 minute sleep timer. The timer runs in the app process.
+
+### Playback debugging
+
+Run `adb logcat -s AfterglowPlayback:D ExoPlayerImplInternal:E` while selecting a public track. The debug APK emits fixed stage names such as `resolve_start`, `player_status_OK`, `resolved_sabr`, `transport_prepared_sabr`, `state_ready`, and `is_playing_true`. A non-OK provider status is reported as a sanitized category, not bypassed. No signed URLs or cookies are logged by AfterglowPlayback.

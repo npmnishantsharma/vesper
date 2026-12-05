@@ -1,17 +1,38 @@
 package com.afterglow.recordroom
 
 import android.net.Uri
-import android.os.SystemClock
-import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DataSpec
-import androidx.media3.datasource.ResolvingDataSource
 import java.io.IOException
 import java.net.URI
+import com.metrolist.innertubex.sabr.SabrBootstrap
 
 internal class RemoteAudioUnavailable(message: String) : IOException(message)
 
 internal data class DirectAudioFormat(val url: String, val mimeType: String, val bitrate: Long, val drc: Boolean = false)
-internal data class RemoteAudioStream(val url: String, val ttlSeconds: Long)
+internal data class RemoteAudioStream(
+    val url: String,
+    val ttlSeconds: Long,
+    val headers: Map<String, String> = emptyMap(),
+    val transport: AudioTransport = AudioTransport.DIRECT,
+    val contentLength: Long? = null,
+    val rangeChunkSize: Long = 1_048_576L,
+    val sabr: SabrBootstrap? = null,
+    val itag: Int? = null
+) {
+    override fun toString(): String = "RemoteAudioStream(ttlSeconds=$ttlSeconds)"
+}
+
+internal enum class AudioTransport { DIRECT, HLS, RANGED, SABR }
+
+internal interface DirectAudioProvider : AutoCloseable {
+    val sessionRevision: Long
+    fun resolveAudio(videoId: String): RemoteAudioStream
+    override fun close() = Unit
+}
+
+internal class CatalogAudioProvider(private val client: InnerTubeClient) : DirectAudioProvider {
+    override val sessionRevision: Long get() = client.sessionRevision
+    override fun resolveAudio(videoId: String) = client.resolveAudio(videoId)
+}
 internal data class AudioCandidateSelection(val stream: RemoteAudioStream?, val failure: AudioFailure?)
 
 internal fun evaluateAudioCandidate(
@@ -44,7 +65,7 @@ private val supportedAudioMimeTypes = setOf("audio/mp4", "audio/webm", "audio/aa
 
 private fun DirectAudioFormat.audioMime(): String = mimeType.substringBefore(';').trim().lowercase()
 
-private fun DirectAudioFormat.hasAllowedDirectUrl(): Boolean {
+internal fun isAllowedMediaUrl(url: String): Boolean {
     val address = runCatching { URI(url) }.getOrNull() ?: return false
     val host = address.host?.lowercase().orEmpty()
     return address.scheme.equals("https", ignoreCase = true) &&
@@ -52,8 +73,26 @@ private fun DirectAudioFormat.hasAllowedDirectUrl(): Boolean {
         (host == "googlevideo.com" || host.endsWith(".googlevideo.com"))
 }
 
+internal fun isAllowedHlsUrl(url: String): Boolean {
+    val address = runCatching { URI(url) }.getOrNull() ?: return false
+    val host = address.host?.lowercase().orEmpty()
+    return address.scheme.equals("https", ignoreCase = true) &&
+        address.rawUserInfo == null && address.port in listOf(-1, 443) &&
+        (isAllowedMediaUrl(url) || host == "youtube.com" || host.endsWith(".youtube.com")) &&
+        (address.path.orEmpty().startsWith("/manifest/") ||
+            address.path.orEmpty().startsWith("/api/manifest/"))
+}
+
+internal fun isSupportedStream(stream: RemoteAudioStream): Boolean = when (stream.transport) {
+    AudioTransport.DIRECT -> isAllowedMediaUrl(stream.url)
+    AudioTransport.HLS -> isAllowedHlsUrl(stream.url)
+    AudioTransport.RANGED -> isAllowedMediaUrl(stream.url) &&
+        (stream.contentLength ?: 0) > 0 && stream.rangeChunkSize > 0
+    AudioTransport.SABR -> stream.sabr?.let { isAllowedMediaUrl(it.serverAbrStreamingUrl) } == true
+}
+
 internal fun selectDirectAudio(formats: List<DirectAudioFormat>): DirectAudioFormat? =
-    formats.filter { it.audioMime() in supportedAudioMimeTypes && it.hasAllowedDirectUrl() }
+    formats.filter { it.audioMime() in supportedAudioMimeTypes && isAllowedMediaUrl(it.url) }
         .maxWithOrNull(compareBy<DirectAudioFormat> { !it.drc }.thenBy { it.bitrate })
 
 internal enum class AudioFailure(val operation: String, val explanation: String) {
@@ -80,43 +119,60 @@ internal fun Track.remoteMediaUri(): Uri? {
     return Uri.parse("afterglow-yt://track/$id")
 }
 
-@UnstableApi
-internal class RemoteAudioResolver(private val client: InnerTubeClient) : ResolvingDataSource.Resolver {
-    private data class Entry(val uri: Uri, val deadline: Long)
+/**
+ * Keep signed URLs in memory only. The provider can be replaced independently of the
+ * Media3 session. Never reuse an entry from an earlier account session.
+ */
+internal class DirectAudioCache(
+    private val provider: DirectAudioProvider,
+    private val nowMillis: () -> Long,
+    private val capacity: Int = 32
+) {
+    private data class Entry(val stream: RemoteAudioStream, val deadline: Long)
     private val cache = LinkedHashMap<String, Entry>(16, .75f, true)
     private var accountRevision = Long.MIN_VALUE
 
+    init { require(capacity > 0) }
+
     @Synchronized
-    private fun resolve(videoId: String): Uri {
-        val revision = client.sessionRevision
+    fun resolve(videoId: String): RemoteAudioStream {
+        if (!videoId.matches(Regex("[A-Za-z0-9_-]{11}"))) {
+            throw RemoteAudioUnavailable("Invalid track ID.")
+        }
+        val revision = provider.sessionRevision
         if (revision != accountRevision) {
             cache.clear()
             accountRevision = revision
         }
-        val now = SystemClock.elapsedRealtime()
-        cache[videoId]?.takeIf { it.deadline > now }?.let { return it.uri }
+        cache[videoId]?.takeIf { it.deadline > nowMillis() }?.let { return it.stream }
         cache.remove(videoId)
-        val stream = client.resolveAudio(videoId)
-        if (revision != client.sessionRevision) throw RemoteAudioUnavailable("Account changed. Retry playback.")
-        val uri = Uri.parse(stream.url)
-        // Keep the signed URL only in memory and refresh before its reported expiry.
-        val ttl = (stream.ttlSeconds - 30L).coerceAtLeast(0L)
-        if (ttl > 0) {
-            cache[videoId] = Entry(uri, SystemClock.elapsedRealtime() + ttl * 1000L)
-            while (cache.size > 32) cache.remove(cache.keys.first())
+        val result = provider.resolveAudio(videoId)
+        if (revision != provider.sessionRevision) {
+            throw RemoteAudioUnavailable("Account changed. Retry playback.")
         }
-        return uri
+        if (!isSupportedStream(result)) {
+            throw RemoteAudioUnavailable("The audio URL did not pass the player's safety checks.")
+        }
+        val stream = result.copy(headers = safeMediaHeaders(result.headers))
+        val ttl = (stream.ttlSeconds.coerceIn(0L, 1800L) - 30L).coerceAtLeast(0L)
+        if (ttl > 0) {
+            cache[videoId] = Entry(stream, nowMillis() + ttl * 1000L)
+            while (cache.size > capacity) cache.remove(cache.keys.first())
+        }
+        return stream
     }
 
     @Synchronized
     fun invalidate() {
         cache.clear()
-        accountRevision = client.sessionRevision
-    }
-
-    override fun resolveDataSpec(dataSpec: DataSpec): DataSpec {
-        if (dataSpec.uri.scheme != "afterglow-yt") return dataSpec
-        val videoId = dataSpec.uri.lastPathSegment ?: throw RemoteAudioUnavailable("Invalid track ID.")
-        return dataSpec.withUri(resolve(videoId))
+        accountRevision = provider.sessionRevision
     }
 }
+
+/** Authorization, cookies and range headers must never be forwarded to media hosts. */
+internal fun safeMediaHeaders(headers: Map<String, String>): Map<String, String> =
+    headers.filter { (name, value) ->
+        name.lowercase() in setOf("user-agent", "accept", "accept-language") &&
+            value.length <= 1024 && value.none { it.code < 32 || it.code == 127 }
+    }
+

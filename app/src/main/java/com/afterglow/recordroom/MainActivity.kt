@@ -208,7 +208,6 @@ fun RecordRoom(m:RoomModel) {
                         "Liked songs" -> m.records.filter { it.id in m.liked }.forEach { record ->
                             RecordRow(record,"Saved record",{ sheet=null;m.open(record) })
                         }
-                        "Liner notes" -> Text(if(r.isDemo)"A record-room concept from the original Afterglow design. This sample catalog simulates music playback. Import your own audio on Your shelf to listen to actual music." else if(r.remoteKind!=null) "A record from the YouTube Music catalog. Playback uses the in-app player when a direct audio stream is available." else "Add artwork to your local track and make this record room your own.",color=Muted,lineHeight=23.sp)
                         "About" -> {
                             Text("Afterglow / Record Room\nMusic, in your hands.\n\nYouTube Music browsing uses our own Kotlin client. Remote playback uses Media3 when a direct audio stream is available; Spotify is still sample data. Import local audio for native playback and cover-reactive atmosphere.",color=Muted,lineHeight=24.sp)
                             if (BuildConfig.DEBUG) {
@@ -594,10 +593,6 @@ private fun AlbumScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->Un
             if(r.remoteKind!=null && r.tracks.isEmpty()) item { Text("No tracks available.",color=Muted,fontSize=13.sp) }
         }
         if(r.source==Source.LOCAL)Primary("Change cover art",RecordIcons.Image,Modifier.fillMaxWidth()){chooseCover(r)}
-        Row(Modifier.fillMaxWidth().height(58.dp).glass(21).clickable{more("Liner notes")}.padding(horizontal=13.dp),verticalAlignment=Alignment.CenterVertically){
-            Column(Modifier.weight(1f)){Eyebrow("A NOTE FROM THE RECORD ROOM");Text("Read the liner notes",color=Ink,fontSize=15.sp)}
-            Icon(RecordIcons.Chevron,null)
-        }
         Spacer(Modifier.height(14.dp))
     }
 }

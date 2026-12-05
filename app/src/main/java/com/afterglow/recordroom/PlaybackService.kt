@@ -11,7 +11,6 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
-import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
@@ -76,6 +75,7 @@ private class PulseProcessor : BaseAudioProcessor() {
 @UnstableApi
 class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
+    private var audioProvider: DirectAudioProvider? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -89,23 +89,23 @@ class PlaybackService : MediaSessionService() {
                 .build()
         }
         val youtube = InnerTubeClient(applicationContext)
-        val audioResolver = RemoteAudioResolver(youtube)
+        val provider = InnerTubeXAudioProvider(youtube)
+        audioProvider = provider
         val http = DefaultHttpDataSource.Factory().setUserAgent(youtube.agent)
             .setConnectTimeoutMs(10000).setReadTimeoutMs(15000)
-        val sources = ResolvingDataSource.Factory(
-            DefaultDataSource.Factory(this, http), audioResolver
+        val sources = RemoteMediaSourceFactory(
+            applicationContext, provider, DefaultMediaSourceFactory(DefaultDataSource.Factory(this, http)), http
         )
         val player = ExoPlayer.Builder(this, factory)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(sources).setLoadErrorHandlingPolicy(
+            .setMediaSourceFactory(sources.setLoadErrorHandlingPolicy(
                 object : DefaultLoadErrorHandlingPolicy() {
                     override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
                         val causes = generateSequence<Throwable>(loadErrorInfo.exception) { it.cause }.toList()
                         if (causes.any { it is RemoteAudioUnavailable }) return C.TIME_UNSET
-                        val responseCode = causes
-                            .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
-                            .firstOrNull()?.responseCode
+                        val responseCode = causes.filterIsInstance<MediaHttpFailure>().firstOrNull()?.status
+                            ?: causes.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
                         if (responseCode != null && shouldRefreshAudioStream(responseCode, loadErrorInfo.errorCount)) {
-                            audioResolver.invalidate()
+                            sources.invalidate()
                             return 0L
                         }
                         return super.getRetryDelayMsFor(loadErrorInfo)
@@ -116,7 +116,20 @@ class PlaybackService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true)
             .build()
         player.addListener(object : androidx.media3.common.Player.Listener {
+            override fun onPlaybackStateChanged(state: Int) {
+                debugPlayback("state_" + when (state) {
+                    androidx.media3.common.Player.STATE_IDLE -> "idle"
+                    androidx.media3.common.Player.STATE_BUFFERING -> "buffering"
+                    androidx.media3.common.Player.STATE_READY -> "ready"
+                    androidx.media3.common.Player.STATE_ENDED -> "ended"
+                    else -> "unknown"
+                })
+            }
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                debugPlayback("is_playing_" + isPlaying)
+            }
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                debugPlayback("player_error_" + error.errorCode)
                 ErrorReporter.report("playback", "player_error", error, error.errorCode)
             }
         })
@@ -130,6 +143,8 @@ class PlaybackService : MediaSessionService() {
     override fun onDestroy() {
         session?.let { it.player.release(); it.release() }
         session = null
+        audioProvider?.close()
+        audioProvider = null
         super.onDestroy()
     }
 }
