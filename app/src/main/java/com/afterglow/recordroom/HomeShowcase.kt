@@ -33,7 +33,10 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit) {
     LaunchedEffect(m.source, m.youtubeAccountRevision, retry) {
         val force = retry != handledRetry
         handledRetry = retry
-        if(m.includesYouTube) m.loadRemoteHome(force = force)
+        if(m.includesYouTube) {
+            m.loadRemoteHome(force = force)
+            m.loadRemoteExplore(force = force)
+        }
     }
     val live = if(m.includesYouTube) m.remoteHome.distinctBy { it.id } else emptyList()
     val demos = if(m.source == Source.SPOTIFY || m.source == Source.BOTH) m.demos.filter { it.source == Source.SPOTIFY } else emptyList()
@@ -88,6 +91,29 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit) {
             }
         }
         if(albums.isNotEmpty()) item { ArtworkRail("Albums to explore","Full-length listening",albums,m) }
+        if(m.includesYouTube) m.remoteExplore?.newReleaseAlbums?.takeIf { it.isNotEmpty() }?.let { releases ->
+            item { ArtworkRail("New releases", "Fresh albums from YouTube Music", releases, m) }
+        }
+        if(m.includesYouTube) m.remoteExplore?.moodsAndGenres?.takeIf { it.isNotEmpty() }?.let { moods ->
+            item {
+                Column(Modifier.padding(horizontal = gutter), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    HomeHeading("Moods and genres", "Browse by the sound you want")
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                        items(moods, key = { it.endpoint.browseId + it.title }) { mood ->
+                            TextButton(onClick = { m.openBrowse(mood.endpoint, mood.title) }, modifier = Modifier.glass(18).padding(horizontal = 4.dp)) {
+                                Text(mood.title, color = Ink, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if(m.remoteExploreLoading && m.remoteExplore == null) item {
+            LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = gutter), color = Accent)
+        }
+        if(m.includesYouTube && m.remoteExploreError != null) item {
+            Text(m.remoteExploreError.orEmpty(), Modifier.padding(horizontal = gutter), color = Muted, fontSize = 12.sp)
+        }
         if(songs.isNotEmpty()) item {
             Column(Modifier.padding(horizontal=gutter)) {
                 HomeHeading("Pick a track","Straight to the music")
@@ -171,6 +197,44 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit) {
                     }
                     Icon(RecordIcons.Chevron,"Open library",tint=Muted)
                 }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun BrowseScreen(m: RoomModel) {
+    val page = m.remoteBrowse
+    LazyColumn(
+        Modifier.fillMaxSize().padding(horizontal = gutter),
+        contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                GlassIcon(RecordIcons.Down, "Go back", onClick = m::back)
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Eyebrow("YOUTUBE MUSIC", Muted)
+                    Text(m.remoteBrowseTitle, color = Ink, fontSize = 25.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+        if (m.remoteBrowseLoading && page == null) item { LinearProgressIndicator(Modifier.fillMaxWidth(), color = Accent) }
+        m.remoteBrowseError?.let { error -> item { Text(error, color = Muted, fontSize = 13.sp) } }
+        items(page?.records.orEmpty(), key = { it.id }) { record ->
+            Row(Modifier.fillMaxWidth().height(72.dp).glass(14).clickable { m.open(record) }.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Cover(record, Modifier.size(56.dp).clip(RoundedCornerShape(8.dp)))
+                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                    Text(record.title, color = Ink, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(record.artist, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Icon(RecordIcons.Chevron, null, tint = Muted)
+            }
+        }
+        if (page?.continuation != null) item {
+            TextButton(onClick = m::loadMoreBrowse, enabled = !m.remoteBrowseLoading, modifier = Modifier.fillMaxWidth()) {
+                Text(if (m.remoteBrowseLoading) "Loading…" else "Load more")
             }
         }
     }

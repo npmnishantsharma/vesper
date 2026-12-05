@@ -36,6 +36,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     private val youtube = InnerTubeClient(app)
     private val youtubeSession = YouTubeSession(app)
     var youtubeAccountName by mutableStateOf<String?>(null); private set
+    var youtubeAccountInfo by mutableStateOf<YouTubeAccountInfo?>(null); private set
     var youtubeAccountConnected by mutableStateOf(false); private set
     var youtubeAccountSaved by mutableStateOf(youtubeSession.enabled); private set
     var youtubeAccountRevision by mutableLongStateOf(youtubeSession.revision); private set
@@ -52,6 +53,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
                 val account = youtube.verifyAccount()
                 withContext(Dispatchers.IO) { youtubeSession.confirm() }
                 youtubeAccountName = account.name
+                youtubeAccountInfo = account
                 youtubeAccountConnected = true
                 youtubeAccountSaved = true
                 invalidateRemoteCatalog()
@@ -73,6 +75,8 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         youtubeAccountSaved = false
         youtubeAccountConnected = false
         youtubeAccountName = null
+                youtubeAccountInfo = null
+        youtubeAccountInfo = null
         youtubeAccountError = null
         youtubeAccountBusy = true
         // Clear the app's private sign-in WebView, not the device's Google account.
@@ -109,11 +113,26 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     var remoteHome by mutableStateOf(emptyList<Record>()); private set
     var remoteHomeLoading by mutableStateOf(false); private set
     var remoteHomeError by mutableStateOf<String?>(null); private set
+    var remoteExplore by mutableStateOf<YouTubeExplorePage?>(null); private set
+    var remoteExploreLoading by mutableStateOf(false); private set
+    var remoteExploreError by mutableStateOf<String?>(null); private set
+    var remoteLikedPlaylists by mutableStateOf(emptyList<Record>()); private set
+    var remoteLikedPlaylistsLoading by mutableStateOf(false); private set
+    var remoteBrowse by mutableStateOf<YouTubePage?>(null); private set
+    var remoteBrowseTitle by mutableStateOf(""); private set
+    var remoteBrowseLoading by mutableStateOf(false); private set
+    var remoteBrowseError by mutableStateOf<String?>(null); private set
+    var remoteQueueTracks by mutableStateOf(emptyList<Track>()); private set
+    var remoteQueueContinuation by mutableStateOf<String?>(null); private set
+    var remoteQueueLoading by mutableStateOf(false); private set
+    var remoteLyrics by mutableStateOf<String?>(null); private set
+    var remoteTranscript by mutableStateOf<List<YouTubeTranscriptCue>>(emptyList()); private set
+    var remoteRelatedRecords by mutableStateOf(emptyList<Record>()); private set
     var remoteSearch by mutableStateOf(emptyList<Record>()); private set
     var remoteSearchLoading by mutableStateOf(false); private set
     var remoteSearchError by mutableStateOf<String?>(null); private set
     var searchContinuation by mutableStateOf<String?>(null); private set
-    private data class SearchKey(val query: String, val kind: YouTubeKind?)
+    private data class SearchKey(val query: String, val kind: YouTubeKind?, val filter: String? = null)
     private val suggestionCache = CatalogCache<String, YouTubeSuggestions>(viewModelScope, 32, 3 * 60_000L)
     var searchSuggestions by mutableStateOf(YouTubeSuggestions(emptyList(), emptyList())); private set
     var suggestionQuery by mutableStateOf(""); private set
@@ -126,15 +145,27 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     private var prefetchJob: Job? = null
     private var detailJob: Job? = null
     var searchInput by mutableStateOf("")
-    var searchTab by mutableIntStateOf(4)
+    var searchTab by mutableIntStateOf(5)
+    var playlistSearchFilter by mutableIntStateOf(0); private set
     var displayedSearchQuery by mutableStateOf(""); private set
     var displayedSearchKind by mutableStateOf<YouTubeKind?>(null); private set
+    var displayedSearchFilter by mutableStateOf<String?>(null); private set
     private var homeGeneration = 0
+    private var browseGeneration = 0
+    private var browseOrigin = Screen.HOME
+    private var playbackExtrasTrackId: String? = null
+    private var playbackExtrasJob: Job? = null
+    private var queueVideoId: String? = null
     private var searchGeneration = 0
     private var searchQuery = ""
     private var searchKind: YouTubeKind? = null
+    private var activeSearchFilter: YouTubeSearchFilter? = null
     private var remoteKnown by mutableStateOf(readRemoteFavorites())
     val includesYouTube get() = source == Source.YOUTUBE || source == Source.BOTH
+
+    fun selectPlaylistSearchFilter(index: Int) {
+        playlistSearchFilter = index.coerceIn(0, 1)
+    }
 
     private fun invalidateRemoteCatalog() {
         // Continuations and personalized feeds belong to the old account context.
@@ -153,6 +184,25 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         remoteHome = emptyList()
         remoteHomeLoading = false
         remoteHomeError = null
+        remoteExplore = null
+        remoteExploreLoading = false
+        remoteExploreError = null
+        remoteLikedPlaylists = emptyList()
+        remoteLikedPlaylistsLoading = false
+        remoteBrowse = null
+        remoteBrowseTitle = ""
+        remoteBrowseLoading = false
+        remoteBrowseError = null
+        browseGeneration++
+        playbackExtrasJob?.cancel()
+        playbackExtrasTrackId = null
+        remoteQueueTracks = emptyList()
+        remoteQueueContinuation = null
+        remoteQueueLoading = false
+        queueVideoId = null
+        remoteLyrics = null
+        remoteTranscript = emptyList()
+        remoteRelatedRecords = emptyList()
         remoteSearch = emptyList()
         remoteSearchLoading = false
         remoteSearchError = null
@@ -225,6 +275,185 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         } finally { if (generation == homeGeneration) remoteHomeLoading = false }
     }
 
+    suspend fun loadRemoteExplore(force: Boolean = false) {
+        if (!includesYouTube || (!force && remoteExplore != null)) return
+        remoteExploreLoading = true
+        remoteExploreError = null
+        try {
+            remoteExplore = youtube.explorePage()
+        } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+        catch (error: Exception) {
+            ErrorReporter.report("catalog", "explore", error)
+            remoteExploreError = error.message ?: "Explore is unavailable."
+        } finally { remoteExploreLoading = false }
+    }
+
+    fun openBrowse(endpoint: YouTubeEndpoint, title: String) {
+        browseOrigin = screen
+        remoteBrowseTitle = title
+        remoteBrowse = null
+        remoteBrowseError = null
+        screen = Screen.BROWSE
+        val generation = ++browseGeneration
+        remoteBrowseLoading = true
+        viewModelScope.launch {
+            try {
+                val page = youtube.artistItems(endpoint)
+                if (generation == browseGeneration) {
+                    remoteBrowse = page
+                    rememberRemote(page.records)
+                }
+            } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+            catch (error: Exception) {
+                ErrorReporter.report("catalog", "browse_category", error)
+                if (generation == browseGeneration) remoteBrowseError = error.message ?: "Could not load this category."
+            } finally { if (generation == browseGeneration) remoteBrowseLoading = false }
+        }
+    }
+
+    fun loadMoreBrowse() {
+        val token = remoteBrowse?.continuation ?: return
+        if (remoteBrowseLoading) return
+        val generation = browseGeneration
+        remoteBrowseLoading = true
+        viewModelScope.launch {
+            try {
+                val page = youtube.artistItemsContinuation(token)
+                if (generation == browseGeneration) {
+                    val records = (remoteBrowse?.records.orEmpty() + page.records).distinctBy { it.id }
+                    remoteBrowse = YouTubePage(records, page.continuation?.takeUnless { it == token })
+                    rememberRemote(page.records)
+                }
+            } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+            catch (error: Exception) {
+                ErrorReporter.report("catalog", "browse_pagination", error)
+                if (generation == browseGeneration) remoteBrowseError = error.message ?: "Could not load more records."
+            } finally { if (generation == browseGeneration) remoteBrowseLoading = false }
+        }
+    }
+
+    suspend fun loadLikedPlaylists() {
+        if (!youtubeAccountConnected || remoteLikedPlaylistsLoading) return
+        remoteLikedPlaylistsLoading = true
+        try {
+            remoteLikedPlaylists = youtube.likedPlaylists()
+            rememberRemote(remoteLikedPlaylists)
+        } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+        catch (error: Exception) { ErrorReporter.report("catalog", "liked_playlists", error) }
+        finally { remoteLikedPlaylistsLoading = false }
+    }
+
+    fun loadRemotePlaybackContext() {
+        val record = currentRecord?.takeIf { it.remoteKind != null && !it.isDemo } ?: return
+        val track = record.tracks.getOrNull(trackIndex) ?: return
+        if (playbackExtrasTrackId == track.id) return
+        playbackExtrasTrackId = track.id
+        remoteQueueTracks = record.tracks
+        remoteQueueContinuation = null
+        playbackExtrasJob?.cancel()
+        playbackExtrasJob = viewModelScope.launch {
+            remoteLyrics = null
+            remoteTranscript = emptyList()
+            remoteRelatedRecords = emptyList()
+            val videoId = track.id.removePrefix("yt-track-").takeIf { it.matches(Regex("[A-Za-z0-9_-]{11}")) } ?: return@launch
+            try {
+                val page = youtube.nextPage(YouTubeWatchEndpoint(videoId))
+                if (currentRecord?.tracks?.getOrNull(trackIndex)?.id != track.id) return@launch
+                queueVideoId = videoId
+                remoteQueueContinuation = page.continuation.takeIf { record.remoteKind == YouTubeKind.SONG }
+                remoteQueueTracks = if (record.remoteKind != YouTubeKind.SONG) record.tracks else page.tracks.ifEmpty { listOf(track) }
+                if (record.remoteKind == YouTubeKind.SONG) {
+                    appendRemoteQueue(record, page.tracks)
+                }
+                page.lyrics?.let { remoteLyrics = youtube.lyrics(it) }
+                page.related?.let { endpoint -> remoteRelatedRecords = youtube.related(endpoint).records }
+            } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+            catch (error: Exception) { ErrorReporter.report("playback", "queue_context", error) }
+        }
+    }
+
+    private fun appendRemoteQueue(record: Record, tracks: List<Track>) {
+        val current = currentRecord?.takeIf { it.id == record.id } ?: record
+        val known = current.tracks.mapTo(mutableSetOf()) { it.id }
+        val additions = tracks.filter { it.id.startsWith("yt-track-") && known.add(it.id) }
+        if (additions.isEmpty()) return
+        val updated = current.copy(tracks = current.tracks + additions)
+        currentRecord = updated
+        controller?.addMediaItems(additions.map { item ->
+            MediaItem.Builder().setMediaId(item.id).setUri(item.remoteMediaUri()!!).setMediaMetadata(
+                MediaMetadata.Builder().setTitle(item.title).setArtist(record.artist).setAlbumTitle(record.title)
+                    .setArtworkUri(record.artworkUri(app)).build()
+            ).build()
+        })
+        remoteQueueTracks = updated.tracks
+    }
+
+    fun loadMoreRemoteQueue() {
+        val continuation = remoteQueueContinuation ?: return
+        val videoId = queueVideoId ?: return
+        if (remoteQueueLoading) return
+        val trackId = playbackExtrasTrackId
+        remoteQueueLoading = true
+        viewModelScope.launch {
+            try {
+                val page = youtube.nextPage(YouTubeWatchEndpoint(videoId), continuation)
+                if (trackId != playbackExtrasTrackId) return@launch
+                currentRecord?.let { appendRemoteQueue(it, page.tracks) }
+                remoteQueueContinuation = page.continuation?.takeUnless { it == continuation }
+            } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+            catch (error: Exception) { ErrorReporter.report("playback", "queue_pagination", error) }
+            finally { remoteQueueLoading = false }
+        }
+    }
+
+    fun loadTranscript() {
+        val track = currentRecord?.tracks?.getOrNull(trackIndex) ?: return
+        val videoId = track.id.removePrefix("yt-track-").takeIf { it.matches(Regex("[A-Za-z0-9_-]{11}")) } ?: return
+        viewModelScope.launch {
+            try { remoteTranscript = youtube.transcript(videoId) }
+            catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+            catch (error: Exception) { ErrorReporter.report("playback", "transcript", error); message = error.message ?: "Transcript unavailable." }
+        }
+    }
+
+    fun playRemoteTrack(track: Track) {
+        val record = currentRecord ?: return
+        val existingIndex = record.tracks.indexOfFirst { it.id == track.id }
+        if (existingIndex >= 0) {
+            play(record, existingIndex)
+            return
+        }
+        val videoId = track.id.removePrefix("yt-track-").takeIf { it.matches(Regex("[A-Za-z0-9_-]{11}")) } ?: return
+        play(Record(
+            id = "yt-song-$videoId", title = track.title, artist = record.artist, source = Source.YOUTUBE,
+            genre = "Song", artUri = record.artUri, tracks = listOf(track), remoteKind = YouTubeKind.SONG, remoteId = videoId
+        ))
+    }
+
+    fun playRemoteEndpoint(endpoint: YouTubeWatchEndpoint) {
+        pendingPlay?.cancel()
+        pendingPlay = viewModelScope.launch {
+            try {
+                val page = youtube.nextPage(endpoint)
+                val tracks = page.tracks.distinctBy { it.id }
+                val first = tracks.firstOrNull() ?: throw IllegalStateException("YouTube Music returned an empty radio queue.")
+                val videoId = first.id.removePrefix("yt-track-")
+                val source = currentRecord ?: selected
+                val record = Record(
+                    id = "yt-radio-$videoId", title = page.title ?: source.title, artist = source.artist,
+                    source = Source.YOUTUBE, genre = "Radio", artUri = source.artUri, tracks = tracks,
+                    remoteKind = YouTubeKind.SONG, remoteId = videoId
+                )
+                rememberRemote(listOf(record))
+                startPlayback(record, page.currentIndex ?: 0, false)
+            } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+            catch (error: Exception) {
+                ErrorReporter.report("playback", "radio_queue", error)
+                message = error.message ?: "Could not start this radio mix."
+            }
+        }
+    }
+
     suspend fun loadSearchSuggestions(input: String) {
         val query = input.trim().take(200)
         val generation = ++suggestionGeneration
@@ -247,11 +476,14 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         catch (_: Exception) { /* Suggestions are optional; normal search remains usable. */ }
     }
 
-    suspend fun loadRemoteSearch(query: String, kind: YouTubeKind?, force: Boolean = false) {
+    suspend fun loadRemoteSearch(
+        query: String, kind: YouTubeKind?, force: Boolean = false, filter: YouTubeSearchFilter? = null
+    ) {
         val generation = ++searchGeneration
-        val key = SearchKey(query.trim(), kind)
-        searchQuery = key.query; searchKind = kind
+        val key = SearchKey(query.trim(), kind, filter?.value)
+        searchQuery = key.query; searchKind = kind; activeSearchFilter = filter
         displayedSearchQuery = key.query; displayedSearchKind = kind
+        displayedSearchFilter = filter?.value
         remoteSearchError = null
         if (!includesYouTube) {
             remoteSearch = emptyList(); searchContinuation = null; remoteSearchLoading = false; return
@@ -265,7 +497,9 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
             // Debounce only network misses; cached searches appear without delay.
             if (cached == null && key.query.isNotBlank()) delay(300)
             val page = searchCache.get(key, force) {
-                if (key.query.isBlank()) youtube.explore(kind) else youtube.search(key.query, kind)
+                if (key.query.isBlank()) youtube.explore(kind)
+                else if (filter != null) youtube.searchFiltered(key.query, filter)
+                else youtube.search(key.query, kind)
             }
             if (generation == searchGeneration) {
                 remoteSearch = page.records; searchContinuation = page.continuation; rememberRemote(page.records)
@@ -285,11 +519,13 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         remoteSearchLoading = true; remoteSearchError = null
         viewModelScope.launch {
             try {
-                val page = if (query.isBlank()) youtube.explore(kind, token) else youtube.search(query, kind, token)
+                val page = if (query.isBlank()) youtube.explore(kind, token)
+                    else if (activeSearchFilter != null) youtube.searchFiltered(query, activeSearchFilter, token)
+                    else youtube.search(query, kind, token)
                 if (generation == searchGeneration) {
                     remoteSearch = (remoteSearch + page.records).distinctBy { it.id }
                     searchContinuation = page.continuation?.takeUnless { it == token }
-                    searchCache.put(SearchKey(query, kind), YouTubePage(remoteSearch, searchContinuation))
+                    searchCache.put(SearchKey(query, kind, activeSearchFilter?.value), YouTubePage(remoteSearch, searchContinuation))
                     rememberRemote(page.records)
                 }
             } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
@@ -456,6 +692,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         opening++
         screen= when(screen) {
             Screen.PLAYER -> playerOrigin
+            Screen.BROWSE -> browseOrigin
             Screen.ALBUM, Screen.LOADING -> detailOrigin
             Screen.SEARCH,Screen.LIBRARY -> Screen.HOME
             else -> Screen.HOME
@@ -490,6 +727,15 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     private fun startPlayback(record: Record, index:Int, shuffled:Boolean) {
+        playbackExtrasJob?.cancel()
+        playbackExtrasTrackId = null
+        queueVideoId = null
+        remoteQueueContinuation = null
+        remoteQueueLoading = false
+        remoteQueueTracks = record.tracks
+        remoteLyrics = null
+        remoteTranscript = emptyList()
+        remoteRelatedRecords = emptyList()
         if (record.tracks.isEmpty()) { ErrorReporter.report("playback", "empty_tracks"); message="No playable tracks available."; return }
         if(record.isDemo) {
             currentRecord=record
@@ -533,6 +779,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         c.play()
         showPlayer()
         sync()
+        playbackExtrasTrackId = null
     }
     fun retryNativePlayback() {
         val record = currentRecord ?: return

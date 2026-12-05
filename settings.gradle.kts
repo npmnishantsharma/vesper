@@ -7,3 +7,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "Afterglow"
 include(":app")
+include(":innertube")

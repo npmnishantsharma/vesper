@@ -6,16 +6,57 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import org.brotli.dec.BrotliInputStream
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
+import java.net.Proxy
 import java.net.URL
 import java.net.URLEncoder
+import java.util.Base64
 import java.util.Locale
+import java.util.zip.GZIPInputStream
+import java.util.zip.InflaterInputStream
 
 /** Independent HTTP and JSON implementation, kept inside the app's existing package. */
 enum class YouTubeKind { SONG, ALBUM, ARTIST, PLAYLIST }
-data class YouTubePage(val records: List<Record>, val continuation: String? = null)
+data class YouTubePage(
+    val records: List<Record>, val continuation: String? = null, val sections: List<YouTubeSection> = emptyList()
+)
 data class YouTubeSuggestions(val queries: List<String>, val records: List<Record>)
+data class YouTubeSearchFilter(val value: String, val kind: YouTubeKind? = null) {
+    companion object {
+        val SONG = YouTubeSearchFilter("EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D", YouTubeKind.SONG)
+        val VIDEO = YouTubeSearchFilter("EgWKAQIQAWoKEAkQChAFEAMQBA%3D%3D", YouTubeKind.SONG)
+        val ALBUM = YouTubeSearchFilter("EgWKAQIYAWoKEAkQChAFEAMQBA%3D%3D", YouTubeKind.ALBUM)
+        val ARTIST = YouTubeSearchFilter("EgWKAQIgAWoKEAkQChAFEAMQBA%3D%3D", YouTubeKind.ARTIST)
+        val FEATURED_PLAYLIST = YouTubeSearchFilter("EgeKAQQoADgBagwQDhAKEAMQBRAJEAQ%3D", YouTubeKind.PLAYLIST)
+        val COMMUNITY_PLAYLIST = YouTubeSearchFilter("EgeKAQQoAEABagoQAxAEEAoQCRAF", YouTubeKind.PLAYLIST)
+    }
+}
+data class YouTubeEndpoint(val browseId: String, val params: String? = null)
+data class YouTubeSection(val title: String, val records: List<Record>, val more: YouTubeEndpoint? = null)
+data class YouTubeArtistPage(
+    val title: String, val artUri: String?, val description: String?, val sections: List<YouTubeSection>,
+    val shuffleEndpoint: YouTubeWatchEndpoint? = null, val radioEndpoint: YouTubeWatchEndpoint? = null
+)
+data class YouTubeCollectionPage(
+    val record: Record, val tracks: List<Track>, val continuation: String?,
+    val shuffleEndpoint: YouTubeWatchEndpoint? = null, val radioEndpoint: YouTubeWatchEndpoint? = null
+)
+data class YouTubeMoodGenre(val title: String, val endpoint: YouTubeEndpoint, val artUri: String?)
+data class YouTubeExplorePage(val newReleaseAlbums: List<Record>, val moodsAndGenres: List<YouTubeMoodGenre>)
+data class YouTubeWatchEndpoint(
+    val videoId: String?, val playlistId: String? = null, val playlistSetVideoId: String? = null,
+    val index: Int? = null, val params: String? = null
+)
+data class YouTubeNextPage(
+    val title: String?, val tracks: List<Track>, val currentIndex: Int?,
+    val lyrics: YouTubeEndpoint?, val related: YouTubeEndpoint?, val continuation: String?,
+    val endpoint: YouTubeWatchEndpoint? = null
+)
+data class YouTubeTranscriptCue(val startOffsetMs: Long, val durationMs: Long, val text: String)
+data class YouTubeAccountInfo(val name: String, val email: String?, val channelHandle: String?)
 
 private class CatalogHttpException(val status: Int) : IOException("YouTube Music returned HTTP $status")
 
@@ -23,12 +64,29 @@ class InnerTubeClient(context: Context) {
     private val prefs = context.getSharedPreferences("youtube_public_context", Context.MODE_PRIVATE)
     private val session = YouTubeSession(context)
     internal val sessionRevision: Long get() = session.revision
-    private val language = Locale.getDefault().language.ifBlank { "en" }
-    private val country = Locale.getDefault().country.ifBlank { "IN" }
+    private var language = Locale.getDefault().language.ifBlank { "en" }
+    private var country = Locale.getDefault().country.ifBlank { "IN" }
+    private var networkProxy: Proxy? = null
     private data class Profile(val version: String, val key: String?, val visitor: String?, val fetchedAt: Long)
     private var profile: Profile? = null
     private val origin = "https://music.youtube.com"
     internal val agent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+    fun setLocale(language: String, country: String) {
+        this.language = language.takeIf { it.matches(Regex("[A-Za-z-]{2,12}")) } ?: "en"
+        this.country = country.takeIf { it.matches(Regex("[A-Za-z]{2}")) } ?: "US"
+        profile = null
+    }
+
+    fun setProxy(proxy: Proxy?) {
+        networkProxy = proxy
+    }
+
+    fun setVisitorData(visitor: String?) {
+        val valid = visitor?.takeIf { it.startsWith("Cgt") }
+        prefs.edit().putString("visitor", valid).apply()
+        profile = profile?.copy(visitor = valid, fetchedAt = System.currentTimeMillis())
+    }
 
     // Discover and cache the public profile; no third-party account credentials or static API key.
     @Synchronized
@@ -86,7 +144,7 @@ class InnerTubeClient(context: Context) {
                     !target.path.startsWith("/youtubei/v1/") || target.port !in listOf(-1, 443))) {
             throw IOException("Refused to send an account session outside YouTube Music.")
         }
-        val connection = target.openConnection() as HttpURLConnection
+        val connection = (networkProxy?.let { target.openConnection(it) } ?: target.openConnection()) as HttpURLConnection
         try {
             // Never forward signed-in session headers on an HTTP redirect.
             if (authenticated) connection.instanceFollowRedirects = false
@@ -95,6 +153,7 @@ class InnerTubeClient(context: Context) {
             connection.requestMethod = if (body == null) "GET" else "POST"
             connection.setRequestProperty("User-Agent", userAgent)
             connection.setRequestProperty("Accept", if (body == null) "*/*" else "application/json")
+            connection.setRequestProperty("Accept-Encoding", "gzip, deflate, br")
             headers.forEach { (name, value) -> connection.setRequestProperty(name, value) }
             if (body != null) {
                 connection.doOutput = true
@@ -105,22 +164,24 @@ class InnerTubeClient(context: Context) {
             }
             val status = connection.responseCode
             if (status !in 200..299) throw CatalogHttpException(status)
-            return connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            return decodeContentEncoding(connection.inputStream, connection.getHeaderField("Content-Encoding"))
+                .bufferedReader(Charsets.UTF_8).use { it.readText() }
         } finally { connection.disconnect() }
     }
 
     private fun post(
         endpoint: String, arguments: JSONObject, continuation: String? = null,
-        verifySession: Boolean = false
+        verifySession: Boolean = false, contextOverride: JSONObject? = null
     ): JSONObject = try {
-        postInternal(endpoint, arguments, continuation, verifySession)
+        postInternal(endpoint, arguments, continuation, verifySession, contextOverride)
     } catch (error: Exception) {
         ErrorReporter.report("catalog", endpoint.replace('/', '_'), error, (error as? CatalogHttpException)?.status)
         throw error
     }
 
     private fun postInternal(
-        endpoint: String, arguments: JSONObject, continuation: String?, verifySession: Boolean
+        endpoint: String, arguments: JSONObject, continuation: String?, verifySession: Boolean,
+        contextOverride: JSONObject?
     ): JSONObject {
         val client = publicProfile()
         val ctx = JSONObject().put("client", JSONObject().apply {
@@ -152,7 +213,7 @@ class InnerTubeClient(context: Context) {
             if (session.enabled) throw IOException("YouTube Music session expired. Reconnect your account.")
         }
         headers.putAll(auth)
-        arguments.put("context", ctx)
+        arguments.put("context", contextOverride ?: ctx)
         return JSONObject(request(url, arguments, headers))
     }
 
@@ -163,18 +224,31 @@ class InnerTubeClient(context: Context) {
     }
 
     suspend fun search(query: String, kind: YouTubeKind? = null, continuation: String? = null): YouTubePage = withContext(Dispatchers.IO) {
+        val filter = when (kind) {
+            YouTubeKind.SONG -> YouTubeSearchFilter.SONG
+            YouTubeKind.ALBUM -> YouTubeSearchFilter.ALBUM
+            YouTubeKind.ARTIST -> YouTubeSearchFilter.ARTIST
+            YouTubeKind.PLAYLIST -> YouTubeSearchFilter.COMMUNITY_PLAYLIST
+            null -> null
+        }
+        searchFiltered(query, filter, continuation)
+    }
+
+    suspend fun searchFiltered(query: String, filter: YouTubeSearchFilter?, continuation: String? = null): YouTubePage = withContext(Dispatchers.IO) {
         val body = JSONObject()
         if (continuation == null) {
             body.put("query", query)
-            if (kind != null) body.put("params", when (kind) {
-                YouTubeKind.SONG -> "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D"
-                YouTubeKind.ALBUM -> "EgWKAQIYAWoKEAkQChAFEAMQBA%3D%3D"
-                YouTubeKind.ARTIST -> "EgWKAQIgAWoKEAkQChAFEAMQBA%3D%3D"
-                YouTubeKind.PLAYLIST -> "EgeKAQQoAEABagoQAxAEEAoQCRAF"
-            })
+            filter?.let { body.put("params", it.value) }
         }
         val doc = post("search", body, continuation)
-        YouTubePage(parseRecords(doc).filter { kind == null || it.remoteKind == kind }, continuationOf(doc))
+        YouTubePage(
+            parseRecords(doc).filter { filter?.kind == null || it.remoteKind == filter.kind },
+            continuationOf(doc), parseSections(doc)
+        )
+    }
+
+    suspend fun searchSummary(query: String): List<YouTubeSection> = withContext(Dispatchers.IO) {
+        parseSections(post("search", JSONObject().put("query", query)))
     }
 
     suspend fun suggestions(input: String): YouTubeSuggestions = withContext(Dispatchers.IO) {
@@ -183,7 +257,19 @@ class InnerTubeClient(context: Context) {
     }
     suspend fun home(): YouTubePage = withContext(Dispatchers.IO) {
         val doc = browseDocument("FEmusic_home")
-        YouTubePage(parseRecords(doc), continuationOf(doc))
+        val records = parseRecords(doc).toMutableList()
+        val sections = parseSections(doc).toMutableList()
+        var continuation = continuationOf(doc)
+        val seen = mutableSetOf<String>()
+        while (continuation != null && seen.size < 100) {
+            val token = continuation ?: break
+            if (!seen.add(token)) break
+            val next = browseDocument(continuation = token)
+            records += parseRecords(next)
+            sections += parseSections(next)
+            continuation = continuationOf(next)
+        }
+        YouTubePage(records.distinctBy { it.id }, continuation, sections)
     }
     suspend fun explore(kind: YouTubeKind?, continuation: String? = null): YouTubePage = withContext(Dispatchers.IO) {
         val doc = if (continuation == null) browseDocument(if (kind == YouTubeKind.ALBUM) "FEmusic_new_releases_albums" else "FEmusic_home")
@@ -193,11 +279,180 @@ class InnerTubeClient(context: Context) {
     suspend fun browse(id: String, params: String? = null): JSONObject = withContext(Dispatchers.IO) {
         browseDocument(id, params)
     }
+    suspend fun browsePage(id: String, params: String? = null): YouTubePage = withContext(Dispatchers.IO) {
+        val doc = browseDocument(id, params)
+        YouTubePage(parseRecords(doc), continuationOf(doc), parseSections(doc))
+    }
+    suspend fun albumSongs(playlistId: String): List<Track> = withContext(Dispatchers.IO) {
+        val doc = browseDocument("VL${playlistId.removePrefix("VL")}")
+        loadTrackPages(doc)
+    }
+    suspend fun artist(browseId: String): YouTubeArtistPage = withContext(Dispatchers.IO) {
+        val doc = browseDocument(browseId)
+        val header = findObject(doc, "musicImmersiveHeaderRenderer") ?: findObject(doc, "musicVisualHeaderRenderer")
+            ?: throw IOException("YouTube Music did not return an artist header.")
+        YouTubeArtistPage(
+            title = header.optJSONObject("title")?.let(::readText).orEmpty(),
+            artUri = thumbnail(header),
+            description = header.optJSONObject("description")?.let(::readText),
+            sections = parseSections(doc),
+            shuffleEndpoint = watchEndpoint(header.optJSONObject("playButton")?.optJSONObject("buttonRenderer")?.optJSONObject("navigationEndpoint")),
+            radioEndpoint = watchEndpoint(header.optJSONObject("startRadioButton")?.optJSONObject("buttonRenderer")?.optJSONObject("navigationEndpoint"))
+        )
+    }
+    suspend fun artistItems(endpoint: YouTubeEndpoint): YouTubePage = withContext(Dispatchers.IO) {
+        val doc = browseDocument(endpoint.browseId, endpoint.params)
+        YouTubePage(parseRecords(doc), continuationOf(doc), parseSections(doc))
+    }
+    suspend fun artistItemsContinuation(continuation: String): YouTubePage = withContext(Dispatchers.IO) {
+        val doc = browseDocument(continuation = continuation)
+        YouTubePage(parseRecords(doc), continuationOf(doc), parseSections(doc))
+    }
+    suspend fun playlist(playlistId: String): YouTubeCollectionPage = withContext(Dispatchers.IO) {
+        val id = playlistId.removePrefix("VL")
+        val doc = browseDocument("VL$id")
+        val header = findObject(doc, "musicResponsiveHeaderRenderer")
+            ?: findObject(doc, "musicEditablePlaylistDetailHeaderRenderer")?.let { it.optJSONObject("header")?.optJSONObject("musicResponsiveHeaderRenderer") }
+            ?: throw IOException("YouTube Music did not return a playlist header.")
+        val shuffle = endpointForIcon(header, "MUSIC_SHUFFLE")
+        val radio = endpointForIcon(header, "MIX")
+        val record = collectionRecord(YouTubeKind.PLAYLIST, "VL$id", header).copy(
+            remoteShuffleEndpoint = shuffle, remoteRadioEndpoint = radio
+        )
+        YouTubeCollectionPage(record, tracksFrom(doc), continuationOf(doc), shuffle, radio)
+    }
+    suspend fun playlistContinuation(continuation: String): YouTubePage = withContext(Dispatchers.IO) {
+        val doc = browseDocument(continuation = continuation)
+        YouTubePage(parseRecords(doc).filter { it.remoteKind == YouTubeKind.SONG }, continuationOf(doc), parseSections(doc))
+    }
+    suspend fun explorePage(): YouTubeExplorePage = withContext(Dispatchers.IO) {
+        val doc = browseDocument("FEmusic_explore")
+        val releases = mutableListOf<Record>()
+        val moods = mutableListOf<YouTubeMoodGenre>()
+        visit(doc) { parent ->
+            val carousel = parent.optJSONObject("musicCarouselShelfRenderer") ?: return@visit
+            val header = carousel.optJSONObject("header")?.let { findObject(it, "musicCarouselShelfBasicHeaderRenderer") } ?: return@visit
+            val browse = findObject(header, "moreContentButton")?.optJSONObject("buttonRenderer")
+                ?.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint") ?: return@visit
+            when (browse.optString("browseId")) {
+                "FEmusic_new_releases_albums" -> releases += parseRecords(carousel).filter { it.remoteKind == YouTubeKind.ALBUM }
+                "FEmusic_moods_and_genres" -> moods += parseMoodGenres(carousel)
+            }
+        }
+        if (releases.isEmpty() && moods.isEmpty()) {
+            val sections = parseSections(doc)
+            releases += sections.flatMap { it.records }.filter { it.remoteKind == YouTubeKind.ALBUM }
+            moods += parseMoodGenres(doc)
+        }
+        YouTubeExplorePage(releases.distinctBy { it.id }, moods.distinctBy { it.endpoint })
+    }
+    suspend fun newReleaseAlbums(): List<Record> = withContext(Dispatchers.IO) {
+        parseRecords(browseDocument("FEmusic_new_releases_albums")).filter { it.remoteKind == YouTubeKind.ALBUM }
+    }
+    suspend fun moodAndGenres(): List<YouTubeMoodGenre> = withContext(Dispatchers.IO) {
+        parseMoodGenres(browseDocument("FEmusic_moods_and_genres"))
+    }
+    suspend fun likedPlaylists(): List<Record> = withContext(Dispatchers.IO) {
+        if (!session.enabled) throw IOException("Connect your YouTube Music account to load liked playlists.")
+        parseRecords(browseDocument("FEmusic_liked_playlists")).filter { it.remoteKind == YouTubeKind.PLAYLIST }
+    }
     suspend fun next(videoId: String, playlistId: String? = null): JSONObject = withContext(Dispatchers.IO) {
         post("next", JSONObject().put("videoId", videoId).apply { playlistId?.let { put("playlistId", it) } })
     }
-    suspend fun queue(videoIds: List<String>): JSONObject = withContext(Dispatchers.IO) {
-        post("music/get_queue", JSONObject().put("videoIds", JSONArray(videoIds)))
+    suspend fun nextPage(endpoint: YouTubeWatchEndpoint, continuation: String? = null): YouTubeNextPage = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            endpoint.videoId?.let { put("videoId", it) }
+            endpoint.playlistId?.let { put("playlistId", it) }
+            endpoint.playlistSetVideoId?.let { put("playlistSetVideoId", it) }
+            endpoint.index?.let { put("index", it) }
+            endpoint.params?.let { put("params", it) }
+            continuation?.let { put("continuation", it) }
+        }
+        val doc = post("next", body)
+        val panel = findObject(doc, "playlistPanelRenderer") ?: findObject(doc, "playlistPanelContinuation")
+        val items = mutableListOf<Track>()
+        panel?.optJSONArray("contents")?.let { contents ->
+            for (index in 0 until contents.length()) {
+                val item = contents.optJSONObject(index)?.optJSONObject("playlistPanelVideoRenderer") ?: continue
+                trackFromPanel(item)?.let(items::add)
+            }
+        }
+        val selected = panel?.optJSONArray("contents")?.let { contents ->
+            (0 until contents.length()).indexOfFirst { contents.optJSONObject(it)?.optJSONObject("playlistPanelVideoRenderer")?.optBoolean("selected") == true }
+        }?.takeIf { it >= 0 }
+        val tabs = findObject(doc, "watchNextTabbedResultsRenderer")?.optJSONArray("tabs")
+        fun endpointAt(index: Int): YouTubeEndpoint? {
+            val browse = tabs?.optJSONObject(index)?.optJSONObject("tabRenderer")?.optJSONObject("endpoint")?.optJSONObject("browseEndpoint")
+            val id = browse?.optString("browseId")?.takeIf { it.isNotBlank() } ?: return null
+            return YouTubeEndpoint(id, browse.optString("params").ifBlank { null })
+        }
+        YouTubeNextPage(
+            title = findObject(doc, "musicQueueHeaderRenderer")?.optJSONObject("subtitle")?.let(::readText),
+            tracks = items,
+            currentIndex = selected,
+            lyrics = endpointAt(1),
+            related = endpointAt(2),
+            continuation = panel?.let(::continuationOf),
+            endpoint = endpoint
+        )
+    }
+    suspend fun queue(videoIds: List<String>, playlistId: String? = null): JSONObject = withContext(Dispatchers.IO) {
+        if (videoIds.size > 1000) throw IllegalArgumentException("YouTube Music queue accepts at most 1000 video IDs.")
+        post("music/get_queue", JSONObject().apply {
+            if (videoIds.isNotEmpty()) put("videoIds", JSONArray(videoIds))
+            playlistId?.let { put("playlistId", it) }
+        })
+    }
+    suspend fun queueTracks(videoIds: List<String> = emptyList(), playlistId: String? = null): List<Track> = withContext(Dispatchers.IO) {
+        val doc = queue(videoIds, playlistId)
+        val tracks = mutableListOf<Track>()
+        visit(doc) { obj ->
+            val rows = obj.optJSONArray("queueDatas") ?: return@visit
+            for (index in 0 until rows.length()) {
+                val renderer = rows.optJSONObject(index)?.optJSONObject("content")?.optJSONObject("playlistPanelVideoRenderer") ?: continue
+                trackFromPanel(renderer)?.let(tracks::add)
+            }
+        }
+        tracks
+    }
+    suspend fun lyrics(endpoint: YouTubeEndpoint): String? = withContext(Dispatchers.IO) {
+        val doc = browseDocument(endpoint.browseId, endpoint.params)
+        findObject(doc, "musicDescriptionShelfRenderer")?.optJSONObject("description")?.let(::readText)?.ifBlank { null }
+    }
+    suspend fun related(endpoint: YouTubeEndpoint): YouTubePage = withContext(Dispatchers.IO) {
+        val doc = browseDocument(endpoint.browseId, endpoint.params)
+        YouTubePage(parseRecords(doc), continuationOf(doc), parseSections(doc))
+    }
+    suspend fun transcript(videoId: String): List<YouTubeTranscriptCue> = withContext(Dispatchers.IO) {
+        if (!videoId.matches(Regex("[A-Za-z0-9_-]{11}"))) throw IOException("Invalid track ID.")
+        val client = publicProfile()
+        val context = JSONObject().put("client", JSONObject().apply {
+            put("clientName", "WEB")
+            put("clientVersion", client.version)
+            put("hl", language)
+            put("gl", country)
+            client.visitor?.let { put("visitorData", it) }
+        })
+        val token = transcriptParams(videoId)
+        val doc = post("get_transcript", JSONObject().put("params", token), contextOverride = context)
+        val result = mutableListOf<YouTubeTranscriptCue>()
+        visit(doc) { obj ->
+            val cue = obj.optJSONObject("transcriptCueRenderer") ?: return@visit
+            val text = cue.optJSONObject("cue")?.optString("simpleText")?.trim('♪', ' ').orEmpty()
+            if (text.isNotBlank()) result += YouTubeTranscriptCue(cue.optLong("startOffsetMs"), cue.optLong("durationMs"), text)
+        }
+        result
+    }
+    suspend fun visitorData(refresh: Boolean = false): String? = withContext(Dispatchers.IO) {
+        val current = publicProfile()
+        if (!refresh) return@withContext current.visitor
+        val visitor = visitorFromServiceWorker(request("$origin/sw.js_data")) ?: return@withContext current.visitor
+        current.copy(visitor = visitor, fetchedAt = System.currentTimeMillis()).also { updated ->
+            synchronized(this@InnerTubeClient) {
+                profile = updated
+                prefs.edit().putString("visitor", visitor).putLong("fetched", updated.fetchedAt).apply()
+            }
+        }.visitor
     }
     private data class PlayerClient(
         val name: String,
@@ -264,13 +519,23 @@ class InnerTubeClient(context: Context) {
     }
 
     /** Verify the signed-in account before enabling it for playback. */
-    internal suspend fun verifyAccount(): YouTubeAccount = withContext(Dispatchers.IO) {
-        val doc = post("account/account_menu", JSONObject(), verifySession = true)
+    internal suspend fun verifyAccount(): YouTubeAccountInfo = withContext(Dispatchers.IO) {
+        accountInfo(verifySession = true)
+    }
+
+    suspend fun accountInfo(): YouTubeAccountInfo = withContext(Dispatchers.IO) {
+        accountInfo(verifySession = false)
+    }
+
+    private fun accountInfo(verifySession: Boolean): YouTubeAccountInfo {
+        val doc = post("account/account_menu", JSONObject(), verifySession = verifySession)
         val header = findObject(doc, "activeAccountHeaderRenderer")
             ?: throw IOException("YouTube Music did not confirm a signed-in account. Finish sign-in and try again.")
-        val name = header.optJSONObject("accountName")?.let(::readText)?.takeIf { it.isNotBlank() }
-            ?: "YouTube Music account"
-        YouTubeAccount(name)
+        return YouTubeAccountInfo(
+            name = header.optJSONObject("accountName")?.let(::readText)?.takeIf { it.isNotBlank() } ?: "YouTube Music account",
+            email = header.optJSONObject("email")?.let(::readText)?.ifBlank { null },
+            channelHandle = header.optJSONObject("channelHandle")?.let(::readText)?.ifBlank { null }
+        )
     }
 
     suspend fun playerInfo(videoId: String): JSONObject = withContext(Dispatchers.IO) {
@@ -373,6 +638,17 @@ class InnerTubeClient(context: Context) {
     suspend fun details(record: Record): Record = withContext(Dispatchers.IO) {
         val id = record.remoteId ?: return@withContext record
         if (record.remoteKind == YouTubeKind.SONG) return@withContext record
+        if (record.remoteKind == YouTubeKind.ARTIST) {
+            val page = artist(id)
+            val tracks = page.sections.flatMap { section ->
+                section.records.filter { it.remoteKind == YouTubeKind.SONG }.flatMap { it.tracks }
+            }.distinctBy { it.id }
+            return@withContext record.copy(
+                title = page.title.ifBlank { record.title }, artUri = page.artUri ?: record.artUri,
+                tracks = tracks, remoteSections = page.sections,
+                remoteShuffleEndpoint = page.shuffleEndpoint, remoteRadioEndpoint = page.radioEndpoint
+            )
+        }
         val doc = browseDocument(id, record.remoteParams)
         var tracks = parseRecords(doc).filter { it.remoteKind == YouTubeKind.SONG }.flatMap { it.tracks }
         if (record.remoteKind == YouTubeKind.ALBUM) {
@@ -390,15 +666,20 @@ class InnerTubeClient(context: Context) {
         val title = header?.optJSONObject("title")?.let(::readText)?.ifBlank { null } ?: record.title
         val author = header?.optJSONObject("straplineTextOne")?.let(::readText)?.ifBlank { null } ?: record.artist
         val art = header?.let(::thumbnail) ?: record.artUri
-        record.copy(title = title, artist = author, artUri = art, tracks = tracks.distinctBy { it.id })
+        record.copy(
+            title = title, artist = author, artUri = art, tracks = tracks.distinctBy { it.id },
+            remoteSections = if (record.remoteKind == YouTubeKind.ALBUM) parseSections(doc) else record.remoteSections,
+            remoteShuffleEndpoint = if (record.remoteKind == YouTubeKind.PLAYLIST) endpointForIcon(doc, "MUSIC_SHUFFLE") else record.remoteShuffleEndpoint,
+            remoteRadioEndpoint = if (record.remoteKind == YouTubeKind.PLAYLIST) endpointForIcon(doc, "MIX") else record.remoteRadioEndpoint
+        )
     }
     private fun loadTrackPages(initial: JSONObject): List<Track> {
         val tracks = parseRecords(initial).filter { it.remoteKind == YouTubeKind.SONG }.flatMap { it.tracks }.toMutableList()
         var token = continuationOf(initial)
         val seen = mutableSetOf<String>()
-        repeat(5) {
-            val next = token ?: return@repeat
-            if (!seen.add(next)) return@repeat
+        while (token != null && seen.size < 100) {
+            val next = token ?: break
+            if (!seen.add(next)) break
             val doc = browseDocument(continuation = next)
             tracks += parseRecords(doc).filter { it.remoteKind == YouTubeKind.SONG }.flatMap { it.tracks }
             token = continuationOf(doc)
@@ -407,6 +688,110 @@ class InnerTubeClient(context: Context) {
     }
 
     companion object {
+        internal fun transcriptParams(videoId: String): String =
+            Base64.getEncoder().encodeToString("\n\u000b$videoId".toByteArray(Charsets.UTF_8))
+
+        private fun collectionRecord(kind: YouTubeKind, id: String, header: JSONObject): Record {
+            val title = header.optJSONObject("title")?.let(::readText)?.ifBlank { null } ?: "YouTube Music"
+            val artist = header.optJSONObject("straplineTextOne")?.let(::readText)?.ifBlank { null } ?: "YouTube Music"
+            return Record(
+                id = "yt-${kind.name.lowercase(Locale.ROOT)}-$id", title = title, artist = artist,
+                source = Source.YOUTUBE, genre = kind.name.lowercase(Locale.ROOT).replaceFirstChar { it.uppercase() },
+                artUri = thumbnail(header), tracks = emptyList(), remoteKind = kind, remoteId = id
+            )
+        }
+
+        private fun tracksFrom(doc: JSONObject): List<Track> =
+            parseRecords(doc).filter { it.remoteKind == YouTubeKind.SONG }.flatMap { it.tracks }.distinctBy { it.id }
+
+        private fun browseEndpoint(node: JSONObject?): YouTubeEndpoint? {
+            val browse = node?.optJSONObject("browseEndpoint") ?: return null
+            val id = browse.optString("browseId").takeIf { it.isNotBlank() } ?: return null
+            return YouTubeEndpoint(id, browse.optString("params").ifBlank { null })
+        }
+
+        internal fun watchEndpoint(node: JSONObject?): YouTubeWatchEndpoint? {
+            val endpoint = node?.optJSONObject("watchEndpoint") ?: node?.optJSONObject("watchPlaylistEndpoint") ?: return null
+            val videoId = endpoint.optString("videoId").ifBlank { null }
+            val playlistId = endpoint.optString("playlistId").ifBlank { null }
+            if (videoId == null && playlistId == null) return null
+            return YouTubeWatchEndpoint(
+                videoId = videoId, playlistId = playlistId,
+                playlistSetVideoId = endpoint.optString("playlistSetVideoId").ifBlank { null },
+                index = if (endpoint.has("index")) endpoint.optInt("index") else null,
+                params = endpoint.optString("params").ifBlank { null }
+            )
+        }
+
+        private fun endpointForIcon(root: JSONObject, iconType: String): YouTubeWatchEndpoint? {
+            var endpoint: YouTubeWatchEndpoint? = null
+            visit(root) { parent ->
+                val item = parent.optJSONObject("menuNavigationItemRenderer") ?: return@visit
+                if (item.optJSONObject("icon")?.optString("iconType") == iconType) {
+                    endpoint = watchEndpoint(item.optJSONObject("navigationEndpoint"))
+                }
+            }
+            return endpoint
+        }
+
+        internal fun parseSections(doc: JSONObject): List<YouTubeSection> {
+            val contents = findObject(doc, "sectionListRenderer")?.optJSONArray("contents") ?: return emptyList()
+            return (0 until contents.length()).mapNotNull { index ->
+                val content = contents.optJSONObject(index) ?: return@mapNotNull null
+                val shelf = content.optJSONObject("musicShelfRenderer")
+                val carousel = content.optJSONObject("musicCarouselShelfRenderer")
+                val grid = content.optJSONObject("gridRenderer")
+                val card = content.optJSONObject("musicCardShelfRenderer")
+                val titleObject = shelf?.optJSONObject("title")
+                    ?: carousel?.optJSONObject("header")?.let { findObject(it, "musicCarouselShelfBasicHeaderRenderer")?.optJSONObject("title") }
+                    ?: grid?.optJSONObject("header")?.let { findObject(it, "gridHeaderRenderer")?.optJSONObject("title") }
+                    ?: card?.optJSONObject("header")?.let { findObject(it, "musicCardShelfHeaderBasicRenderer")?.optJSONObject("title") }
+                    ?: return@mapNotNull null
+                val records = parseRecords(content)
+                if (records.isEmpty()) return@mapNotNull null
+                val moreButton = carousel?.optJSONObject("header")?.let { findObject(it, "moreContentButton") }
+                    ?: grid?.optJSONObject("header")?.let { findObject(it, "moreContentButton") }
+                    ?: shelf?.optJSONObject("bottomEndpoint")
+                val more = browseEndpoint(
+                    moreButton?.optJSONObject("buttonRenderer")?.optJSONObject("navigationEndpoint")
+                        ?: moreButton?.optJSONObject("navigationEndpoint")
+                        ?: moreButton
+                )
+                YouTubeSection(readText(titleObject), records, more)
+            }
+        }
+
+        internal fun parseMoodGenres(doc: JSONObject): List<YouTubeMoodGenre> {
+            val result = mutableListOf<YouTubeMoodGenre>()
+            visit(doc) { parent ->
+                val button = parent.optJSONObject("musicNavigationButtonRenderer") ?: return@visit
+                val endpoint = browseEndpoint(button.optJSONObject("navigationEndpoint")) ?: return@visit
+                val title = button.optJSONObject("buttonText")?.let(::readText)
+                    ?: button.optJSONObject("text")?.let(::readText).orEmpty()
+                if (title.isNotBlank()) result += YouTubeMoodGenre(title, endpoint, thumbnail(button))
+            }
+            return result.distinctBy { it.endpoint }
+        }
+
+        internal fun trackFromPanel(renderer: JSONObject): Track? {
+            val videoId = renderer.optString("videoId").takeIf { it.matches(Regex("[A-Za-z0-9_-]{11}")) } ?: return null
+            val title = renderer.optJSONObject("title")?.let(::readText)?.ifBlank { null } ?: return null
+            val duration = renderer.optJSONObject("lengthText")?.let(::readText)?.let(::duration) ?: 0
+            return Track(title, duration, "https://music.youtube.com/watch?v=$videoId", "yt-track-$videoId")
+        }
+
+        internal fun decodeContentEncoding(input: InputStream, contentEncoding: String?): InputStream =
+            contentEncoding.orEmpty().split(',').map(String::trim).filter(String::isNotEmpty).asReversed()
+                .fold(input) { stream, encoding ->
+                    when (encoding.lowercase(Locale.ROOT)) {
+                        "identity" -> stream
+                        "gzip", "x-gzip" -> GZIPInputStream(stream)
+                        "deflate" -> InflaterInputStream(stream)
+                        "br" -> BrotliInputStream(stream)
+                        else -> throw IOException("Unsupported response encoding: $encoding")
+                    }
+                }
+
         private val androidMusicPlayer = PlayerClient(
             name = "ANDROID_MUSIC",
             version = "5.01",
