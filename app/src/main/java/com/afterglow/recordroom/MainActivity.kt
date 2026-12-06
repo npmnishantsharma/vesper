@@ -754,6 +754,28 @@ private fun AlbumScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->Un
 }
 @Composable
 private fun PlayerScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->Unit) {
+    var lyricsMode by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    val normalScroll=rememberScrollState()
+    val track=m.currentRecord?.tracks?.getOrNull(m.trackIndex)
+    LaunchedEffect(track?.id,m.youtubeAccountRevision,lyricsMode) {
+        if(m.currentRecord?.remoteKind!=null) {
+            m.loadRemotePlaybackContext()
+            if(lyricsMode) m.loadTranscript()
+        }
+    }
+    BackHandler(lyricsMode && m.screen==Screen.PLAYER) { lyricsMode=false }
+    AnimatedContent(targetState=lyricsMode,modifier=Modifier.fillMaxSize(),transitionSpec={
+        (fadeIn(tween(300,delayMillis=45)) + scaleIn(tween(380,easing=FastOutSlowInEasing),initialScale=.975f)) togetherWith
+            (fadeOut(tween(180)) + scaleOut(tween(260,easing=FastOutSlowInEasing),targetScale=1.015f))
+    },label="player lyrics mode") { showLyrics ->
+        if(showLyrics) LyricsPlayerScreen(m,{ lyricsMode=false },more)
+        else VinylPlayerScreen(m,chooseCover,more,normalScroll,{ lyricsMode=true })
+    }
+}
+
+@Composable
+private fun VinylPlayerScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->Unit,
+    scroll: ScrollState,openLyrics:()->Unit) {
     val record=m.currentRecord ?: return
     val track=record.tracks.getOrNull(m.trackIndex) ?: return
     val r=record.copy(art=if(track.artUri!=null) 0 else record.art,
@@ -761,10 +783,17 @@ private fun PlayerScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->U
     val fraction=(m.position.toFloat()/m.duration.coerceAtLeast(1)).coerceIn(0f,1f)
     val smooth by animateFloatAsState(fraction,tween(180,easing=LinearEasing),label="progress")
     val seek by rememberUpdatedState<(Float)->Unit>(m::seek)
-    LaunchedEffect(track.id) { if (r.remoteKind != null) m.loadRemotePlaybackContext() }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=20.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(13.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal=20.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(13.dp)) {
         DetailHeader(m,r){more("Album options")}
-        Eyebrow(if(m.buffering) "BUFFERING…" else if(m.playing) "NOW SPINNING" else "PLAYER",Ink)
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween) {
+            Eyebrow(if(m.buffering) "BUFFERING…" else if(m.playing) "NOW SPINNING" else "PLAYER",Ink)
+            Row(Modifier.glass(22).clickable(onClick=openLyrics).padding(horizontal=12.dp,vertical=8.dp),
+                verticalAlignment=Alignment.CenterVertically) {
+                Icon(RecordIcons.Lyrics,null,Modifier.size(19.dp),tint=Ink)
+                Spacer(Modifier.width(7.dp))
+                Text("Lyrics",fontSize=13.sp,color=Ink)
+            }
+        }
         Box(Modifier.widthIn(max=336.dp).fillMaxWidth().aspectRatio(1f),contentAlignment=Alignment.Center) {
             Cover(r,Modifier.fillMaxSize(.9f).clip(CircleShape).blur(38.dp))
             Vinyl(r,m.playing,Modifier.fillMaxSize(.965f),glow=true)
@@ -818,23 +847,6 @@ private fun PlayerScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->U
             Text("Queue",Modifier.glass(22).clickable{m.loadRemotePlaybackContext();more("Queue")}.padding(horizontal=18.dp,vertical=11.dp),color=Ink,fontSize=13.sp)
         }
         if(r.remoteKind != null) {
-            m.remoteLyrics?.takeIf { it.isNotBlank() }?.let { lyrics ->
-                Column(Modifier.fillMaxWidth().glass(16).padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Eyebrow("LYRICS")
-                    Text(lyrics, color = Ink, fontSize = 14.sp, lineHeight = 21.sp)
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                TextButton(onClick = m::loadTranscript) { Text("Transcript") }
-            }
-            if(m.remoteTranscript.isNotEmpty()) {
-                Column(Modifier.fillMaxWidth().glass(16).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Eyebrow("TRANSCRIPT")
-                    m.remoteTranscript.take(40).forEach { cue ->
-                        Text("${time(cue.startOffsetMs)}  ${cue.text}", color = Ink, fontSize = 13.sp, lineHeight = 19.sp)
-                    }
-                }
-            }
             if(m.remoteRelatedRecords.isNotEmpty()) {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Eyebrow("RELATED")
@@ -868,7 +880,7 @@ private fun PlayerScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->U
         Spacer(Modifier.height(10.dp))
     }
 }
-private fun time(ms:Long):String {
+internal fun time(ms:Long):String {
     val s=ms.coerceAtLeast(0)/1000
     return "${s/60}:${(s%60).toString().padStart(2,'0')}"
 }

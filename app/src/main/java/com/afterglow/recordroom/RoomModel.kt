@@ -151,6 +151,10 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     var remoteQueueContinuation by mutableStateOf<String?>(null); private set
     var remoteQueueLoading by mutableStateOf(false); private set
     var remoteLyrics by mutableStateOf<String?>(null); private set
+    var remoteLyricsLoading by mutableStateOf(false); private set
+    var remoteTranscriptLoading by mutableStateOf(false); private set
+    private var transcriptTrackId by mutableStateOf<String?>(null)
+    private var transcriptJob: Job? = null
     var remoteTranscript by mutableStateOf<List<YouTubeTranscriptCue>>(emptyList()); private set
     var remoteRelatedRecords by mutableStateOf(emptyList<Record>()); private set
     var remoteSearch by mutableStateOf(emptyList<Record>()); private set
@@ -184,8 +188,9 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     private var homeGeneration = 0
     private var browseGeneration = 0
     private var browseOrigin = Screen.HOME
-    private var playbackExtrasTrackId: String? = null
+    private var playbackExtrasTrackId by mutableStateOf<String?>(null)
     private var playbackExtrasJob: Job? = null
+    private var playbackExtrasGeneration = 0L
     private var queueVideoId: String? = null
     private var searchGeneration = 0
     private var searchQuery = ""
@@ -240,6 +245,10 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         remoteQueueLoading = false
         queueVideoId = null
         remoteLyrics = null
+        remoteLyricsLoading = false
+        transcriptJob?.cancel()
+        transcriptTrackId = null
+        remoteTranscriptLoading = false
         remoteTranscript = emptyList()
         remoteRelatedRecords = emptyList()
         remoteSearch = emptyList()
@@ -454,32 +463,55 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         finally { remoteLikedPlaylistsLoading = false }
     }
 
-    fun loadRemotePlaybackContext() {
+    fun lyricsFor(trackId: String): String? = remoteLyrics.takeIf { playbackExtrasTrackId == trackId }
+    fun captionsFor(trackId: String): List<YouTubeTranscriptCue> =
+        remoteTranscript.takeIf { transcriptTrackId == trackId }.orEmpty()
+    fun lyricsLoadingFor(trackId: String): Boolean = playbackExtrasTrackId == trackId && remoteLyricsLoading
+    fun captionsLoadingFor(trackId: String): Boolean = transcriptTrackId == trackId && remoteTranscriptLoading
+
+    fun loadRemotePlaybackContext(force: Boolean = false) {
         val record = currentRecord?.takeIf { it.remoteKind != null && !it.isDemo } ?: return
         val track = record.tracks.getOrNull(trackIndex) ?: return
-        if (playbackExtrasTrackId == track.id) return
+        if (!force && playbackExtrasTrackId == track.id) return
         playbackExtrasTrackId = track.id
+        remoteLyrics = null
+        remoteLyricsLoading = true
+        if(transcriptTrackId != track.id) {
+            transcriptJob?.cancel()
+            transcriptTrackId = null
+            remoteTranscript = emptyList()
+            remoteTranscriptLoading = false
+        }
+        val revision = youtubeAccountRevision
+        val generation = ++playbackExtrasGeneration
+        fun stillCurrent() = generation == playbackExtrasGeneration && revision == youtubeAccountRevision &&
+            playbackExtrasTrackId == track.id && currentRecord?.tracks?.getOrNull(trackIndex)?.id == track.id
         remoteQueueTracks = record.tracks
         remoteQueueContinuation = null
         playbackExtrasJob?.cancel()
         playbackExtrasJob = viewModelScope.launch {
-            remoteLyrics = null
-            remoteTranscript = emptyList()
             remoteRelatedRecords = emptyList()
             val videoId = track.id.removePrefix("yt-track-").takeIf { it.matches(Regex("[A-Za-z0-9_-]{11}")) } ?: return@launch
             try {
                 val page = youtube.nextPage(YouTubeWatchEndpoint(videoId))
-                if (currentRecord?.tracks?.getOrNull(trackIndex)?.id != track.id) return@launch
+                if (!stillCurrent()) return@launch
                 queueVideoId = videoId
                 remoteQueueContinuation = page.continuation.takeIf { record.remoteKind == YouTubeKind.SONG }
                 remoteQueueTracks = if (record.remoteKind != YouTubeKind.SONG) record.tracks else page.tracks.ifEmpty { listOf(track) }
                 if (record.remoteKind == YouTubeKind.SONG) {
                     appendRemoteQueue(record, page.tracks)
                 }
-                page.lyrics?.let { remoteLyrics = youtube.lyrics(it) }
-                page.related?.let { endpoint -> remoteRelatedRecords = youtube.related(endpoint).records }
+                val lyrics = page.lyrics?.let { youtube.lyrics(it) }
+                if (!stillCurrent()) return@launch
+                remoteLyrics = lyrics
+                remoteLyricsLoading = false
+                page.related?.let { endpoint ->
+                    val related = youtube.related(endpoint).records
+                    if(stillCurrent()) remoteRelatedRecords = related
+                }
             } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
             catch (error: Exception) { ErrorReporter.report("playback", "queue_context", error) }
+            finally { if(stillCurrent()) remoteLyricsLoading = false }
         }
     }
 
@@ -512,13 +544,25 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun loadTranscript() {
+    fun loadTranscript(force: Boolean = false) {
         val track = currentRecord?.tracks?.getOrNull(trackIndex) ?: return
         val videoId = track.id.removePrefix("yt-track-").takeIf { it.matches(Regex("[A-Za-z0-9_-]{11}")) } ?: return
-        viewModelScope.launch {
-            try { remoteTranscript = youtube.transcript(videoId) }
+        if(transcriptTrackId==track.id && (!force || remoteTranscriptLoading)) return
+        transcriptJob?.cancel()
+        transcriptTrackId=track.id
+        remoteTranscript=emptyList()
+        remoteTranscriptLoading=true
+        val revision=youtubeAccountRevision
+        fun stillCurrent() = revision==youtubeAccountRevision && transcriptTrackId==track.id &&
+            currentRecord?.tracks?.getOrNull(trackIndex)?.id==track.id
+        transcriptJob=viewModelScope.launch {
+            try {
+                val cues=youtube.transcript(videoId)
+                if(stillCurrent()) remoteTranscript=orderedPlaybackCues(cues)
+            }
             catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
-            catch (error: Exception) { ErrorReporter.report("playback", "transcript", error); message = error.message ?: "Transcript unavailable." }
+            catch (error: Exception) { ErrorReporter.report("playback", "transcript", error) }
+            finally { if(stillCurrent()) remoteTranscriptLoading=false }
         }
     }
 
@@ -845,6 +889,10 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         remoteQueueLoading = false
         remoteQueueTracks = record.tracks
         remoteLyrics = null
+        remoteLyricsLoading = false
+        transcriptJob?.cancel()
+        transcriptTrackId = null
+        remoteTranscriptLoading = false
         remoteTranscript = emptyList()
         remoteRelatedRecords = emptyList()
         if (record.tracks.isEmpty()) { ErrorReporter.report("playback", "empty_tracks"); message="No playable tracks available."; return }

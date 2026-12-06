@@ -40,6 +40,8 @@ object RecordIcons {
     val YouTube by lazy { icon("YouTube", 24f, "M12 0C5.376 0 0 5.376 0 12s5.376 12 12 12 12-5.376 12-12S18.624 0 12 0zm0 19.104c-3.924 0-7.104-3.18-7.104-7.104S8.076 4.896 12 4.896s7.104 3.18 7.104 7.104-3.18 7.104-7.104 7.104zm0-13.332c-3.432 0-6.228 2.796-6.228 6.228S8.568 18.228 12 18.228s6.228-2.796 6.228-6.228S15.432 5.772 12 5.772zM9.684 15.54V8.46L15.816 12l-6.132 3.54z" to true ) }
     val Album by lazy { icon("Album",24f,"M12 2 A10 10 0 1 1 12 22 A10 10 0 1 1 12 2 M12 9 A3 3 0 1 1 12 15 A3 3 0 1 1 12 9" to false ) }
     val Note by lazy { icon("Note",24f,"M10 17V4l9-2v12M6 17a3.5 2.5 0 1 0 7 0a3.5 2.5 0 1 0-7 0M15 14a3.5 2.5 0 1 0 7 0a3.5 2.5 0 1 0-7 0" to false ) }
+    val Lyrics by lazy { icon("Lyrics",24f,"M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-8l-5 3v-3H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z M7 9h10 M7 13h7" to false) }
+    val Queue by lazy { icon("Queue",24f,"M5 6h14M5 12h14M5 18h9" to false) }
     val Add by lazy { icon("Add",24f,"M12 5V19 M5 12H19" to false ) }
     val Equalizer by lazy { icon("Equalizer",24f,"M5 10V19 M10 4V19 M15 7V19 M20 12V19" to false ) }
     val File by lazy { icon("File",24f,"M4 7h7l2 2h7v10H4Z M4 7V5h7l2 2h7v2" to false ) }
