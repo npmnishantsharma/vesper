@@ -65,6 +65,16 @@ class InnerTubeClient(context: Context) {
     private val session = YouTubeSession(context)
     internal val sessionRevision: Long get() = session.revision
     internal val hasConnectedAccount: Boolean get() = session.enabled
+
+    /** Only the confirmed app-private Music session. */
+    internal fun playbackAccountCookie(expectedRevision: Long): String {
+        if (!session.enabled || session.revision != expectedRevision)
+            throw RemoteAudioUnavailable("Account changed. Retry playback.")
+        val cookie = session.requestHeaders()["Cookie"]
+        if (!session.enabled || session.revision != expectedRevision || cookie.isNullOrBlank())
+            throw RemoteAudioUnavailable("YouTube Music session expired. Reconnect your account.")
+        return cookie
+    }
     private var language = Locale.getDefault().language.ifBlank { "en" }
     private var country = Locale.getDefault().country.ifBlank { "IN" }
     private var networkProxy: Proxy? = null
@@ -91,12 +101,12 @@ class InnerTubeClient(context: Context) {
 
     // Discover and cache the public profile; no third-party account credentials or static API key.
     @Synchronized
-    private fun publicProfile(): Profile {
+    private fun publicProfile(forceRefresh: Boolean = false): Profile {
         val previous = profile ?: prefs.getString("version", null)?.let {
             Profile(it, prefs.getString("key", null), prefs.getString("visitor", null), prefs.getLong("fetched", 0))
         }
         val now = System.currentTimeMillis()
-        if (previous != null && now - previous.fetchedAt < 12 * 60 * 60 * 1000L) {
+        if (!forceRefresh && previous != null && now - previous.fetchedAt < 12 * 60 * 60 * 1000L) {
             profile = previous
             return previous
         }
@@ -114,7 +124,7 @@ class InnerTubeClient(context: Context) {
                     .putString("visitor", it.visitor).putLong("fetched", now).apply()
             }
         } catch (error: Exception) {
-            if (previous != null) return previous.also { profile = it }
+            if (!forceRefresh && previous != null) return previous.also { profile = it }
             throw IOException("Could not initialize YouTube Music. Check your connection or try again.", error)
         }
     }
@@ -542,6 +552,20 @@ class InnerTubeClient(context: Context) {
     suspend fun playerInfo(videoId: String): JSONObject = withContext(Dispatchers.IO) {
         playerDocument(videoId)
     }
+
+    /** Refresh cached public page configuration; retry only with the unchanged account. */
+    internal suspend fun reloadPlayerInfo(videoId: String, expectedRevision: Long): JSONObject =
+        withContext(Dispatchers.IO) {
+            if (!session.enabled || session.revision != expectedRevision)
+                throw RemoteAudioUnavailable("Account changed. Retry playback.")
+            publicProfile(forceRefresh = true)
+            if (!session.enabled || session.revision != expectedRevision)
+                throw RemoteAudioUnavailable("Account changed. Retry playback.")
+            val result = playerDocument(videoId)
+            if (!session.enabled || session.revision != expectedRevision)
+                throw RemoteAudioUnavailable("Account changed. Retry playback.")
+            result
+        }
 
     /** Called by Media3's background loader, not the UI thread. Use only direct, clear audio URLs
      * issued by the provider; do not manufacture signatures or override playability decisions. */

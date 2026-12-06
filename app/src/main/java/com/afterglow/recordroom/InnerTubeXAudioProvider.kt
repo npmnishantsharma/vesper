@@ -54,11 +54,11 @@ internal class InnerTubeXAudioProvider(private val catalog: InnerTubeClient) : D
 
     override fun resolveAudio(videoId: String): RemoteAudioStream = runBlocking(Dispatchers.IO) {
         debugPlayback("resolve_start")
-        // If a user connected an account, honor that account's explicit access verdict
-        // before attempting public playback. Do not reuse its cookies in a new origin.
+        // Connected playback is resolved through a single authenticated player
+        // response. A denial never falls back to another identity.
         if (catalog.hasConnectedAccount) {
             debugPlayback("access_check_connected_account")
-            checkPlaybackAccess(catalog.playerInfo(videoId), "account")
+            return@runBlocking resolveConnectedAudio(videoId, catalog.sessionRevision)
         }
         // Use the current library's Music player API instead of the legacy catalog transport
         // for the anonymous authorization check. Never retry access-denied content as another user.
@@ -106,7 +106,61 @@ internal class InnerTubeXAudioProvider(private val catalog: InnerTubeClient) : D
         )
         if (!isSupportedStream(result)) throw RemoteAudioUnavailable("The provider returned an invalid media transport.")
         debugPlayback("resolved_" + transport.name.lowercase(Locale.ROOT) + " itag=" + stream.itag)
+        debugPlayback("stream_url=" + redactedStreamUrl(stream.sabrBootstrap?.serverAbrStreamingUrl ?: stream.audioUrl))
+        debugPlayback("stream_metadata mime=" + stream.mimeType.orEmpty().substringBefore(';').takeIf {
+            it.matches(Regex("[A-Za-z0-9/+.-]{1,80}"))
+        }.orEmpty() + " bytes=" + stream.contentLengthBytes + " ttl_seconds=" + ttl)
         result
+    }
+
+    private suspend fun resolveConnectedAudio(videoId: String, revision: Long): RemoteAudioStream {
+        val accountHttp = HttpClient(OkHttp) {
+            followRedirects = false
+            engine {
+                config {
+                    followRedirects(false)
+                    followSslRedirects(false)
+                    addInterceptor { chain ->
+                        val request = chain.request()
+                        val url = request.url
+                        if (!url.isHttps || url.host != "music.youtube.com" ||
+                            url.port != 443 || url.encodedPath != "/youtubei/v1/player" ||
+                            request.header("Authorization").isNullOrBlank() ||
+                            request.header("Cookie").isNullOrBlank()) {
+                            throw java.io.IOException("Unexpected authenticated playback endpoint")
+                        }
+                        chain.proceed(request)
+                    }
+                }
+            }
+            install(ContentNegotiation) {
+                json(Json { ignoreUnknownKeys = true; explicitNulls = false })
+            }
+        }
+        val client = InnerTube(httpClient = accountHttp)
+        try {
+            client.locale = innerTube.locale
+            client.replaceSession(
+                cookie = catalog.playbackAccountCookie(revision),
+                visitorData = null,
+                dataSyncId = null,
+                authUser = "0",
+                useLoginForBrowse = false
+            )
+            if (!client.hasSapCookieAuth()) throw RemoteAudioUnavailable("Reconnect your YouTube Music account.")
+            debugPlayback("account_resolver_innertubex")
+            val response = JSONObject(client.player(YouTubeClient.WEB_REMIX, videoId).bodyAsText())
+            if (!catalog.hasConnectedAccount || catalog.sessionRevision != revision)
+                throw RemoteAudioUnavailable("Account changed. Retry playback.")
+            checkPlaybackAccess(response, "account_innertubex")
+            val result = authorizedAccountStream(response)
+            debugPlayback("resolved_" + result.transport.name.lowercase(Locale.ROOT) + " itag=" + result.itag)
+            debugPlayback("stream_url=" + redactedStreamUrl(result.url))
+            return result
+        } finally {
+            client.close()
+            accountHttp.close()
+        }
     }
 
     fun sabrChunks(stream: RemoteAudioStream): Flow<SabrChunk> =
@@ -118,7 +172,7 @@ internal class InnerTubeXAudioProvider(private val catalog: InnerTubeClient) : D
     }
 }
 
-/** Log fixed categories only; no media URLs, account identifiers, tokens or raw responses. */
+/** Debug-only local logging: fixed categories, redacted media endpoints and numeric metadata. */
 internal fun debugPlayback(event: String) {
     if (BuildConfig.DEBUG) Log.d("AfterglowPlayback", event)
 }
@@ -128,7 +182,7 @@ internal fun playbackAccessFailure(player: JSONObject): Pair<String, String>? {
     val code = status?.optString("status").orEmpty()
     if (status?.optBoolean("ageGated", false) == true) return "age_restricted" to "This track is age-restricted."
     if (code != "OK") {
-        val reason = status?.optString("reason").orEmpty().lowercase(Locale.ROOT)
+        val reason = playbackReasonText(status).lowercase(Locale.ROOT)
         // Only classify the provider's explanation; never log raw response text.
         when {
             "age-restricted" in reason || "age restricted" in reason || "verify your age" in reason ->
@@ -143,6 +197,8 @@ internal fun playbackAccessFailure(player: JSONObject): Pair<String, String>? {
                 return "login_required" to "YouTube Music requires sign-in or verification."
             "private" in reason || "removed" in reason || "deleted" in reason ->
                 return "content_unavailable" to "This track is private or no longer available."
+            code in setOf("UNPLAYABLE", "ERROR") && "the page needs to be reloaded" in reason ->
+                return "reload_required" to "YouTube Music requires a page reload. Reopen its sign-in page and retry."
             "app" in reason || "browser" in reason || "client" in reason ->
                 return "client_unsupported" to "YouTube Music does not support playback through this client."
         }
@@ -167,10 +223,88 @@ internal fun playbackAccessFailure(player: JSONObject): Pair<String, String>? {
     return null
 }
 
+internal fun playbackReasonText(status: JSONObject?): String {
+    if (status == null) return ""
+    val parts = mutableListOf<String>()
+    fun collect(value: Any?, depth: Int) {
+        if (depth > 8 || parts.size >= 32) return
+        when (value) {
+            is String -> parts.add(value.take(256))
+            is JSONObject -> {
+                for (key in listOf("reason", "subreason", "messages", "message", "errorScreen",
+                    "playerErrorMessageRenderer", "playerLegacyDesktopYpcOfferRenderer",
+                    "simpleText", "runs", "text")) {
+                    collect(value.opt(key), depth + 1)
+                }
+            }
+            is org.json.JSONArray -> {
+                for (i in 0 until minOf(value.length(), 16)) collect(value.opt(i), depth + 1)
+            }
+        }
+    }
+    collect(status, 0)
+    return parts.distinct().joinToString(" ")
+}
+
+/** Human-readable server explanation, not a raw player response. Local debug only. */
+internal fun sanitizedPlaybackReason(status: JSONObject?): String =
+    playbackReasonText(status)
+        .replace(Regex("""(?i)https?://\S+"""), "[link]")
+        .replace(Regex("""[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"""), "[email]")
+        .replace(Regex("""(?i)\b(?:cookie|authorization|sapisid|token|signature|credential|password|bearer)\b[^\n]*"""), "[sensitive detail]")
+        .replace(Regex("""\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b"""), "[address]")
+        .replace(Regex("""[A-Za-z0-9_+/=%-]{24,}"""), "[redacted]")
+        .replace(Regex("""[\p{Cc}\p{Cf}]"""), " ")
+        .replace(Regex("""\s+"""), " ")
+        .trim()
+        .take(300)
+
 private fun checkPlaybackAccess(player: JSONObject, stage: String) {
+    val status = player.optJSONObject("playabilityStatus")
+    val rawCode = status?.optString("status").orEmpty()
+    val knownCode = rawCode.takeIf { it in setOf("OK", "UNPLAYABLE", "ERROR", "LOGIN_REQUIRED",
+        "AGE_CHECK_REQUIRED", "AGE_VERIFICATION_REQUIRED", "LIVE_STREAM_OFFLINE") } ?: "UNKNOWN"
+    val data = player.optJSONObject("streamingData")
+    debugPlayback("player_response stage=" + stage + " status=" + knownCode +
+        " reason_present=" + playbackReasonText(status).isNotBlank() +
+        " formats=" + (data?.optJSONArray("formats")?.length() ?: 0) +
+        " adaptive_formats=" + (data?.optJSONArray("adaptiveFormats")?.length() ?: 0))
     playbackAccessFailure(player)?.let { (code, message) ->
         debugPlayback("player_status_" + stage + "_" + code)
+        debugPlayback("player_reason stage=" + stage + " text=" +
+            sanitizedPlaybackReason(status).ifBlank { "[not provided]" })
+        debugPlayback("stream_url=unavailable (playability check rejected)")
         ErrorReporter.report("playback", "innertubex_" + code)
         throw RemoteAudioUnavailable(message)
     }
+}
+
+
+/** Choose only clear streams present in the same explicitly authorized account response. */
+internal fun authorizedAccountStream(response: JSONObject): RemoteAudioStream {
+    playbackAccessFailure(response)?.let { throw RemoteAudioUnavailable(it.second) }
+    val data = response.optJSONObject("streamingData")
+        ?: throw RemoteAudioUnavailable("No authorized media formats were returned.")
+    val ttl = data.optLong("expiresInSeconds", 120).coerceIn(0L, 1800L)
+    val formats = data.optJSONArray("adaptiveFormats")
+    val candidates = (0 until (formats?.length() ?: 0)).mapNotNull { i ->
+        val format = formats?.optJSONObject(i) ?: return@mapNotNull null
+        val value = DirectAudioFormat(format.optString("url"), format.optString("mimeType"),
+            format.optLong("bitrate"), format.optBoolean("isDrc"))
+        if (selectDirectAudio(listOf(value)) == null) null else value to format
+    }
+    val selected = candidates.maxWithOrNull(compareBy<Pair<DirectAudioFormat, JSONObject>> { !it.first.drc }
+        .thenBy { it.first.bitrate })
+    if (selected != null) {
+        val (format, details) = selected
+        return RemoteAudioStream(format.url, ttl,
+            contentLength = details.optLong("contentLength").takeIf { it > 0 },
+            itag = details.optInt("itag").takeIf { it > 0 })
+    }
+    val hls = data.optString("hlsManifestUrl")
+    if (isAllowedHlsUrl(hls)) return RemoteAudioStream(hls, ttl, transport = AudioTransport.HLS)
+    if (data.optString("serverAbrStreamingUrl").isNotBlank()) {
+        throw RemoteAudioUnavailable("This account response requires a supported SABR authorization flow. Open in YouTube Music.")
+    }
+    throw RemoteAudioUnavailable("No authorized clear audio was returned. Open this track in YouTube Music.")
 }

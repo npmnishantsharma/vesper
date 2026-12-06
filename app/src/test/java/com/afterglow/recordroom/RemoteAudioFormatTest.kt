@@ -52,7 +52,7 @@ class RemoteAudioFormatTest {
     }
 
     @Test fun refreshesRejectedStreamsOnlyOnce() {
-        assertTrue(shouldRefreshAudioStream(403, 1))
+        assertFalse(shouldRefreshAudioStream(403, 1))
         assertTrue(shouldRefreshAudioStream(410, 1))
         assertFalse(shouldRefreshAudioStream(404, 1))
         assertFalse(shouldRefreshAudioStream(403, 2))

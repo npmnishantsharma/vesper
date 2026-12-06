@@ -38,10 +38,62 @@ class PlaybackTransportTest {
             assertEquals(expected, playbackAccessFailure(doc)?.first)
         }
     }
+    @Test fun signedUrlsAreRedactedIncludingPathParameters() {
+        assertEquals("https://media.googlevideo.com/videoplayback?[redacted]",
+            redactedStreamUrl(direct + "?sig=secret&ip=private"))
+        assertEquals("https://media.googlevideo.com/api/manifest/[redacted]",
+            redactedStreamUrl("https://media.googlevideo.com/api/manifest/hls_playlist/token/secret"))
+        assertEquals("[unavailable]", redactedStreamUrl("https://example.org/secret"))
+        assertEquals("[unavailable]", redactedStreamUrl("https://user:password@media.googlevideo.com/videoplayback"))
+    }
+    @Test fun nestedProviderDenialIsRecognized() {
+        val doc = JSONObject("""{"playabilityStatus":{"status":"UNPLAYABLE","errorScreen":{"playerErrorMessageRenderer":{"reason":{"runs":[{"text":"This video is unavailable in your country"}]}}}}}""")
+        assertEquals("region_unavailable", playbackAccessFailure(doc)?.first)
+    }
+    @Test fun debugReasonRemovesLinksAndSensitiveDetails() {
+        val status = JSONObject().put("reason", "Playback failed. Visit https://example.org/private?sig=secret")
+        assertEquals("Playback failed. Visit [link]", sanitizedPlaybackReason(status))
+        status.put("reason", "Playback unavailable for user@example.org. token=private")
+        assertEquals("Playback unavailable for [email]. [sensitive detail]", sanitizedPlaybackReason(status))
+    }
+    @Test fun reloadIsDistinctFromContentOrAccountDenial() {
+        val doc = response("UNPLAYABLE")
+        val status = doc.getJSONObject("playabilityStatus")
+        status.put("reason", "The page needs to be reloaded.")
+        assertEquals("reload_required", playbackAccessFailure(doc)?.first)
+        status.put("reason", "The page needs to be reloaded. Restricted mode is enabled.")
+        assertEquals("account_restricted", playbackAccessFailure(doc)?.first)
+        status.put("status", "LOGIN_REQUIRED").put("reason", "The page needs to be reloaded.")
+        assertEquals("login_required", playbackAccessFailure(doc)?.first)
+    }
     @Test fun drmIsRejected() {
         val doc = JSONObject("""{"playabilityStatus":{"status":"OK"},"streamingData":{"adaptiveFormats":[{"mimeType":"audio/mp4","drmFamilies":["WIDEVINE"]}]}}""")
         assertEquals("protected", playbackAccessFailure(doc)?.first)
     }
+    @Test fun authorizedAccountStreamsRespectProviderDecision() {
+        val doc = response("OK")
+        val data = JSONObject().put("expiresInSeconds", 120)
+            .put("adaptiveFormats", org.json.JSONArray().put(JSONObject()
+                .put("url", direct).put("mimeType", "audio/webm").put("itag", 251)
+                .put("contentLength", 1000).put("bitrate", 128000)))
+        doc.put("streamingData", data)
+        assertEquals(251, authorizedAccountStream(doc).itag)
+        data.remove("adaptiveFormats")
+        data.put("hlsManifestUrl", "https://manifest.googlevideo.com/api/manifest/hls_playlist/test")
+        assertEquals(AudioTransport.HLS, authorizedAccountStream(doc).transport)
+        doc.getJSONObject("playabilityStatus").put("status", "UNPLAYABLE")
+        assertThrows(RemoteAudioUnavailable::class.java) { authorizedAccountStream(doc) }
+    }
+
+    @Test fun recoverOnlyTransientTransportFailures() {
+        assertTrue(canReprepareMedia(MediaHttpFailure(410)))
+        assertTrue(canReprepareMedia(MediaHttpFailure(503)))
+        assertTrue(canReprepareMedia(MediaTransientFailure()))
+        assertFalse(canReprepareMedia(MediaHttpFailure(403)))
+        assertFalse(canReprepareMedia(RemoteAudioUnavailable("Not available")))
+        assertFalse(canReprepareMedia(IOException("Unknown SABR protocol rejection")))
+    }
+
     @Test fun hlsManifestValidation() {
         assertTrue(isAllowedHlsUrl("https://manifest.googlevideo.com/api/manifest/hls_playlist/test"))
         assertTrue(isAllowedHlsUrl("https://www.youtube.com/api/manifest/hls_playlist/test"))

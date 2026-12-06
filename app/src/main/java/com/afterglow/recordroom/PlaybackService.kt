@@ -104,9 +104,10 @@ class PlaybackService : MediaSessionService() {
                         if (causes.any { it is RemoteAudioUnavailable }) return C.TIME_UNSET
                         val responseCode = causes.filterIsInstance<MediaHttpFailure>().firstOrNull()?.status
                             ?: causes.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
-                        if (responseCode != null && shouldRefreshAudioStream(responseCode, loadErrorInfo.errorCount)) {
-                            sources.invalidate()
-                            return 0L
+                        // Rebuild the source rather than retry a stale HLS manifest or SABR store.
+                        if (responseCode == 403 || responseCode == 401 ||
+                            responseCode == 410 || causes.any { it is MediaTransientFailure }) {
+                            return C.TIME_UNSET
                         }
                         return super.getRetryDelayMsFor(loadErrorInfo)
                     }
@@ -116,6 +117,14 @@ class PlaybackService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true)
             .build()
         player.addListener(object : androidx.media3.common.Player.Listener {
+            private var recoveredItem: androidx.media3.common.MediaItem? = null
+            private var recoveredIndex = -1
+            override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+                if (mediaItem != recoveredItem || player.currentMediaItemIndex != recoveredIndex) {
+                    recoveredItem = null
+                    recoveredIndex = -1
+                }
+            }
             override fun onPlaybackStateChanged(state: Int) {
                 debugPlayback("state_" + when (state) {
                     androidx.media3.common.Player.STATE_IDLE -> "idle"
@@ -131,6 +140,26 @@ class PlaybackService : MediaSessionService() {
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                 debugPlayback("player_error_" + error.errorCode)
                 ErrorReporter.report("playback", "player_error", error, error.errorCode)
+                val item = player.currentMediaItem ?: return
+                if (item.localConfiguration?.uri?.scheme != "afterglow-yt" ||
+                    !canReprepareMedia(error)) return
+                val index = player.currentMediaItemIndex
+                if (recoveredItem == item && recoveredIndex == index) return
+                recoveredItem = item
+                recoveredIndex = index
+                val revision = provider.sessionRevision
+                val position = player.currentPosition
+                val shouldPlay = player.playWhenReady
+                android.os.Handler(player.applicationLooper).post {
+                    if (player.currentMediaItem != item || player.currentMediaItemIndex != index ||
+                        provider.sessionRevision != revision || player.playerError !== error) return@post
+                    debugPlayback("transport_recovery_reprepare")
+                    sources.invalidate()
+                    player.stop()
+                    player.seekTo(index, position)
+                    player.prepare()
+                    player.playWhenReady = shouldPlay
+                }
             }
         })
         val activity = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),

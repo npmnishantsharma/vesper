@@ -115,8 +115,11 @@ private class RemoteMediaSource(
 
     private fun buildChild(stream: RemoteAudioStream): MediaSource {
         if (stream.transport == AudioTransport.HLS) {
+            val revision = provider.sessionRevision
             val factory = HlsMediaSource.Factory(DataSource.Factory {
-                ValidatedHttpSource(http.createDataSource(), stream.headers, true)
+                ValidatedHttpSource(http.createDataSource(), stream.headers, true) {
+                    provider.sessionRevision == revision
+                }
             }).setLoadErrorHandlingPolicy(policy)
             drmProvider?.let { factory.setDrmSessionManagerProvider(it) }
             return factory.createMediaSource(item.buildUpon().setUri(stream.url).setMimeType(MimeTypes.APPLICATION_M3U8).build())
@@ -194,15 +197,20 @@ private class RemoteMediaSource(
 private class ValidatedHttpSource(
     private val upstream: DataSource,
     private val headers: Map<String, String>,
-    private val hls: Boolean
+    private val hls: Boolean,
+    private val sessionValid: () -> Boolean = { true }
 ) : DataSource by upstream {
     override fun open(dataSpec: DataSpec): Long {
+        if (!sessionValid()) throw RemoteAudioUnavailable("Account changed. Retry playback.")
         val url = dataSpec.uri.toString()
         if (!isAllowedMediaUrl(url) && !(hls && isAllowedHlsUrl(url))) {
             throw RemoteAudioUnavailable("Unexpected media server.")
         }
         return try {
-            upstream.open(dataSpec.withRequestHeaders(safeMediaHeaders(dataSpec.httpRequestHeaders) + headers))
+            debugPlayback("media_open url=" + redactedStreamUrl(url))
+            upstream.open(dataSpec.withRequestHeaders(safeMediaHeaders(dataSpec.httpRequestHeaders) + headers)).also {
+                debugPlayback("media_open_success bytes=" + it)
+            }
         } catch (e: HttpDataSource.InvalidResponseCodeException) {
             debugPlayback("media_http_" + e.responseCode)
             throw MediaHttpFailure(e.responseCode)
@@ -211,8 +219,12 @@ private class ValidatedHttpSource(
         }
     }
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int = try {
+        if (!sessionValid()) throw RemoteAudioUnavailable("Account changed. Retry playback.")
         upstream.read(buffer, offset, length)
+    } catch (e: RemoteAudioUnavailable) {
+        throw e
     } catch (e: IOException) {
+        if (e is java.net.SocketTimeoutException || e is java.net.ConnectException) throw MediaTransientFailure()
         throw IOException("Media read failed.")
     }
 }
@@ -320,7 +332,8 @@ internal class SabrByteStore(
                 synchronized(monitor) { complete = true; monitor.notifyAll() }
             } catch (e: Exception) {
                 synchronized(monitor) {
-                    if (!closed) failure = IOException("SABR stream ended unexpectedly.")
+                    if (!closed) failure = if (e is java.net.SocketTimeoutException || e is java.net.ConnectException)
+                        MediaTransientFailure() else IOException("SABR stream ended unexpectedly.")
                     monitor.notifyAll()
                 }
                 if (BuildConfig.DEBUG && !closed) runCatching { debugPlayback("sabr_read_failed") }
@@ -335,7 +348,7 @@ internal class SabrByteStore(
         monitor.notifyAll()
         val deadline = clock() + 30_000L
         while (available <= position && !complete && failure == null && !closed) {
-            if (clock() >= deadline) throw IOException("SABR buffering timed out.")
+            if (clock() >= deadline) throw MediaTransientFailure()
             try { monitor.wait(250L) } catch (e: InterruptedException) { throw IOException("SABR read cancelled.") }
         }
         if (closed || revision != sessionRevision()) throw IOException("Playback session changed.")

@@ -50,7 +50,7 @@ internal fun evaluateAudioCandidate(
 }
 
 internal fun shouldRefreshAudioStream(responseCode: Int, errorCount: Int): Boolean =
-    errorCount == 1 && responseCode in setOf(403, 410)
+    errorCount == 1 && responseCode == 410
 
 internal fun remoteAudioFailureMessage(responseCode: Int?, providerMessage: String? = null): String {
     if (!providerMessage.isNullOrBlank()) return providerMessage
@@ -176,3 +176,30 @@ internal fun safeMediaHeaders(headers: Map<String, String>): Map<String, String>
             value.length <= 1024 && value.none { it.code < 32 || it.code == 127 }
     }
 
+/** Signed media URLs may carry credentials in both their query and path.
+ * Log only the validated origin and a fixed endpoint label. */
+internal fun redactedStreamUrl(url: String): String {
+    if (!isAllowedMediaUrl(url) && !isAllowedHlsUrl(url)) return "[unavailable]"
+    val address = URI(url)
+    val path = address.path.orEmpty()
+    val endpoint = when {
+        path == "/videoplayback" || path.startsWith("/videoplayback/") -> "/videoplayback"
+        path.startsWith("/api/manifest/") -> "/api/manifest/[redacted]"
+        path.startsWith("/manifest/") -> "/manifest/[redacted]"
+        else -> "/[redacted]"
+    }
+    return "https://" + address.host.lowercase(java.util.Locale.ROOT) + endpoint +
+        if (address.rawQuery != null) "?[redacted]" else ""
+}
+
+
+/** Explicitly recoverable media transport failure, not a provider playability denial. */
+internal class MediaTransientFailure : IOException("Temporary media transport failure.")
+
+internal fun canReprepareMedia(error: Throwable): Boolean {
+    val causes = generateSequence(error) { it.cause }.take(16).toList()
+    if (causes.any { it is RemoteAudioUnavailable }) return false
+    val status = causes.filterIsInstance<MediaHttpFailure>().firstOrNull()?.status
+    if (status != null) return status == 410 || status in 500..599
+    return causes.any { it is MediaTransientFailure }
+}
