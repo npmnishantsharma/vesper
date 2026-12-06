@@ -124,12 +124,31 @@ internal class InnerTubeXAudioProvider(private val catalog: InnerTubeClient) : D
                         val request = chain.request()
                         val url = request.url
                         if (!url.isHttps || url.host != "music.youtube.com" ||
-                            url.port != 443 || url.encodedPath != "/youtubei/v1/player" ||
-                            request.header("Authorization").isNullOrBlank() ||
-                            request.header("Cookie").isNullOrBlank()) {
+                            url.port != 443 || url.encodedPath != "/youtubei/v1/player") {
+                            debugPlayback("account_http_blocked_endpoint")
                             throw java.io.IOException("Unexpected authenticated playback endpoint")
                         }
-                        chain.proceed(request)
+                        if (request.header("Authorization").isNullOrBlank() ||
+                            request.header("Cookie").isNullOrBlank()) {
+                            debugPlayback("account_http_missing_auth")
+                            throw java.io.IOException("Authenticated playback headers missing")
+                        }
+                        debugPlayback("account_http_request")
+                        chain.proceed(request).also {
+                            debugPlayback("account_http_status=" + it.code)
+                            if (BuildConfig.DEBUG && !it.isSuccessful) {
+                                runCatching {
+                                    val doc = JSONObject(it.peekBody(16384L).string())
+                                    val error = doc.optJSONObject("error")
+                                    val category = error?.optString("status").orEmpty()
+                                        .takeIf { value -> value in setOf("INTERNAL", "UNAVAILABLE", "INVALID_ARGUMENT",
+                                            "UNAUTHENTICATED", "PERMISSION_DENIED", "RESOURCE_EXHAUSTED", "FAILED_PRECONDITION") }
+                                        ?: "unknown"
+                                    debugPlayback("account_server_error_category=" + category)
+                                    debugPlayback(streamFieldSummary(doc))
+                                }.onFailure { _ -> debugPlayback("account_error_body_not_json") }
+                            }
+                        }
                     }
                 }
             }
@@ -140,23 +159,38 @@ internal class InnerTubeXAudioProvider(private val catalog: InnerTubeClient) : D
         val client = InnerTube(httpClient = accountHttp)
         try {
             client.locale = innerTube.locale
+            val pageSession = catalog.playbackPageSession(revision)
             client.replaceSession(
                 cookie = catalog.playbackAccountCookie(revision),
-                visitorData = null,
-                dataSyncId = null,
-                authUser = "0",
+                visitorData = pageSession.visitorData,
+                dataSyncId = pageSession.dataSyncId,
+                authUser = pageSession.authUser,
                 useLoginForBrowse = false
             )
             if (!client.hasSapCookieAuth()) throw RemoteAudioUnavailable("Reconnect your YouTube Music account.")
+            debugPlayback("account_session_metadata_present")
             debugPlayback("account_resolver_innertubex")
-            val response = JSONObject(client.player(YouTubeClient.WEB_REMIX, videoId).bodyAsText())
+            val httpResponse = client.player(YouTubeClient.WEB_REMIX, videoId)
+            debugPlayback("account_player_http_status=" + httpResponse.status.value)
+            if (httpResponse.status.value !in 200..299)
+                throw RemoteAudioUnavailable("YouTube Music player returned HTTP " + httpResponse.status.value + ".")
+            val response = JSONObject(httpResponse.bodyAsText())
+            debugPlayback("account_player_json_parsed")
             if (!catalog.hasConnectedAccount || catalog.sessionRevision != revision)
                 throw RemoteAudioUnavailable("Account changed. Retry playback.")
             checkPlaybackAccess(response, "account_innertubex")
+            debugPlayback(streamFieldSummary(response))
             val result = authorizedAccountStream(response)
             debugPlayback("resolved_" + result.transport.name.lowercase(Locale.ROOT) + " itag=" + result.itag)
             debugPlayback("stream_url=" + redactedStreamUrl(result.url))
             return result
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: RemoteAudioUnavailable) {
+            throw e
+        } catch (e: Exception) {
+            debugPlayback("account_player_exception " + playbackExceptionTypes(e))
+            throw RemoteAudioUnavailable("Account playback request failed (" + playbackExceptionTypes(e) + ").")
         } finally {
             client.close()
             accountHttp.close()
@@ -307,4 +341,33 @@ internal fun authorizedAccountStream(response: JSONObject): RemoteAudioStream {
         throw RemoteAudioUnavailable("This account response requires a supported SABR authorization flow. Open in YouTube Music.")
     }
     throw RemoteAudioUnavailable("No authorized clear audio was returned. Open this track in YouTube Music.")
+}
+
+/** Fixed diagnostic metadata only: exception names and HTTP status, no request URLs or messages. */
+internal fun playbackExceptionTypes(error: Throwable): String =
+    generateSequence(error) { it.cause }.take(5).joinToString(" > ") {
+        val type = it.javaClass.simpleName.takeIf { name ->
+            name.matches(Regex("[A-Za-z0-9_]{1,100}"))
+        } ?: "UnknownError"
+        when (it) {
+            is com.metrolist.innertubex.InnerTubeHttpException -> type + "(HTTP " + it.status.value + ")"
+            is io.ktor.client.plugins.ResponseException -> type + "(HTTP " + it.response.status.value + ")"
+            else -> type
+        }
+    }
+
+/** Presence and counts only: never emits opaque signed URLs or cipher values. */
+internal fun streamFieldSummary(doc: JSONObject): String {
+    val data = doc.optJSONObject("streamingData")
+    val adaptive = data?.optJSONArray("adaptiveFormats")
+    val formats = data?.optJSONArray("formats")
+    fun has(key: String): Boolean = listOfNotNull(adaptive, formats).any { list ->
+        (0 until list.length()).any { i -> list.optJSONObject(i)?.optString(key)?.isNotBlank() == true }
+    }
+    return "stream_fields streaming_data_present=" + (data != null) +
+        " adaptive_formats_count=" + (adaptive?.length() ?: 0) +
+        " direct_url_present=" + has("url") +
+        " signature_cipher_present=" + (has("signatureCipher") || has("cipher")) +
+        " sabr_url_present=" + (data?.optString("serverAbrStreamingUrl")?.isNotBlank() == true) +
+        " hls_manifest_present=" + (data?.optString("hlsManifestUrl")?.isNotBlank() == true)
 }

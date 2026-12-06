@@ -107,7 +107,7 @@ private class RemoteMediaSource(
                     debugPlayback("transport_prepared_" + stream.transport.name.lowercase())
                 } catch (e: Exception) {
                     failure = e as? RemoteAudioUnavailable ?: RemoteAudioUnavailable("Could not prepare the audio stream.")
-                    debugPlayback("transport_prepare_failed")
+                    debugPlayback("transport_prepare_failed " + playbackExceptionTypes(e))
                 }
             }
         }

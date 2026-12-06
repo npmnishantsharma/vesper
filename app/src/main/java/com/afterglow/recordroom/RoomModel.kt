@@ -44,14 +44,25 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     var youtubeAccountError by mutableStateOf<String?>(null); private set
     private var accountJob: Job? = null
 
-    fun verifyYoutubeAccount() {
+    internal fun reportYoutubeSessionMissing() {
+        youtubeAccountError = "Music has not provided a signed-in session yet. Reload the Music page and try again."
+    }
+
+    internal fun verifyYoutubeAccount(candidate: MusicPageSession? = null) {
         if (youtubeAccountBusy) return
         youtubeAccountBusy = true
         youtubeAccountError = null
         accountJob = viewModelScope.launch {
             try {
-                val account = youtube.verifyAccount()
-                withContext(Dispatchers.IO) { youtubeSession.confirm() }
+                val account = if (candidate != null) {
+                    val verified = youtube.verifyAccount(candidate)
+                    withContext(Dispatchers.IO) { youtubeSession.confirm(candidate) }
+                    verified
+                } else {
+                    if (youtubeSession.pageSession() == null)
+                        throw java.io.IOException("Reconnect your YouTube Music account to refresh session information.")
+                    youtube.accountInfo()
+                }
                 youtubeAccountName = account.name
                 youtubeAccountInfo = account
                 youtubeAccountConnected = true

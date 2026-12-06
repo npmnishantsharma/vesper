@@ -118,6 +118,10 @@ are not overridden.
 Native playback settings include persistent speed and pitch controls and
 a 15, 30 or 60 minute sleep timer. The timer runs in the app process.
 
+See [Playback access, sessions, and diagnostics](docs/playback-security-and-diagnostics.md)
+for the account, denial, protected-media, URL-redaction, and retry boundaries
+used by the native playback path.
+
 ### Playback debugging
 
 Run `adb logcat -s AfterglowPlayback:D ExoPlayerImplInternal:E` while selecting a public track. The debug APK emits fixed stage names such as `resolve_start`, `player_status_OK`, `resolved_sabr`, `transport_prepared_sabr`, `state_ready`, and `is_playing_true`. A non-OK provider status is reported as a sanitized category, not bypassed. No signed URLs or cookies are logged by AfterglowPlayback.

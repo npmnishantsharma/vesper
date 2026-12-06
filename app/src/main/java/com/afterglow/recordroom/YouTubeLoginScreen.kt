@@ -45,6 +45,22 @@ internal fun allowedLoginPage(address: String): Boolean {
 internal fun allowedLoginNavigation(address: String): Boolean =
     address == "about:blank" || allowedLoginPage(address)
 
+internal fun isMusicSessionPage(address: String): Boolean =
+    allowedLoginPage(address) && runCatching { URI(address).host.equals("music.youtube.com", true) }.getOrDefault(false)
+
+private const val MUSIC_SESSION_CONFIG_JS = """
+(() => {
+    if (location.origin !== 'https://music.youtube.com') return null;
+    const get = key => window.ytcfg?.get?.(key) ?? window.yt?.config_?.[key];
+    const index = get('SESSION_INDEX');
+    return {
+        authUser: index == null ? '' : String(index),
+        visitorData: String(get('VISITOR_DATA') ?? ''),
+        dataSyncId: String(get('DATASYNC_ID') ?? '')
+    };
+})()
+"""
+
 private fun visibleBlockedDestination(uri: Uri): String {
     // Report only scheme and hostname, never parameters, paths or login secrets.
     val scheme = uri.scheme.orEmpty().take(24)
@@ -58,6 +74,7 @@ internal fun YouTubeLoginScreen(model: RoomModel, onClose: () -> Unit) {
     var onMusicPage by remember { mutableStateOf(false) }
     var navigationError by remember { mutableStateOf<String?>(null) }
     var webView by remember { mutableStateOf<WebView?>(null) }
+    var capturingSession by remember { mutableStateOf(false) }
     LaunchedEffect(model.youtubeAccountConnected) { if (model.youtubeAccountConnected) onClose() }
 
     Dialog(onDismissRequest = { if (!model.youtubeAccountBusy) onClose() }, properties = DialogProperties(
@@ -78,6 +95,8 @@ internal fun YouTubeLoginScreen(model: RoomModel, onClose: () -> Unit) {
                     enabled = !model.youtubeAccountBusy && host in setOf("www.youtube.com", "youtube.com", "m.youtube.com")) {
                     Text("Music")
                 }
+                if (onMusicPage) TextButton(onClick = { webView?.reload() },
+                    enabled = !model.youtubeAccountBusy && !capturingSession) { Text("Reload") }
                 TextButton(onClick = onClose, enabled = !model.youtubeAccountBusy) { Text("Close") }
             }
             Text("Sign in on Google's own page. Afterglow will use this device-only YouTube Music session for browsing and playback.",
@@ -145,8 +164,8 @@ internal fun YouTubeLoginScreen(model: RoomModel, onClose: () -> Unit) {
                                 }
                             }
                         }
-                        // Standard Android WebView user agent; no intercepted passwords,
-                        // injected JavaScript, changed security checks or OAuth user-agent spoofing.
+                        // Standard Android WebView user agent; no password interception,
+                        // changed security checks or OAuth user-agent spoofing.
                         webView = this
                         loadUrl(MUSIC_LOGIN_URL)
                     }
@@ -159,8 +178,22 @@ internal fun YouTubeLoginScreen(model: RoomModel, onClose: () -> Unit) {
                 Text(it, color = Accent, fontSize = 13.sp)
             }
             Button(
-                onClick = model::verifyYoutubeAccount,
-                enabled = onMusicPage && !model.youtubeAccountBusy,
+                onClick = {
+                    val view = webView
+                    if (view != null && onMusicPage && isMusicSessionPage(view.url.orEmpty())) {
+                        capturingSession = true
+                        // Read only the provider's page configuration after the explicit confirmation.
+                        // No JS bridge, credential capture, or modification of provider checks.
+                        view.evaluateJavascript(MUSIC_SESSION_CONFIG_JS) { raw ->
+                            capturingSession = false
+                            val candidate = if (webView === view && isMusicSessionPage(view.url.orEmpty()))
+                                MusicPageSession.parse(raw) else null
+                            if (candidate == null) model.reportYoutubeSessionMissing()
+                            else model.verifyYoutubeAccount(candidate)
+                        }
+                    } else model.reportYoutubeSessionMissing()
+                },
+                enabled = onMusicPage && !model.youtubeAccountBusy && !capturingSession,
                 modifier = Modifier.fillMaxWidth().height(50.dp),
                 shape = RoundedCornerShape(25.dp)
             ) {

@@ -66,6 +66,13 @@ class InnerTubeClient(context: Context) {
     internal val sessionRevision: Long get() = session.revision
     internal val hasConnectedAccount: Boolean get() = session.enabled
 
+    internal fun playbackPageSession(expectedRevision: Long): MusicPageSession {
+        if (!session.enabled || session.revision != expectedRevision)
+            throw RemoteAudioUnavailable("Account changed. Retry playback.")
+        return session.pageSession()
+            ?: throw RemoteAudioUnavailable("Reconnect your YouTube Music account to refresh session information.")
+    }
+
     /** Only the confirmed app-private Music session. */
     internal fun playbackAccountCookie(expectedRevision: Long): String {
         if (!session.enabled || session.revision != expectedRevision)
@@ -182,9 +189,9 @@ class InnerTubeClient(context: Context) {
 
     private fun post(
         endpoint: String, arguments: JSONObject, continuation: String? = null,
-        verifySession: Boolean = false, contextOverride: JSONObject? = null
+        verifySession: Boolean = false, contextOverride: JSONObject? = null, candidate: MusicPageSession? = null
     ): JSONObject = try {
-        postInternal(endpoint, arguments, continuation, verifySession, contextOverride)
+        postInternal(endpoint, arguments, continuation, verifySession, contextOverride, candidate)
     } catch (error: Exception) {
         ErrorReporter.report("catalog", endpoint.replace('/', '_'), error, (error as? CatalogHttpException)?.status)
         throw error
@@ -192,15 +199,17 @@ class InnerTubeClient(context: Context) {
 
     private fun postInternal(
         endpoint: String, arguments: JSONObject, continuation: String?, verifySession: Boolean,
-        contextOverride: JSONObject?
+        contextOverride: JSONObject?, candidate: MusicPageSession?
     ): JSONObject {
         val client = publicProfile()
+        val accountContext = candidate ?: session.pageSession()
+        val visitor = if (accountContext != null) accountContext.visitorData else client.visitor
         val ctx = JSONObject().put("client", JSONObject().apply {
             put("clientName", "WEB_REMIX")
             put("clientVersion", client.version)
             put("hl", language)
             put("gl", country)
-            client.visitor?.let { put("visitorData", it) }
+            visitor?.let { put("visitorData", it) }
         })
         val url = buildString {
             append("$origin/youtubei/v1/$endpoint?prettyPrint=false")
@@ -215,10 +224,10 @@ class InnerTubeClient(context: Context) {
             "X-YouTube-Client-Name" to "67", "X-YouTube-Client-Version" to client.version,
             "X-Goog-Api-Format-Version" to "1", "Origin" to origin, "Referer" to "$origin/"
         )
-        client.visitor?.let { headers["X-Goog-Visitor-Id"] = it }
+        visitor?.let { headers["X-Goog-Visitor-Id"] = it }
         // All InnerTube endpoints share the user's confirmed Music-origin session.
         // Guests get no session headers; verification is the only pre-connection exception.
-        val auth = session.requestHeaders(verifySession)
+        val auth = session.requestHeaders(verifySession, candidate)
         if (auth.isEmpty()) {
             if (verifySession) throw IOException("Finish signing in on the Google page first.")
             if (session.enabled) throw IOException("YouTube Music session expired. Reconnect your account.")
@@ -530,16 +539,16 @@ class InnerTubeClient(context: Context) {
     }
 
     /** Verify the signed-in account before enabling it for playback. */
-    internal suspend fun verifyAccount(): YouTubeAccountInfo = withContext(Dispatchers.IO) {
-        accountInfo(verifySession = true)
+    internal suspend fun verifyAccount(candidate: MusicPageSession): YouTubeAccountInfo = withContext(Dispatchers.IO) {
+        accountInfo(verifySession = true, candidate = candidate)
     }
 
     suspend fun accountInfo(): YouTubeAccountInfo = withContext(Dispatchers.IO) {
         accountInfo(verifySession = false)
     }
 
-    private fun accountInfo(verifySession: Boolean): YouTubeAccountInfo {
-        val doc = post("account/account_menu", JSONObject(), verifySession = verifySession)
+    private fun accountInfo(verifySession: Boolean, candidate: MusicPageSession? = null): YouTubeAccountInfo {
+        val doc = post("account/account_menu", JSONObject(), verifySession = verifySession, candidate = candidate)
         val header = findObject(doc, "activeAccountHeaderRenderer")
             ?: throw IOException("YouTube Music did not confirm a signed-in account. Finish sign-in and try again.")
         return YouTubeAccountInfo(
