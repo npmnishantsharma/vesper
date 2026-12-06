@@ -10,24 +10,59 @@ import java.net.URI
 import java.util.Locale
 import java.security.MessageDigest
 
-/** Shared catalog/disk/network policy for ordinary provider artwork only. */
-internal fun normalizedArtworkUrl(raw: String?): String? {
-    val value = raw?.trim()?.takeIf { it.isNotEmpty() && it.length <= 4096 } ?: return null
+/** Local debug log only. Omit URL credentials, query values, fragments and private file paths. */
+internal fun artworkDiagnosticUrl(raw: String?): String {
+    val value = raw?.trim().orEmpty()
     val address = when {
         value.startsWith("//") -> "https:$value"
         value.startsWith("/img/") -> "https://music.youtube.com$value"
         else -> value
     }
-    val uri = runCatching { URI(address).normalize() }.getOrNull() ?: return null
-    val host = uri.host?.lowercase(Locale.ROOT) ?: return null
+    val uri = runCatching { URI(address) }.getOrNull() ?: return "[invalid URL]"
+    val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return "[relative URL]"
+    if (scheme !in setOf("http","https")) return "$scheme:[private path]"
+    val host = uri.host?.lowercase(Locale.ROOT) ?: return "$scheme://[invalid host]"
+    val publicArtwork = host == "i.ytimg.com" || host == "yt3.ggpht.com" ||
+        host.endsWith(".googleusercontent.com") || host.endsWith(".ggpht.com") ||
+        host.endsWith(".ytimg.com") || host == "music.youtube.com" || host == "www.gstatic.com"
+    val path = if (publicArtwork && uri.userInfo == null) uri.rawPath.orEmpty().take(768)
+        else "/[path redacted]"
+    val port = if (uri.port != -1) ":${uri.port}" else ""
+    return "$scheme://$host$port$path" + if (uri.rawQuery != null) "?[redacted]" else ""
+}
+
+internal fun logArtworkFailure(event: String, url: String?, code: Int? = null, error: Throwable? = null) {
+    if (!BuildConfig.DEBUG) return
+    // Unit tests use a stubbed Android Log; diagnostics must never affect image handling.
+    runCatching {
+        android.util.Log.w("AfterglowArtwork", "$event url=${artworkDiagnosticUrl(url)}" +
+            (code?.let { " status=$it" } ?: "") +
+            (error?.let { " error=${it.javaClass.simpleName}" } ?: ""))
+    }
+}
+
+/** Shared catalog/disk/network policy for ordinary provider artwork only. */
+internal fun normalizedArtworkUrl(raw: String?): String? {
+    fun blocked(reason: String): String? {
+        if (!raw.isNullOrBlank()) logArtworkFailure("blocked_$reason", raw)
+        return null
+    }
+    val value = raw?.trim()?.takeIf { it.isNotEmpty() && it.length <= 4096 } ?: return blocked("invalid_url")
+    val address = when {
+        value.startsWith("//") -> "https:$value"
+        value.startsWith("/img/") -> "https://music.youtube.com$value"
+        else -> value
+    }
+    val uri = runCatching { URI(address).normalize() }.getOrNull() ?: return blocked("malformed_url")
+    val host = uri.host?.lowercase(Locale.ROOT) ?: return blocked("missing_host")
     if (uri.scheme != "https" || uri.userInfo != null || uri.port !in listOf(-1,443) ||
-        uri.rawFragment != null) return null
+        uri.rawFragment != null) return blocked("unsafe_url")
     val path = uri.path.orEmpty()
     val imageHost = host == "i.ytimg.com" || host == "yt3.ggpht.com" ||
         host.endsWith(".googleusercontent.com") || host.endsWith(".ggpht.com") || host.endsWith(".ytimg.com")
     val staticPath = (host == "music.youtube.com" && path.startsWith("/img/")) ||
         (host == "www.gstatic.com" && path.startsWith("/youtube/media/ytm/"))
-    return address.takeIf { imageHost || staticPath }
+    return if (imageHost || staticPath) address else blocked("unsupported_origin")
 }
 
 internal fun artworkRedirect(current: String, location: String?): String? {
@@ -39,9 +74,13 @@ internal fun artworkRedirect(current: String, location: String?): String? {
 internal fun openCoverStream(context: Context, uri: Uri): InputStream? {
     return try {
         openCoverStreamInternal(context, uri).also {
-            if (it == null) ErrorReporter.report("artwork", "open_cover_failed")
+            if (it == null) {
+                logArtworkFailure("open_failed", uri.toString())
+                ErrorReporter.report("artwork", "open_cover_failed")
+            }
         }
     } catch (error: Exception) {
+        logArtworkFailure("open_exception", uri.toString(), error = error)
         ErrorReporter.report("artwork", "open_cover_failed", error)
         throw error
     }
@@ -50,7 +89,13 @@ internal fun openCoverStream(context: Context, uri: Uri): InputStream? {
 private val artworkLocks = Array(32) { Any() }
 
 private fun openCoverStreamInternal(context: Context, uri: Uri): InputStream? {
-    if (uri.scheme != "https") return context.contentResolver.openInputStream(uri)
+    if (uri.scheme != "https") {
+        if (uri.scheme == "http") {
+            logArtworkFailure("blocked_insecure_http", uri.toString())
+            return null
+        }
+        return context.contentResolver.openInputStream(uri)
+    }
     val address = normalizedArtworkUrl(uri.toString()) ?: run {
         ErrorReporter.report("artwork", "unsupported_cover_origin")
         return null
@@ -77,13 +122,22 @@ private fun cachedRemoteCover(address: String, directory: File, key: String): In
                     val count = input.read(buffer)
                     if (count < 0) break
                     size += count
-                    if (size > 8 * 1024 * 1024L) return null
+                    if (size > 8 * 1024 * 1024L) {
+                        logArtworkFailure("image_too_large", address)
+                        return null
+                    }
                     output.write(buffer, 0, count)
                 }
             }
         }
-        if (temp.length() == 0L) return null
-        if (!temp.renameTo(saved) && !saved.isFile) return null
+        if (temp.length() == 0L) {
+            logArtworkFailure("empty_image", address)
+            return null
+        }
+        if (!temp.renameTo(saved) && !saved.isFile) {
+            logArtworkFailure("cache_write_failed", address)
+            return null
+        }
         val files = directory.listFiles()?.filter { it.isFile && !it.name.endsWith(".tmp") }.orEmpty()
         // Cap both item count and disk usage, not just the number of thumbnails.
         var bytes = files.sumOf { it.length() }
@@ -111,20 +165,28 @@ private fun openArtworkConnection(initial: String): HttpURLConnection? {
             conn.setRequestProperty("Accept", "image/*")
             val status = conn.responseCode
             if (status in setOf(301, 302, 303, 307, 308)) {
-                val next = artworkRedirect(address, conn.getHeaderField("Location"))
+                val location = conn.getHeaderField("Location")
+                val next = artworkRedirect(address, location)
                 if (next == null || hop == 3) {
+                    logArtworkFailure(if (hop == 3) "redirect_limit" else "redirect_blocked", address, status)
+                    logArtworkFailure("redirect_target_rejected",
+                        location?.let { runCatching { URI(address).resolve(it).toString() }.getOrNull() }, status)
                     ErrorReporter.report("artwork", "cover_redirect_rejected", code = status)
                     return null
                 }
                 address = next
             } else {
                 if (status != 200 || conn.contentType?.startsWith("image/", ignoreCase = true) != true) {
+                    logArtworkFailure(if (status != 200) "http_failed" else "not_image_content", address, status)
                     ErrorReporter.report("artwork", "http_cover_failed", code = status)
                     return null
                 }
                 keep = true
                 return conn
             }
+        } catch (error: Exception) {
+            logArtworkFailure("network_exception", address, error = error)
+            throw error
         } finally { if (!keep) conn.disconnect() }
     }
     return null

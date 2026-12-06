@@ -84,7 +84,12 @@ internal class InkFluid(private val w: Int = 80, private val h: Int = 144) {
     private val phases = floatArrayOf(.3f,2.1f,4.3f)
     private var fieldTime = 0f
     private var drive = 0f
-    private var old: IntArray? = null
+    // Spatially staggered pigment injection into the same advecting field.
+    private val arrival = FloatArray(w*h) { i ->
+        val u = (i % w).toFloat() / (w-1)
+        val v = (i / w).toFloat() / (h-1)
+        (.12f + .065f*sin(u*6.28f+v*3.8f) + .045f*cos(v*8f-u*4f)).coerceIn(0f,.24f)
+    }
     private var fade = 1f
     private var current: FluidPigment? = null
     private var initialized = false
@@ -94,12 +99,16 @@ internal class InkFluid(private val w: Int = 80, private val h: Int = 144) {
 
     fun change(pigment: FluidPigment?) {
         if (initialized && current === pigment) return
-        old = if (initialized) pixels() else null
-        fade = if (old == null) 1f else 0f
+        val hadPigment = initialized && (current != null || fade < 1f)
         current = pigment
         initialized = true
-        fieldTime = 0f; drive = 0f
-        if (pigment == null) { dye.fill(0f); base.fill(0f); return }
+        fade = if (hadPigment) 0f else 1f
+        // Do not reset the velocity, time or visible dye on song changes.
+        if (pigment == null) {
+            base.fill(0f)
+            if (!hadPigment) dye.fill(0f)
+            return
+        }
         val colors = pigment.colors
         for (y in 0 until h) for (x in 0 until w) {
             val u = x.toFloat()/(w-1); val v = y.toFloat()/(h-1)
@@ -111,10 +120,10 @@ internal class InkFluid(private val w: Int = 80, private val h: Int = 144) {
             for (k in 0..2) {
                 val sample = mix(mix(channel(pigment.map[iy*12+ix],k),channel(pigment.map[iy*12+ix1],k),px-ix),
                     mix(channel(pigment.map[iy1*12+ix],k),channel(pigment.map[iy1*12+ix1],k),px-ix),py-iy)
-                dye[(y*w+x)*3+k] = mix(mix(channel(colors[lo],k),channel(colors[hi],k),t-lo),sample,.32f)*mix(.65f,.30f,v)
+                base[(y*w+x)*3+k] = mix(mix(channel(colors[lo],k),channel(colors[hi],k),t-lo),sample,.32f)*mix(.65f,.30f,v)
             }
         }
-        // Seed only on artwork change, with the same golden-angle placement as the reference.
+        // Seed the incoming pigment map using the existing golden-angle placement.
         for (i in 0 until max(12,colors.size)) {
             val phase=i*2.399963f
             val cx=(.5f+cos(phase)*(.18f+i%3*.09f))*(w-1)
@@ -128,21 +137,23 @@ internal class InkFluid(private val w: Int = 80, private val h: Int = 144) {
                     val lobes=1+.24f*sin(a*3+phase)+.16f*sin(a*5-phase*1.7f)
                     val weight=exp(-(dx*dx+dy*dy)/(lobes*lobes)*2f)*.38f
                     val j=(y*w+x)*3
-                    for(k in 0..2) dye[j+k]=mix(dye[j+k],channel(color,k),weight)
+                    for(k in 0..2) base[j+k]=mix(base[j+k],channel(color,k),weight)
                 }
         }
-        dye.copyInto(base)
+        if (!hadPigment) base.copyInto(dye)
     }
 
     fun advance(dt: Float, beat: Float) {
+        val before = fade
         fade=(fade+dt/2.7f).coerceAtMost(1f)
-        if(fade>=1f) old=null
-        if(current==null) return
+        if(current==null && before>=1f) return
         val target=beat.coerceIn(0f,1f)
         drive=mix(drive,target,1-exp(-dt/if(target>drive).20f else 1.15f))
         fieldTime+=dt*(1+drive*.30f)
         val minSide=min(w,h).toFloat()
-        val motion=(1+drive*.65f)*dt*minSide
+        // A gentle pulse of motion helps the incoming colors unfurl into the old ones.
+        val bloom = if (before < 1f && current != null) sin(PI.toFloat()*fade)*.45f else 0f
+        val motion=(1+drive*.65f+bloom)*dt*minSide
         val slow=fieldTime*.18f
         for(i in 0..2) {
             ex[i]=(centersX[i]+sin(slow*.80f+phases[i])*.11f)*(w-1)
@@ -166,28 +177,28 @@ internal class InkFluid(private val w: Int = 80, private val h: Int = 144) {
             val sx=(x-vx*motion).coerceIn(0f,w-1.001f); val sy=(y-vy*motion).coerceIn(0f,h-1.001f)
             val ix=sx.toInt(); val iy=sy.toInt(); val fx=sx-ix; val fy=sy-iy
             val a=(iy*w+ix)*3; val b=a+3; val c=a+w*3; val d=c+3; val j=(y*w+x)*3
-            for(k in 0..2) buffer[j+k]=mix(mix(mix(dye[a+k],dye[b+k],fx),mix(dye[c+k],dye[d+k],fx),fy),base[j+k],relax)
+            // Progress varies across the canvas, so the colors arrive in soft currents.
+            // Convert cumulative progress to incremental blending rather than fading to black.
+            val injection = if (before < 1f) {
+                val delay = arrival[y*w+x]
+                val p0 = smooth((before-delay)/(1f-delay))
+                val p1 = smooth((fade-delay)/(1f-delay))
+                if (fade >= 1f) 1f else ((p1-p0)/(1f-p0).coerceAtLeast(.00001f)).coerceIn(0f,1f)
+            } else 0f
+            val amount = 1f-(1f-relax)*(1f-injection)
+            for(k in 0..2) buffer[j+k]=mix(mix(mix(dye[a+k],dye[b+k],fx),mix(dye[c+k],dye[d+k],fx),fy),base[j+k],amount)
         }
         val previous=dye; dye=buffer; buffer=previous
     }
 
-    fun finishTransition() { fade=1f; old=null }
-    val transitioning: Boolean get() = old != null
-    internal fun pixels(): IntArray {
-        val blend=smooth(fade)
-        val previous=old
-        return IntArray(w*h) { i ->
-            if(previous!=null && blend<.5f) {
-                val a=1-blend*2
-                val c=previous[i]
-                0xff000000.toInt() or (((c shr 16 and 255)*a).toInt() shl 16) or
-                    (((c shr 8 and 255)*a).toInt() shl 8) or ((c and 255)*a).toInt()
-            } else {
-                val a=if(previous!=null)(blend-.5f)*2 else 1f
-                fun channel(k:Int)=(dye[i*3+k]*a*255f).toInt().coerceIn(0,255)
-                0xff000000.toInt() or (channel(0) shl 16) or (channel(1) shl 8) or channel(2)
-            }
-        }
+    fun finishTransition() {
+        if (fade < 1f) base.copyInto(dye)
+        fade = 1f
+    }
+    val transitioning: Boolean get() = fade < 1f
+    internal fun pixels(): IntArray = IntArray(w*h) { i ->
+        fun channel(k:Int)=(dye[i*3+k]*255f).toInt().coerceIn(0,255)
+        0xff000000.toInt() or (channel(0) shl 16) or (channel(1) shl 8) or channel(2)
     }
     fun frame(): ImageBitmap = Bitmap.createBitmap(pixels(),w,h,Bitmap.Config.ARGB_8888).asImageBitmap()
 }
@@ -198,16 +209,28 @@ internal fun InkFluidBackground(record: Record?, active: Boolean, revision: Long
     val context = LocalContext.current.applicationContext
     val store = remember(context) { LastPlaybackStore(context) }
     val key = record?.let { "${if(it.remoteKind!=null) revision else "local"}:${it.art}:${it.artUri.orEmpty()}" }
-    val cached = remember(key) { key?.let(store::readPigment) }
+    val pigmentCache = remember(revision) { android.util.LruCache<String, FluidPigment>(16) }
+    val cached = remember(key) { key?.let { pigmentCache.get(it) ?: store.readPigment(it) } }
     val pigment by produceState(cached, key) {
         if (record == null || key == null) { value=null; return@produceState }
-        if (cached != null) { value=cached; return@produceState }
+        if (cached != null) {
+            pigmentCache.put(key,cached)
+            value=cached
+            return@produceState
+        }
         val artwork = if(record.art!=0) withContext(Dispatchers.IO) {
             BitmapFactory.decodeResource(context.resources,record.art)?.asImageBitmap()
         } else CoverMemory.load(context, record.artUri)
         val next = artwork?.let { withContext(Dispatchers.Default) { extractFluidPigment(it) } }
-        value=next
-        if(next!=null && !record.isDemo && (record.remoteKind==null || YouTubeSession(context).revision==revision)) store.savePigment(key,next)
+        // No null frame between tracks: retain the old pigment even if the new cover fails.
+        if(next!=null) {
+            pigmentCache.put(key,next)
+            value=next
+            if(!record.isDemo && (record.remoteKind==null || YouTubeSession(context).revision==revision)) store.savePigment(key,next)
+        } else if(value == null) {
+            val colors = record.colors.take(18).map { it.toArgb() }.ifEmpty { listOf(0xff252126.toInt()) }.toIntArray()
+            value = FluidPigment(colors,IntArray(144) { colors[it * colors.size / 144] })
+        }
     }
     val currentPigment by rememberUpdatedState(pigment)
     val playing by rememberUpdatedState(active)

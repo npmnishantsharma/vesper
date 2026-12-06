@@ -44,6 +44,7 @@ internal object CoverMemory {
                     }
                 } catch (cancel: CancellationException) { throw cancel }
                 catch (error: Exception) {
+                    logArtworkFailure("decode_exception", uri, error = error)
                     ErrorReporter.report("artwork", "decode_cover_failed", error)
                     null
                 }
@@ -51,6 +52,7 @@ internal object CoverMemory {
             synchronized(this@CoverMemory) {
                 if (result != null) { bitmaps.put(uri, result); failures.remove(uri) }
                 else {
+                    logArtworkFailure("decode_or_fetch_failed", uri)
                     ErrorReporter.report("artwork", "decode_cover_failed")
                     failures[uri] = SystemClock.elapsedRealtime()
                     while(failures.size > 128) failures.remove(failures.keys.first())
