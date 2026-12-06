@@ -20,12 +20,18 @@ import androidx.compose.ui.zIndex
 import androidx.activity.compose.BackHandler
 import kotlin.math.abs
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.*
@@ -40,6 +46,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -71,6 +78,7 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
     var retry by remember { mutableIntStateOf(0) }
     var handledRetry by remember { mutableIntStateOf(0) }
     var refreshing by remember { mutableStateOf(false) }
+    var initialFetchComplete by remember(m.youtubeAccountRevision) { mutableStateOf(false) }
     val refreshState = rememberPullToRefreshState()
     fun requestRefresh() {
         if (!editing && !refreshing && m.includesYouTube) {
@@ -118,9 +126,17 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
                 m.loadRemoteHome(force = force)
                 m.loadRemoteExplore(force = force)
             }
+            initialFetchComplete=true
         } finally {
             refreshing = false
         }
+    }
+    val onlineContent=m.remoteHome.isNotEmpty() || m.remoteHomeSections.isNotEmpty() ||
+        m.remoteExplore?.let { it.newReleaseAlbums.isNotEmpty() || it.moodsAndGenres.isNotEmpty() }==true
+    if(showHomeSkeleton(m.homeSnapshotReady,onlineContent,initialFetchComplete)) {
+        // A separate noninteractive viewport cannot overwrite the saved Home scroll anchor.
+        HomeLoadingSkeleton(topClearance,bottomClearance,options.compact)
+        return
     }
     val sections = buildList<YouTubeSection> {
         if (m.includesYouTube) {
@@ -151,7 +167,7 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
         if(restored || !m.homeSnapshotReady || visible.isEmpty()) return@LaunchedEffect
         val anchor=viewport.vertical
         snapshotFlow { state.layoutInfo.totalItemsCount }.first { it>0 }
-        val prefix=(if(m.remoteHomeLoading && !refreshing) 1 else 0)+(if(m.remoteHomeError!=null) 1 else 0)
+        val prefix=if(m.remoteHomeError!=null) 1 else 0
         val index=visible.indexOfFirst { "shelf:"+it.homeKey()==anchor.key }
         val target=if(index>=0) index+prefix else anchor.index.coerceAtMost(state.layoutInfo.totalItemsCount-1)
         state.scrollToItem(target.coerceAtLeast(0),anchor.offset)
@@ -300,12 +316,11 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
         onFinish = { key, point, moved, canceled -> latestFinish(key, point, moved, canceled) }
     ).pullToRefresh(isRefreshing = refreshing, state = refreshState,
         enabled = !editing && m.includesYouTube, onRefresh = { requestRefresh() })) {
-    LazyColumn(Modifier.fillMaxSize(), state = state,
+    val waitingForAnchor=!restored && visible.isNotEmpty() &&
+        (viewport.vertical.index>0 || viewport.vertical.offset>0)
+    LazyColumn(Modifier.fillMaxSize().graphicsLayer { alpha=if(waitingForAnchor)0f else 1f }, state = state,
         contentPadding = PaddingValues(top = topClearance + 8.dp, bottom = 24.dp + bottomClearance + if (editing) 60.dp else 0.dp),
         verticalArrangement = Arrangement.spacedBy(if (options.compact) 18.dp else 28.dp)) {
-        if (m.includesYouTube && m.remoteHomeLoading && !refreshing) item(key = "home-loading") {
-            LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = gutter), color = Accent)
-        }
         if (m.includesYouTube && m.remoteHomeError != null) item(key = "home-error") {
             Row(Modifier.padding(horizontal = gutter).fillMaxWidth().glass(18).padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically) {
@@ -355,9 +370,10 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
                 Text(if (m.homeMoreLoading) "Loading more…" else "Load more recommendations", color = Ink)
             }
         }
-        if (m.includesYouTube && m.remoteExploreLoading && m.remoteExplore == null) item(key = "explore-loading") {
-            LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = gutter), color = Accent)
-        }
+    }
+    if (!restored && visible.isNotEmpty() &&
+        (viewport.vertical.index>0 || viewport.vertical.offset>0)) {
+        HomeLoadingSkeleton(topClearance,bottomClearance,options.compact,opaque=true)
     }
     if (!editing && m.includesYouTube) {
         PullToRefreshDefaults.Indicator(
@@ -571,6 +587,72 @@ internal fun LiftedHomeShelf(item: HomeDragOverlay, m: RoomModel, backdropBlurre
         HomeShelf(item.section,item.layout,item.compact,m,{},item.subtitles,item.playButtons)
         Box(Modifier.matchParentSize().padding(horizontal=8.dp)
             .border(1.6.dp,Color.White,RoundedCornerShape(24.dp)))
+    }
+}
+
+/** Neutral glass placeholders follow the real shelf geometry, with no fake metadata. */
+@Composable
+private fun HomeLoadingSkeleton(topClearance:Dp,bottomClearance:Dp,compact:Boolean,opaque:Boolean=false) {
+    val context=LocalContext.current
+    val reduced=remember(context) { runCatching {
+        android.provider.Settings.Global.getFloat(context.contentResolver,
+            android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,1f)==0f
+    }.getOrDefault(false) }
+    val phase=if(reduced) remember { mutableFloatStateOf(.35f) } else {
+        val transition=rememberInfiniteTransition(label="home skeleton shimmer")
+        transition.animateFloat(-.8f,1.8f,infiniteRepeatable(tween(1900,easing=LinearEasing)),label="shimmer")
+    }
+    val cardWidth=if(compact)112.dp else 154.dp
+    Column(Modifier.fillMaxSize()
+        .then(if(opaque) Modifier.background(Night.copy(alpha=.92f)) else Modifier)
+        .padding(top=topClearance+8.dp,bottom=bottomClearance)
+        .clip(RoundedCornerShape(1.dp))
+        .clearAndSetSemantics { contentDescription="Loading Home" },
+        verticalArrangement=Arrangement.spacedBy(if(compact)18.dp else 28.dp)) {
+        repeat(3) { shelf ->
+            Column(verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                SkeletonBlock(Modifier.padding(horizontal=gutter).width(if(shelf==1)124.dp else 172.dp).height(21.dp),8,phase)
+                if(shelf==1) {
+                    Column(Modifier.padding(horizontal=gutter).fillMaxWidth().glass(18).padding(8.dp)) {
+                        repeat(3) {
+                            Row(Modifier.fillMaxWidth().height(if(compact)57.dp else 68.dp).padding(horizontal=3.dp),
+                                verticalAlignment=Alignment.CenterVertically) {
+                                SkeletonBlock(Modifier.size(if(compact)42.dp else 50.dp),9,phase)
+                                Column(Modifier.weight(1f).padding(horizontal=12.dp),verticalArrangement=Arrangement.spacedBy(7.dp)) {
+                                    SkeletonBlock(Modifier.fillMaxWidth(.74f).height(13.dp),5,phase)
+                                    SkeletonBlock(Modifier.fillMaxWidth(.42f).height(9.dp),5,phase)
+                                }
+                                SkeletonBlock(Modifier.size(36.dp),18,phase)
+                            }
+                        }
+                    }
+                } else {
+                    // Clip at the viewport edge to match the partially visible next card.
+                    Row(Modifier.fillMaxWidth().padding(start=gutter),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                        repeat(3) {
+                            Column(Modifier.requiredWidth(cardWidth),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                                SkeletonBlock(Modifier.fillMaxWidth().aspectRatio(1f),16,phase)
+                                SkeletonBlock(Modifier.fillMaxWidth(.82f).height(14.dp),5,phase)
+                                SkeletonBlock(Modifier.fillMaxWidth(.56f).height(10.dp),5,phase)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SkeletonBlock(modifier:Modifier,radius:Int,phase:State<Float>) {
+    Box(modifier.glass(radius,.8f)) {
+        Canvas(Modifier.matchParentSize()) {
+            drawRect(Color.White.copy(alpha=.035f))
+            val span=(size.width+size.height).coerceAtLeast(1f)
+            val x=phase.value*span
+            drawRect(Brush.linearGradient(listOf(Color.Transparent,Color.White.copy(alpha=.10f),Color.Transparent),
+                start=Offset(x-span*.42f,0f),end=Offset(x+span*.20f,size.height)))
+        }
     }
 }
 

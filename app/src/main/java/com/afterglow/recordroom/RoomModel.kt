@@ -151,6 +151,11 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     var remoteQueueContinuation by mutableStateOf<String?>(null); private set
     var remoteQueueLoading by mutableStateOf(false); private set
     var remoteLyrics by mutableStateOf<String?>(null); private set
+    private var nativeTimedLyrics by mutableStateOf<List<YouTubeTranscriptCue>>(emptyList())
+    private var syncedLyrics by mutableStateOf<List<YouTubeTranscriptCue>>(emptyList())
+    private var syncedTrackId by mutableStateOf<String?>(null)
+    private var syncedJob: Job? = null
+    private var syncedLoading by mutableStateOf(false)
     var remoteLyricsLoading by mutableStateOf(false); private set
     var remoteTranscriptLoading by mutableStateOf(false); private set
     private var transcriptTrackId by mutableStateOf<String?>(null)
@@ -245,6 +250,11 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         remoteQueueLoading = false
         queueVideoId = null
         remoteLyrics = null
+        nativeTimedLyrics = emptyList()
+        syncedJob?.cancel()
+        syncedTrackId = null
+        syncedLyrics = emptyList()
+        syncedLoading = false
         remoteLyricsLoading = false
         transcriptJob?.cancel()
         transcriptTrackId = null
@@ -299,7 +309,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         val generation = ++homeGeneration
         val scope = homeScope()
         if (restoredHomeScope != scope) {
-            remoteHomeLoading = remoteHome.isEmpty()
+            remoteHomeLoading = remoteHome.isEmpty() && remoteHomeSections.isEmpty()
             val saved = withContext(Dispatchers.IO) {
                 homeSnapshots.readHome(scope) to homeSnapshots.readExplore(scope)
             }
@@ -329,7 +339,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
                 return
             }
         }
-        remoteHomeLoading = remoteHome.isEmpty()
+        remoteHomeLoading = remoteHome.isEmpty() && remoteHomeSections.isEmpty()
         remoteHomeError = null
         // Cached disk records have no reusable pagination token.
         homeContinuation = null
@@ -465,7 +475,39 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
 
     fun lyricsFor(trackId: String): String? = remoteLyrics.takeIf { playbackExtrasTrackId == trackId }
     fun captionsFor(trackId: String): List<YouTubeTranscriptCue> =
-        remoteTranscript.takeIf { transcriptTrackId == trackId }.orEmpty()
+        nativeTimedLyrics.takeIf { playbackExtrasTrackId == trackId && it.isNotEmpty() }
+            ?: syncedLyrics.takeIf { syncedTrackId == trackId && it.isNotEmpty() }
+            ?: remoteTranscript.takeIf { transcriptTrackId == trackId }.orEmpty()
+    fun timingSource(trackId:String): String = when {
+        playbackExtrasTrackId==trackId && nativeTimedLyrics.isNotEmpty() -> "YouTube Music"
+        syncedTrackId==trackId && syncedLyrics.isNotEmpty() -> "LRCLIB"
+        else -> "YouTube captions"
+    }
+    fun syncedLoadingFor(trackId:String)=syncedTrackId==trackId && syncedLoading
+
+    fun loadSyncedLyrics(force:Boolean=false) {
+        val record=currentRecord ?: return
+        val track=record.tracks.getOrNull(trackIndex) ?: return
+        if(playbackExtrasTrackId==track.id && (remoteLyricsLoading || nativeTimedLyrics.isNotEmpty())) return
+        if(syncedTrackId==track.id && (!force || syncedLoading)) return
+        val seconds=if(duration in 1000L..3600000L) ((duration+500)/1000).toInt() else track.seconds
+        if(seconds !in 1..3600) return
+        syncedJob?.cancel()
+        syncedTrackId=track.id
+        syncedLyrics=emptyList()
+        syncedLoading=true
+        val revision=youtubeAccountRevision
+        fun stillCurrent()=revision==youtubeAccountRevision && syncedTrackId==track.id &&
+            currentRecord?.tracks?.getOrNull(trackIndex)?.id==track.id
+        syncedJob=viewModelScope.launch {
+            try {
+                val result=lookupSyncedLyrics(track.title,track.artist ?: record.artist,seconds)
+                if(stillCurrent()) syncedLyrics=result
+            } catch(cancel:kotlinx.coroutines.CancellationException) { throw cancel }
+            catch(error:Exception) { ErrorReporter.report("playback","synced_lyrics",error) }
+            finally { if(stillCurrent()) syncedLoading=false }
+        }
+    }
     fun lyricsLoadingFor(trackId: String): Boolean = playbackExtrasTrackId == trackId && remoteLyricsLoading
     fun captionsLoadingFor(trackId: String): Boolean = transcriptTrackId == trackId && remoteTranscriptLoading
 
@@ -475,6 +517,11 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         if (!force && playbackExtrasTrackId == track.id) return
         playbackExtrasTrackId = track.id
         remoteLyrics = null
+        nativeTimedLyrics = emptyList()
+        syncedJob?.cancel()
+        syncedTrackId = null
+        syncedLyrics = emptyList()
+        syncedLoading = false
         remoteLyricsLoading = true
         if(transcriptTrackId != track.id) {
             transcriptJob?.cancel()
@@ -503,7 +550,8 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
                 }
                 val lyrics = page.lyrics?.let { youtube.lyrics(it) }
                 if (!stillCurrent()) return@launch
-                remoteLyrics = lyrics
+                remoteLyrics = lyrics?.plain
+                nativeTimedLyrics = lyrics?.cues.orEmpty()
                 remoteLyricsLoading = false
                 page.related?.let { endpoint ->
                     val related = youtube.related(endpoint).records
@@ -889,6 +937,11 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         remoteQueueLoading = false
         remoteQueueTracks = record.tracks
         remoteLyrics = null
+        nativeTimedLyrics = emptyList()
+        syncedJob?.cancel()
+        syncedTrackId = null
+        syncedLyrics = emptyList()
+        syncedLoading = false
         remoteLyricsLoading = false
         transcriptJob?.cancel()
         transcriptTrackId = null

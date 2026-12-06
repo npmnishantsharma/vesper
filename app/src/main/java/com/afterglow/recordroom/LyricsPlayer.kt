@@ -47,45 +47,29 @@ internal fun activePlaybackCue(cues: List<YouTubeTranscriptCue>,position: Long):
 }
 
 @Composable
-internal fun LyricsPlayerScreen(m:RoomModel,close:()->Unit,more:(String)->Unit) {
+internal fun PlayerLyrics(m:RoomModel, modifier:Modifier=Modifier) {
     val record=m.currentRecord ?: return
     val track=record.tracks.getOrNull(m.trackIndex) ?: return
-    val art=record.copy(art=if(track.artUri!=null)0 else record.art,
-        artUri=track.artUri ?: record.artUri,artist=track.artist ?: record.artist)
     val text=m.lyricsFor(track.id).orEmpty()
     val cues=m.captionsFor(track.id)
     var preferTimed by rememberSaveable { mutableStateOf(true) }
     val timed=cues.isNotEmpty() && (preferTimed || text.isBlank())
-    val loading=m.lyricsLoadingFor(track.id) || m.captionsLoadingFor(track.id)
-    var preview by remember(track.id) { mutableStateOf<Float?>(null) }
-    val fraction=(m.position.toFloat()/m.duration.coerceAtLeast(1)).coerceIn(0f,1f)
-    Column(Modifier.fillMaxSize().padding(horizontal=20.dp),
-        horizontalAlignment=Alignment.CenterHorizontally) {
-        Spacer(Modifier.height(6.dp))
-        Box(Modifier.width(36.dp).height(4.dp).clip(RoundedCornerShape(4.dp)).background(Ink.copy(alpha=.36f)))
-        Spacer(Modifier.height(12.dp))
-        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-            Cover(art,Modifier.size(54.dp).clip(RoundedCornerShape(9.dp)))
-            Column(Modifier.weight(1f).padding(horizontal=12.dp)) {
-                Text(track.title,color=Ink,fontSize=17.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
-                Text(art.artist,color=Muted,fontSize=13.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
-            }
-            GlassIcon(RecordIcons.Heart,"Save record",selected=record.id in m.liked,size=42){m.toggleLike(record)}
-            Spacer(Modifier.width(7.dp))
-            GlassIcon(RecordIcons.More,"More options",size=42){more("Album options")}
-        }
-        Spacer(Modifier.height(14.dp))
-        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-            Eyebrow(if(timed) "TIMED CAPTIONS" else "LYRICS",Muted)
+    val loading=m.lyricsLoadingFor(track.id) || m.captionsLoadingFor(track.id) || m.syncedLoadingFor(track.id)
+    val source=m.timingSource(track.id)
+    Column(modifier) {
+        Row(Modifier.fillMaxWidth().height(36.dp),verticalAlignment=Alignment.CenterVertically) {
+            Eyebrow(if(timed && source=="YouTube captions") "CAPTIONS" else "LYRICS",Muted)
             Spacer(Modifier.weight(1f))
             if(text.isNotBlank() && cues.isNotEmpty()) {
-                TextButton(onClick={preferTimed=!timed}) { Text(if(timed)"Read lyrics" else "Timed captions",color=Ink,fontSize=12.sp) }
-            } else if(text.isNotBlank()) {
-                Text(if(loading)"Checking timing…" else "Untimed",color=Muted,fontSize=11.sp)
+                TextButton(onClick={preferTimed=!timed}) { Text(if(timed)"Read lyrics" else "Synced lyrics",color=Ink,fontSize=12.sp) }
+            } else if(timed) {
+                Text(source,color=Muted,fontSize=11.sp)
+            } else if(text.isNotBlank() && loading) {
+                Text("Checking timing…",color=Muted,fontSize=11.sp)
             }
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            key(track.id,timed) {
+            key(track.id,timed,if(timed) source else "") {
                 when {
                     timed -> TimedLyricViewport(cues,m.position,Modifier.fillMaxSize()) { cue ->
                         if(m.duration>0) m.seek((cue.startOffsetMs.toFloat()/m.duration).coerceIn(0f,1f))
@@ -114,30 +98,6 @@ internal fun LyricsPlayerScreen(m:RoomModel,close:()->Unit,more:(String)->Unit) 
                     }
                 }
             }
-        }
-        Slider(value=preview ?: fraction,onValueChange={preview=it},
-            onValueChangeFinished={preview?.let(m::seek);preview=null},
-            enabled=m.duration>0,modifier=Modifier.fillMaxWidth().height(32.dp),
-            colors=SliderDefaults.colors(thumbColor=Ink,activeTrackColor=Ink,inactiveTrackColor=Ink.copy(alpha=.22f)))
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-            Text(time(preview?.let{(it*m.duration).toLong()} ?: m.position),fontSize=11.sp,color=Muted)
-            Text("-"+time((m.duration-(preview?.let{(it*m.duration).toLong()} ?: m.position)).coerceAtLeast(0)),fontSize=11.sp,color=Muted)
-        }
-        Spacer(Modifier.height(10.dp))
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly,verticalAlignment=Alignment.CenterVertically) {
-            IconButton(onClick=m::toggleShuffle){Icon(RecordIcons.Shuffle,"Shuffle",tint=if(m.shuffle)Accent else Muted)}
-            IconButton(onClick=m::previous){Icon(RecordIcons.Previous,"Previous",Modifier.size(30.dp),tint=Ink)}
-            GlassIcon(if(m.playing||m.buffering)RecordIcons.Pause else RecordIcons.Play,
-                if(m.playing||m.buffering)"Pause" else "Play",size=64,selected=m.playing||m.buffering,onClick=m::toggle)
-            IconButton(onClick=m::next){Icon(RecordIcons.Next,"Next",Modifier.size(30.dp),tint=Ink)}
-            IconButton(onClick=m::toggleRepeat){Icon(RecordIcons.Repeat,"Repeat",tint=if(m.repeat)Accent else Muted)}
-        }
-        Spacer(Modifier.height(12.dp))
-        Row(Modifier.fillMaxWidth().padding(bottom=12.dp),verticalAlignment=Alignment.CenterVertically,
-            horizontalArrangement=Arrangement.SpaceEvenly) {
-            GlassIcon(RecordIcons.Lyrics,"Return to vinyl player",selected=true,onClick=close)
-            GlassIcon(RecordIcons.Album,"Show artwork",onClick=close)
-            GlassIcon(RecordIcons.Queue,"Queue"){m.loadRemotePlaybackContext();more("Queue")}
         }
     }
 }

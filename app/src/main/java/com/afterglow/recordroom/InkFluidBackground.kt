@@ -372,6 +372,7 @@ internal fun InkFluidBackground(record: Record?, active: Boolean, revision: Long
             val now=withFrameNanos { it }
             if(!resumed) { last=0L; continue }
             val next=currentPigment
+            if(next==null && appliedKey==null && !transitioning) { last=0L; continue }
             if(last!=0L && now-last<40_000_000L) continue
             // A restored field stays visible while the matching artwork palette is being read.
             if(previous===next && (reduced || (next==null && appliedKey==null && !transitioning)) && last!=0L) continue
@@ -407,7 +408,7 @@ internal fun InkFluidBackground(record: Record?, active: Boolean, revision: Long
             previous=next
         }
     }
-    Box(modifier.background(Color.Black)) {
+    Box(modifier.background(Brush.verticalGradient(listOf(Color(0xff30242e),Color(0xff19151e),Color.Black)))) {
         Canvas(Modifier.fillMaxSize().blur(5.dp)) {
             frame?.let { drawImage(it,dstSize=IntSize(size.width.toInt().coerceAtLeast(1),size.height.toInt().coerceAtLeast(1)),
                 filterQuality=FilterQuality.Medium) }

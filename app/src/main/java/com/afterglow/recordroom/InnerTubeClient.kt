@@ -441,9 +441,11 @@ class InnerTubeClient(context: Context) {
         }
         tracks
     }
-    suspend fun lyrics(endpoint: YouTubeEndpoint): String? = withContext(Dispatchers.IO) {
+    internal suspend fun lyrics(endpoint: YouTubeEndpoint): ProviderLyrics = withContext(Dispatchers.IO) {
         val doc = browseDocument(endpoint.browseId, endpoint.params)
-        findObject(doc, "musicDescriptionShelfRenderer")?.optJSONObject("description")?.let(::readText)?.ifBlank { null }
+        val native = parseProviderTimedLyrics(findObject(doc,"timedLyricsModel")?.optJSONObject("lyricsData"))
+        native ?: ProviderLyrics(findObject(doc, "musicDescriptionShelfRenderer")?.optJSONObject("description")
+            ?.let(::readText)?.ifBlank { null },emptyList())
     }
     suspend fun related(endpoint: YouTubeEndpoint): YouTubePage = withContext(Dispatchers.IO) {
         val doc = browseDocument(endpoint.browseId, endpoint.params)

@@ -101,3 +101,8 @@ internal data class HomePreferences(
         }.getOrDefault(HomePreferences())
     }
 }
+
+
+/** Disk restore comes before any local-only or empty Home presentation. */
+internal fun showHomeSkeleton(snapshotReady:Boolean, hasOnlineContent:Boolean, initialFetchComplete:Boolean):Boolean =
+    !snapshotReady || (!hasOnlineContent && !initialFetchComplete)
