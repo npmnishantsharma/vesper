@@ -384,7 +384,7 @@ internal class InnerTubeXAudioProvider(private val catalog: InnerTubeClient) : D
             client.replaceSession(
                 cookie = catalog.playbackAccountCookie(revision),
                 visitorData = pageSession.visitorData,
-                dataSyncId = pageSession.dataSyncId,
+                dataSyncId = normalizedDataSyncId(pageSession.dataSyncId),
                 authUser = pageSession.authUser,
                 useLoginForBrowse = false
             )

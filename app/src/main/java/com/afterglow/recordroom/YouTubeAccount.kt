@@ -8,7 +8,10 @@ import org.json.JSONObject
 internal const val MUSIC_ORIGIN = "https://music.youtube.com"
 
 internal data class YouTubeAccount(val name: String)
-
+/** "123||" means a personal account (no delegated page); YouTube returns HTTP 500 if sent as onBehalfOfUser. */
+internal fun normalizedDataSyncId(raw: String?): String? =
+    raw?.trim()?.takeIf { it.isNotBlank() && !it.endsWith("||") }
+    
 /** Account metadata read only from the signed-in Music page after user confirmation. */
 internal class MusicPageSession(
     val authUser: String,

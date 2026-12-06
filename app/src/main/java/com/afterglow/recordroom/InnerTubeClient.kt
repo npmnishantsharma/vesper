@@ -212,8 +212,10 @@ class InnerTubeClient(context: Context) {
             put("gl", country)
             visitor?.let { put("visitorData", it) }
         })
-        accountContext?.dataSyncId?.takeIf { it.isNotBlank() }?.let {
-            ctx.put("user", JSONObject().put("onBehalfOfUser", it))
+        if (!endpoint.startsWith("account/")) {
+            normalizedDataSyncId(accountContext?.dataSyncId)?.let {
+                ctx.put("user", JSONObject().put("onBehalfOfUser", it))
+            }
         }
         val url = buildString {
             append("$origin/youtubei/v1/$endpoint?prettyPrint=false")
