@@ -29,19 +29,24 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
@@ -82,15 +87,41 @@ fun RecordRoom(m:RoomModel) {
     var sheet by remember { mutableStateOf<String?>(null) }
     var showAccountLogin by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+    var homeEditing by remember { mutableStateOf(false) }
+    LaunchedEffect(m.screen) { if (m.screen != Screen.HOME) homeEditing = false }
     val homeScroll = rememberLazyListState()
     val searchScroll = rememberLazyListState()
+    val miniRecord = m.currentRecord?.takeIf { !it.isDemo && it.tracks.getOrNull(m.trackIndex) != null }
+    // Only reserve room at the end of scrollable content, never shrink its viewport.
+    val chromeClearance = 82.dp + if (miniRecord != null) 64.dp else 0.dp
     LaunchedEffect(m.source) { homeScroll.scrollToItem(0) }
     LaunchedEffect(m.searchInput, m.searchTab, m.source) { searchScroll.scrollToItem(0) }
     LaunchedEffect(m.message) { m.message?.let { message=it; m.message=null } }
     LaunchedEffect(message) { if(message!=null) { delay(2800);message=null } }
-    BackHandler(m.screen!=Screen.HOME || sheet!=null) { if(sheet!=null)sheet=null else m.back() }
+    BackHandler(m.screen!=Screen.HOME || sheet!=null || homeEditing) {
+        if(sheet!=null) sheet=null else if(homeEditing) homeEditing=false else m.back()
+    }
+    val showChrome=m.screen in listOf(Screen.HOME,Screen.SEARCH,Screen.LIBRARY,Screen.BROWSE)
+    val showMini = miniRecord != null && (showChrome || m.screen == Screen.ALBUM)
+    var navBounds by remember { mutableStateOf<Rect?>(null) }
+    var miniBounds by remember { mutableStateOf<Rect?>(null) }
+    var feedOrigin by remember { mutableStateOf(Offset.Zero) }
+    val lensEffect = rememberGlassRefraction(
+        navBounds?.takeIf { showChrome }?.translate(-feedOrigin),
+        miniBounds?.takeIf { showMini }?.translate(-feedOrigin),
+        showChrome || showMini
+    )
     Box(Modifier.fillMaxSize().background(Night)) {
-        SharedTransitionLayout(Modifier.fillMaxSize()) {
+        SharedTransitionLayout(Modifier.fillMaxSize()
+            .onGloballyPositioned { feedOrigin = it.positionInRoot() }
+            .then(if(lensEffect != null) Modifier.graphicsLayer { renderEffect = lensEffect } else Modifier)) {
+            Box(Modifier.fillMaxSize()) {
+            val playingRecord = m.currentRecord
+            val playingTrack = playingRecord?.tracks?.getOrNull(m.trackIndex)
+            val themeRecord = playingRecord?.let { r ->
+                playingTrack?.artUri?.takeIf { it != r.artUri }?.let { r.copy(art=0, artUri=it) } ?: r
+            }
+            InkFluidBackground(themeRecord,m.playing,m.youtubeAccountRevision,Modifier.fillMaxSize())
             AnimatedContent(targetState=m.screen,modifier=Modifier.fillMaxSize(),transitionSpec={
                 if (initialState==Screen.LOADING && targetState==Screen.ALBUM) {
                     fadeIn(tween(630)) togetherWith fadeOut(tween(420,delayMillis=80))
@@ -109,54 +140,41 @@ fun RecordRoom(m:RoomModel) {
                     )
                 } else Modifier
                 Box(Modifier.fillMaxSize()) {
-                    when(route) {
-                        Screen.ALBUM -> AlbumBackdrop(backdrop, artHandoff)
-                        Screen.LOADING, Screen.PLAYER -> {
-                            Cover(backdrop,Modifier.fillMaxSize().graphicsLayer { alpha=.58f;scaleX=1.04f;scaleY=1.04f }.blur(5.dp))
-                            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xb9100e14),Color(0xbf1a1017),Color(0xbc2c1823),Color(0xee110e14),Color(0xff100f13)))))
-                            FluidAtmosphere(backdrop,route==Screen.PLAYER && m.playing,Modifier.fillMaxSize().graphicsLayer { alpha=.67f })
-                        }
-                        else -> {
-                            val bg=when(route){
-                                Screen.SEARCH->listOf(Color(0xff153532),Color(0xff102725),Color(0xff0d1419))
-                                Screen.LIBRARY->listOf(Color(0xff2b192b),Color(0xff151319),Color(0xff090a0e))
-                                else->listOf(Color(0xff39232c),Color(0xff2b1b22),Color(0xff171218),Color(0xff100f13))
-                            }
-                            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(bg)))
-                        }
-                    }
+                    // Album artwork stays visible, but fades into the shared fluid instead of
+                    // replacing it with a separate opaque background.
+                    if(route==Screen.ALBUM) AlbumBackdrop(backdrop,artHandoff,transparentBody=true)
                     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
                         if(!detail) Spacer(Modifier.height(64.dp))
                         Box(Modifier.weight(1f)) {
                             when(route) {
-                                Screen.HOME -> HomeScreen(m,homeScroll,{ sheet="About" })
-                                Screen.SEARCH -> SearchScreen(m,searchScroll)
-                                Screen.LIBRARY -> LibraryScreen(m,{ audio.launch(arrayOf("audio/*")) },{ sheet="Liked songs" },{ sheet="YouTube Music account" })
-                                Screen.BROWSE -> BrowseScreen(m)
+                                Screen.HOME -> HomeScreen(m,homeScroll,{ sheet="About" },chromeClearance,homeEditing,{ homeEditing=it })
+                                Screen.SEARCH -> SearchScreen(m,searchScroll,chromeClearance)
+                                Screen.LIBRARY -> LibraryScreen(m,{ audio.launch(arrayOf("audio/*")) },{ sheet="Liked songs" },{ sheet="YouTube Music account" },chromeClearance)
+                                Screen.BROWSE -> BrowseScreen(m,chromeClearance)
                                 Screen.LOADING -> LoadingScreen(m,artHandoff)
-                                Screen.ALBUM -> AlbumScreen(m,chooseCover,{ sheet=it })
+                                Screen.ALBUM -> AlbumScreen(m,chooseCover,{ sheet=it },if(miniRecord != null) 78.dp else 0.dp)
                                 Screen.PLAYER -> PlayerScreen(m,chooseCover,{sheet=it})
                             }
-                        }
-                        if(!detail) {
-                            if(m.currentRecord?.isDemo==false) Spacer(Modifier.height(57.dp))
-                            Spacer(Modifier.height(73.dp))
                         }
                     }
                 }
             }
         }
+        }
         // Shared chrome stays mounted while tabs change: its selection lens slides instead of resetting.
-        val showChrome=m.screen in listOf(Screen.HOME,Screen.SEARCH,Screen.LIBRARY,Screen.BROWSE)
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
             AnimatedVisibility(showChrome,enter=fadeIn(tween(240)),exit=fadeOut(tween(160))) {
                 Header(m,m.screen,Modifier.padding(horizontal=20.dp,vertical=10.dp))
             }
             Spacer(Modifier.weight(1f))
+            AnimatedVisibility(showMini,enter=fadeIn(tween(240)),exit=fadeOut(tween(160))) {
+                Box(Modifier.fillMaxWidth().padding(bottom=if(showChrome) 0.dp else 14.dp)) {
+                    miniRecord?.let{ MiniPlayer(m,it,backdropBlurred=lensEffect != null && miniBounds != null) { miniBounds = it } }
+                }
+            }
             AnimatedVisibility(showChrome,enter=fadeIn(tween(240)),exit=fadeOut(tween(160))) {
-                Column(Modifier.fillMaxWidth()) {
-                    m.currentRecord?.takeIf{!it.isDemo}?.let{ MiniPlayer(m,it) }
-                    NavBar(m,m.screen,Modifier.align(Alignment.CenterHorizontally).padding(top=9.dp,bottom=10.dp))
+                Box(Modifier.fillMaxWidth(), contentAlignment=Alignment.Center) {
+                    NavBar(m,m.screen,Modifier.padding(top=12.dp,bottom=14.dp),backdropBlurred=lensEffect != null && navBounds != null) { navBounds = it }
                 }
             }
         }
@@ -247,33 +265,46 @@ private fun Header(m:RoomModel,route:Screen,modifier:Modifier=Modifier) {
     }
 }
 @Composable
-private fun NavBar(m:RoomModel,route:Screen,modifier:Modifier=Modifier) {
+private fun NavBar(m:RoomModel,route:Screen,modifier:Modifier=Modifier,backdropBlurred:Boolean,onBounds:(Rect)->Unit) {
     val tabs=listOf(Screen.HOME,Screen.SEARCH,Screen.LIBRARY)
     val icons=listOf(RecordIcons.Home,RecordIcons.Search,RecordIcons.Library)
-    val x by animateDpAsState((tabs.indexOf(route).coerceAtLeast(0)*76).dp,spring(dampingRatio=.75f,stiffness=Spring.StiffnessLow),label="nav lens")
-    Box(modifier.width(240.dp).height(54.dp).glass(27).padding(4.dp)) {
-        Box(Modifier.offset(x=x).width(76.dp).fillMaxHeight().glass(24,1.55f))
-        Row(Modifier.fillMaxSize()) {
-            tabs.forEachIndexed { i,t ->
-                Box(Modifier.width(76.dp).fillMaxHeight().semantics { selected=route==t;contentDescription=t.name.lowercase().replaceFirstChar{it.uppercase()} }.clickable(role=Role.Tab){m.navigate(t)},contentAlignment=Alignment.Center) {
-                    Icon(icons[i],null,tint=Ink.copy(alpha=if(route==t)1f else .55f))
+    // Measure the capsule, not the external top/bottom spacing.
+    Box(modifier,contentAlignment=Alignment.Center) {
+        Box(Modifier.width(240.dp).height(56.dp)
+            .onGloballyPositioned { onBounds(Rect(it.positionInRoot(), Size(it.size.width.toFloat(), it.size.height.toFloat()))) }
+            .shadow(8.dp,RoundedCornerShape(28.dp),clip=false).frostedChrome(28,backdropBlurred)) {
+            BoxWithConstraints(Modifier.fillMaxSize().padding(6.dp)) {
+            val tabWidth=maxWidth/3
+            val x by animateDpAsState(tabWidth*tabs.indexOf(route).coerceAtLeast(0),
+                spring(dampingRatio=.75f,stiffness=Spring.StiffnessLow),label="nav lens")
+            Box(Modifier.offset(x=x).width(tabWidth).fillMaxHeight().glass(24,1.35f))
+            Row(Modifier.fillMaxSize()) {
+                tabs.forEachIndexed { i,t ->
+                    Box(Modifier.weight(1f).fillMaxHeight().semantics { selected=route==t;contentDescription=t.name.lowercase().replaceFirstChar{it.uppercase()} }.clickable(role=Role.Tab){m.navigate(t)},contentAlignment=Alignment.Center) {
+                        Icon(icons[i],null,tint=Ink.copy(alpha=if(route==t)1f else .82f))
+                    }
                 }
+            }
             }
         }
     }
 }
 @Composable
-private fun MiniPlayer(m:RoomModel,r:Record) {
+private fun MiniPlayer(m:RoomModel,r:Record,backdropBlurred:Boolean,onBounds:(Rect)->Unit) {
     val t=r.tracks.getOrNull(m.trackIndex) ?: return
-    Row(Modifier.padding(horizontal=20.dp).fillMaxWidth().height(57.dp).glass(18).clickable{m.showPlayer()}.padding(horizontal=8.dp),
-        verticalAlignment=Alignment.CenterVertically) {
-        Cover(r,Modifier.size(41.dp).clip(RoundedCornerShape(8.dp)))
-        Column(Modifier.weight(1f).padding(horizontal=10.dp)){
-            Text(t.title,fontWeight=FontWeight.Medium,color=Ink,maxLines=1,overflow=TextOverflow.Ellipsis)
-            Text(r.artist,fontSize=11.sp,color=Muted,maxLines=1,overflow=TextOverflow.Ellipsis)
+    Box(Modifier.fillMaxWidth().padding(horizontal=18.dp)) {
+        Row(Modifier.fillMaxWidth().height(64.dp)
+            .onGloballyPositioned { onBounds(Rect(it.positionInRoot(), Size(it.size.width.toFloat(), it.size.height.toFloat()))) }
+            .shadow(8.dp,RoundedCornerShape(32.dp),clip=false).frostedChrome(32,backdropBlurred).clickable{m.showPlayer()}.padding(horizontal=10.dp),
+            verticalAlignment=Alignment.CenterVertically) {
+            Cover(if(t.artUri!=null) r.copy(art=0,artUri=t.artUri) else r,Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)))
+            Column(Modifier.weight(1f).padding(horizontal=10.dp)){
+                Text(t.title,fontWeight=FontWeight.Medium,color=Ink,maxLines=1,overflow=TextOverflow.Ellipsis)
+                Text(t.artist ?: r.artist,fontSize=11.sp,color=Ink.copy(alpha=.84f),maxLines=1,overflow=TextOverflow.Ellipsis)
+            }
+            GlassIcon(if(m.playing || m.buffering)RecordIcons.Pause else RecordIcons.Play,"Play or pause",size=42,onClick=m::toggle)
+            Spacer(Modifier.width(6.dp));GlassIcon(RecordIcons.Next,"Next",size=42,onClick=m::next)
         }
-        GlassIcon(if(m.playing || m.buffering)RecordIcons.Pause else RecordIcons.Play,"Play or pause",size=38,onClick=m::toggle)
-        Spacer(Modifier.width(5.dp));GlassIcon(RecordIcons.Next,"Next",size=38,onClick=m::next)
     }
 }
 @Composable
@@ -285,7 +316,7 @@ private fun Primary(label:String,icon:ImageVector=RecordIcons.Play,modifier:Modi
     }
 }
 @Composable
-private fun SearchScreen(m:RoomModel, scroll:LazyListState) {
+private fun SearchScreen(m:RoomModel, scroll:LazyListState, bottomClearance:Dp) {
     val query = m.searchInput
     val tab = m.searchTab
     var retry by remember { mutableIntStateOf(0) }
@@ -320,7 +351,7 @@ private fun SearchScreen(m:RoomModel, scroll:LazyListState) {
     val matches = m.displayedSearchQuery == query.trim() && m.displayedSearchKind == kind && m.displayedSearchFilter == filter?.value
     val samples = m.demos.filter { (m.source==Source.BOTH||it.source==m.source) && it.source==Source.SPOTIFY && (query.isBlank()||it.title.contains(query,true)||it.artist.contains(query,true)||it.tracks.any{t->t.title.contains(query,true)}) }
     val filtered = (if(m.includesYouTube && matches) m.remoteSearch else emptyList()) + (if(tab in setOf(0,1,2,5)) samples else emptyList())
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal=20.dp),state=scroll,verticalArrangement=Arrangement.spacedBy(14.dp)) {
+    LazyColumn(Modifier.fillMaxSize().padding(horizontal=20.dp),state=scroll,contentPadding=PaddingValues(bottom=bottomClearance+8.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
         item { Column(verticalArrangement=Arrangement.spacedBy(14.dp)) {
         Headline("Dig through\nsound.",43)
         Row(Modifier.fillMaxWidth().height(49.dp).glass(25).padding(horizontal=15.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -408,7 +439,7 @@ private fun SearchScreen(m:RoomModel, scroll:LazyListState) {
 @Composable private fun rememberSaveableString():MutableState<String> = androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
 
 @Composable
-private fun LibraryScreen(m:RoomModel,importAudio:()->Unit,likedSongs:()->Unit,account:()->Unit) {
+private fun LibraryScreen(m:RoomModel,importAudio:()->Unit,likedSongs:()->Unit,account:()->Unit,bottomClearance:Dp) {
     LaunchedEffect(m.youtubeAccountConnected, m.youtubeAccountRevision) {
         if (m.youtubeAccountConnected) m.loadLikedPlaylists()
     }
@@ -456,7 +487,7 @@ private fun LibraryScreen(m:RoomModel,importAudio:()->Unit,likedSongs:()->Unit,a
         m.localRecords.forEach { r->RecordRow(r,"Local audio",{m.open(r)}) }
         Primary("Import a song",RecordIcons.File,Modifier.fillMaxWidth(),importAudio)
         if(m.localRecords.isEmpty())Text("Play a song from your phone, with its artwork or a cover you choose.",color=Muted,fontSize=13.sp)
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(bottomClearance+8.dp))
     }
 }
 
@@ -532,7 +563,7 @@ private fun Modifier.albumScrollFade(scroll: LazyListState): Modifier =
         }
 
 @Composable
-private fun AlbumScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->Unit) {
+private fun AlbumScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->Unit,bottomClearance:Dp) {
     val r=m.selected
     val scroll=key(r.id) { rememberLazyListState() }
     Column(Modifier.fillMaxSize().padding(horizontal=20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
@@ -555,7 +586,8 @@ private fun AlbumScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->Un
         }
         // Only the track viewport scrolls and fades. Header and album controls stay pinned.
         LazyColumn(
-            Modifier.weight(1f).fillMaxWidth().albumScrollFade(scroll), state=scroll
+            Modifier.weight(1f).fillMaxWidth().albumScrollFade(scroll), state=scroll,
+            contentPadding=PaddingValues(bottom=if(r.source==Source.LOCAL) 0.dp else bottomClearance)
         ) {
             items(r.tracks.size, key={ index -> r.tracks[index].id + "-" + index }) { index ->
                 val t = r.tracks[index]
@@ -593,13 +625,15 @@ private fun AlbumScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->Un
             if(r.remoteKind!=null && r.tracks.isEmpty()) item { Text("No tracks available.",color=Muted,fontSize=13.sp) }
         }
         if(r.source==Source.LOCAL)Primary("Change cover art",RecordIcons.Image,Modifier.fillMaxWidth()){chooseCover(r)}
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(14.dp + if(r.source==Source.LOCAL) bottomClearance else 0.dp))
     }
 }
 @Composable
 private fun PlayerScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->Unit) {
-    val r=m.currentRecord ?:m.selected
-    val track=r.tracks.getOrNull(m.trackIndex) ?:r.tracks.first()
+    val record=m.currentRecord ?:m.selected
+    val track=record.tracks.getOrNull(m.trackIndex) ?:record.tracks.first()
+    val r=record.copy(art=if(track.artUri!=null) 0 else record.art,
+        artUri=track.artUri ?: record.artUri,artist=track.artist ?: record.artist)
     val fraction=(m.position.toFloat()/m.duration.coerceAtLeast(1)).coerceIn(0f,1f)
     val smooth by animateFloatAsState(fraction,tween(180,easing=LinearEasing),label="progress")
     val seek by rememberUpdatedState<(Float)->Unit>(m::seek)

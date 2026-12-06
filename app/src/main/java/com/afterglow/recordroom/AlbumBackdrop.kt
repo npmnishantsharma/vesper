@@ -9,6 +9,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
@@ -84,7 +88,7 @@ private fun sampleCoverBottom(context: Context, record: Record): Color? = runCat
 }.getOrNull()
 
 @Composable
-fun AlbumBackdrop(record: Record, sharedArtwork: Modifier = Modifier) {
+fun AlbumBackdrop(record: Record, sharedArtwork: Modifier = Modifier, transparentBody: Boolean = false) {
     val context = LocalContext.current
     val fallback = remember(record.id, record.colors) { albumTones(record) }
     val tones by produceState(fallback, record.id, record.art, record.artUri, record.colors) {
@@ -102,9 +106,19 @@ fun AlbumBackdrop(record: Record, sharedArtwork: Modifier = Modifier) {
         val coverHeight = maxWidth
         val boundary = (coverHeight.value / maxHeight.value.coerceAtLeast(1f)).coerceIn(.01f, .98f)
         val midpoint = boundary + (1f - boundary) * .55f
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
+        if (!transparentBody) Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
             0f to edge, boundary to edge, midpoint to body, 1f to foot
         )))
+        if (transparentBody) {
+            Cover(record, Modifier.fillMaxWidth().aspectRatio(1f).then(sharedArtwork)
+                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                .drawWithContent {
+                    drawContent()
+                    drawRect(Brush.verticalGradient(0f to Color.Black.copy(alpha=.85f),
+                        .42f to Color.Black.copy(alpha=.75f), .78f to Color.Black.copy(alpha=.25f),
+                        1f to Color.Transparent), blendMode=BlendMode.DstIn)
+                })
+        } else {
         Cover(record, Modifier.fillMaxWidth().aspectRatio(1f).then(sharedArtwork))
         Box(Modifier.fillMaxWidth().height(coverHeight).background(Brush.verticalGradient(
             0f to Color.Black.copy(alpha = .15f),
@@ -113,5 +127,6 @@ fun AlbumBackdrop(record: Record, sharedArtwork: Modifier = Modifier) {
             .78f to edge.copy(alpha = .80f),
             1f to edge
         )))
+        }
     }
 }

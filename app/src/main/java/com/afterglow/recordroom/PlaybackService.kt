@@ -103,6 +103,14 @@ internal class PulseProcessor : BaseAudioProcessor() {
 class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
     private var audioProvider: DirectAudioProvider? = null
+    private lateinit var lastPlayback: LastPlaybackStore
+    private val checkpointHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val checkpoint = object : Runnable {
+        override fun run() {
+            session?.player?.let(lastPlayback::save)
+            checkpointHandler.postDelayed(this, 5000L)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -143,7 +151,25 @@ class PlaybackService : MediaSessionService() {
             .setAudioAttributes(AudioAttributes.DEFAULT, true)
             .setHandleAudioBecomingNoisy(true)
             .build()
+        lastPlayback = LastPlaybackStore(applicationContext)
+        // Restore the queue but do not prepare or autoplay on launch.
+        lastPlayback.read()?.let { saved ->
+            val items = saved.record.tracks.mapNotNull { playbackItem(applicationContext, saved.record, it) }
+            if (items.size == saved.record.tracks.size && saved.index in items.indices) {
+                player.setMediaItems(items, saved.index, saved.position)
+                player.shuffleModeEnabled = saved.shuffled
+                player.repeatMode = saved.repeatMode
+            }
+        }
         player.addListener(object : androidx.media3.common.Player.Listener {
+            override fun onEvents(player: androidx.media3.common.Player, events: androidx.media3.common.Player.Events) {
+                if (events.contains(androidx.media3.common.Player.EVENT_MEDIA_ITEM_TRANSITION) ||
+                    events.contains(androidx.media3.common.Player.EVENT_POSITION_DISCONTINUITY) ||
+                    events.contains(androidx.media3.common.Player.EVENT_PLAY_WHEN_READY_CHANGED) ||
+                    events.contains(androidx.media3.common.Player.EVENT_TIMELINE_CHANGED) ||
+                    events.contains(androidx.media3.common.Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED) ||
+                    events.contains(androidx.media3.common.Player.EVENT_REPEAT_MODE_CHANGED)) lastPlayback.save(player)
+            }
             private var recoveredItem: androidx.media3.common.MediaItem? = null
             private var recoveredIndex = -1
             override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
@@ -192,12 +218,14 @@ class PlaybackService : MediaSessionService() {
         val activity = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         session = MediaSession.Builder(this, player).setSessionActivity(activity).build()
+        checkpointHandler.postDelayed(checkpoint, 5000L)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
 
     override fun onDestroy() {
-        session?.let { it.player.release(); it.release() }
+        checkpointHandler.removeCallbacks(checkpoint)
+        session?.let { lastPlayback.save(it.player); it.player.release(); it.release() }
         session = null
         audioProvider?.close()
         audioProvider = null

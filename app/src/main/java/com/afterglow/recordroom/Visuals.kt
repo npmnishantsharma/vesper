@@ -62,6 +62,12 @@ fun Modifier.glass(radius: Int = 26, strength: Float = 1f): Modifier {
         .border(1.dp,Brush.verticalGradient(listOf(Color.White.copy(alpha=.20f*strength),Color.White.copy(alpha=.045f*strength),Color.White.copy(alpha=.095f*strength))),shape)
 }
 
+/** Same neutral glass rim as album controls, over a readability scrim. */
+internal fun Modifier.frostedChrome(radius: Int, backdropBlurred: Boolean): Modifier =
+    this.clip(RoundedCornerShape(radius.dp))
+        .background(Night.copy(alpha = if (backdropBlurred) .40f else .84f))
+        .glass(radius, .82f)
+
 @Composable
 fun GlassIcon(icon: ImageVector, label:String, modifier:Modifier=Modifier, selected:Boolean=false,
     size:Int=44, onClick:()->Unit) {

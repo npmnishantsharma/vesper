@@ -35,7 +35,11 @@ data class YouTubeSearchFilter(val value: String, val kind: YouTubeKind? = null)
     }
 }
 data class YouTubeEndpoint(val browseId: String, val params: String? = null)
-data class YouTubeSection(val title: String, val records: List<Record>, val more: YouTubeEndpoint? = null)
+data class YouTubeSection(
+    val title: String, val records: List<Record>, val more: YouTubeEndpoint? = null,
+    val subtitle: String = "", val layout: HomeLayout = HomeLayout.AUTO,
+    val destinations: List<YouTubeMoodGenre> = emptyList()
+)
 data class YouTubeArtistPage(
     val title: String, val artUri: String?, val description: String?, val sections: List<YouTubeSection>,
     val shuffleEndpoint: YouTubeWatchEndpoint? = null, val radioEndpoint: YouTubeWatchEndpoint? = null
@@ -287,11 +291,11 @@ class InnerTubeClient(context: Context) {
     suspend fun home(): YouTubePage = withContext(Dispatchers.IO) {
         // Render page 0 immediately (~0.25s) instead of draining the infinite feed before first paint.
         val doc = browseDocument("FEmusic_home")
-        YouTubePage(parseRecords(doc).distinctBy { it.id }, continuationOf(doc), parseSections(doc))
+        YouTubePage(parseRecords(doc).distinctBy { it.id }, homeContinuationOf(doc), parseHomeSections(doc))
     }
     suspend fun homeContinuation(continuation: String): YouTubePage = withContext(Dispatchers.IO) {
         val doc = browseDocument(continuation = continuation)
-        YouTubePage(parseRecords(doc).distinctBy { it.id }, continuationOf(doc), parseSections(doc))
+        YouTubePage(parseRecords(doc).distinctBy { it.id }, homeContinuationOf(doc), parseHomeSections(doc))
     }
     suspend fun explore(kind: YouTubeKind?, continuation: String? = null): YouTubePage = withContext(Dispatchers.IO) {
         val doc = if (continuation == null) browseDocument(if (kind == YouTubeKind.ALBUM) "FEmusic_new_releases_albums" else "FEmusic_explore")
@@ -611,6 +615,7 @@ class InnerTubeClient(context: Context) {
         val title = header?.optJSONObject("title")?.let(::readText)?.ifBlank { null } ?: record.title
         val author = header?.optJSONObject("straplineTextOne")?.let(::readText)?.ifBlank { null } ?: record.artist
         val art = header?.let(::thumbnail) ?: record.artUri
+            ?: if (record.remoteKind == YouTubeKind.PLAYLIST) tracks.firstNotNullOfOrNull { it.artUri } else null
         record.copy(
             title = title, artist = author, artUri = art, tracks = tracks.distinctBy { it.id },
             remoteSections = if (record.remoteKind == YouTubeKind.ALBUM) parseSections(doc) else record.remoteSections,
@@ -711,6 +716,48 @@ class InnerTubeClient(context: Context) {
             }
         }
 
+        /** Keep Home shelves in response order, including continuation shelf renderers. */
+        internal fun parseHomeSections(doc: JSONObject): List<YouTubeSection> {
+            val sections = mutableListOf<YouTubeSection>()
+            val kinds = listOf("musicCarouselShelfRenderer", "musicShelfRenderer", "gridRenderer",
+                "musicCardShelfRenderer", "musicImmersiveHeaderRenderer",
+                "musicCarouselShelfContinuation", "musicShelfContinuation", "gridContinuation")
+            visit(doc) { parent ->
+                for (kind in kinds) {
+                    val shelf = parent.optJSONObject(kind) ?: continue
+                    val header = shelf.optJSONObject("header")
+                    val basic = header?.let {
+                        findObject(it, "musicCarouselShelfBasicHeaderRenderer")
+                            ?: findObject(it, "musicCardShelfHeaderBasicRenderer")
+                            ?: findObject(it, "gridHeaderRenderer")
+                            ?: it
+                    }
+                    val title = (basic?.optJSONObject("title") ?: shelf.optJSONObject("title")
+                        ?: shelf.optJSONObject("headline"))?.let(::readText)?.trim().orEmpty()
+                    val subtitle = (basic?.optJSONObject("strapline") ?: basic?.optJSONObject("subtitle")
+                        ?: shelf.optJSONObject("subtitle"))?.let(::readText).orEmpty()
+                    val records = parseRecords(shelf).let { records ->
+                        if (kind == "musicCardShelfRenderer") (listOfNotNull(record(shelf)) + records).distinctBy { it.id }
+                        else records
+                    }
+                    val destinations = parseMoodGenres(shelf)
+                    if (records.isEmpty() && destinations.isEmpty()) continue
+                    val button = header?.let { findObject(it, "moreContentButton") }
+                        ?: shelf.optJSONObject("bottomEndpoint")
+                    val more = browseEndpoint(button?.optJSONObject("buttonRenderer")?.optJSONObject("navigationEndpoint")
+                        ?: button?.optJSONObject("navigationEndpoint") ?: button)
+                    val layout = when {
+                        kind.contains("Card") || kind.contains("Immersive") -> HomeLayout.FEATURE
+                        kind.contains("grid", true) -> HomeLayout.GRID
+                        kind.contains("musicShelf", true) -> HomeLayout.LIST
+                        else -> HomeLayout.CAROUSEL
+                    }
+                    sections += YouTubeSection(title.ifBlank { "More music" }, records, more, subtitle, layout, destinations)
+                }
+            }
+            return mergeHomeSections(emptyList(), sections)
+        }
+
         internal fun parseMoodGenres(doc: JSONObject): List<YouTubeMoodGenre> {
             val result = mutableListOf<YouTubeMoodGenre>()
             visit(doc) { parent ->
@@ -727,7 +774,8 @@ class InnerTubeClient(context: Context) {
             val videoId = renderer.optString("videoId").takeIf { it.matches(Regex("[A-Za-z0-9_-]{11}")) } ?: return null
             val title = renderer.optJSONObject("title")?.let(::readText)?.ifBlank { null } ?: return null
             val duration = renderer.optJSONObject("lengthText")?.let(::readText)?.let(::duration) ?: 0
-            return Track(title, duration, "https://music.youtube.com/watch?v=$videoId", "yt-track-$videoId")
+            return Track(title, duration, "https://music.youtube.com/watch?v=$videoId", "yt-track-$videoId",
+                thumbnail(renderer), renderer.optJSONObject("shortBylineText")?.let(::readText)?.ifBlank { null })
         }
 
         internal fun decodeContentEncoding(input: InputStream, contentEncoding: String?): InputStream =
@@ -766,14 +814,33 @@ class InnerTubeClient(context: Context) {
         private fun firstRun(value: JSONObject?): JSONObject? = value?.optJSONArray("runs")?.optJSONObject(0)
         private fun column(node: JSONObject, i: Int): JSONObject? = node.optJSONArray("flexColumns")?.optJSONObject(i)
             ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")?.optJSONObject("text")
-        private fun thumbnail(node: JSONObject): String? {
-            val arr = findObject(node, "musicThumbnailRenderer")?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
-                ?: node.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
-                ?: findObject(node, "croppedSquareThumbnailRenderer")?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
-                ?: return null
-            return (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
-                .filter { it.optString("url").startsWith("https://") }
-                .maxByOrNull { it.optInt("width") }?.optString("url")
+        internal fun thumbnail(node: JSONObject): String? {
+            // Prefer the item's own artwork over images nested in its menus or overlays.
+            val roots = listOfNotNull(node.optJSONObject("thumbnail"),
+                node.optJSONObject("thumbnailRenderer"), node.optJSONObject("image"),
+                node.optJSONObject("thumbnailViewModel"), node.optJSONObject("avatar"),
+                node.optJSONObject("foregroundThumbnail"))
+            fun best(root: JSONObject): String? {
+                val candidates = mutableListOf<Pair<String, Long>>()
+                visit(root) { obj ->
+                    for (key in listOf("thumbnails", "sources")) {
+                        val arr = obj.optJSONArray(key) ?: continue
+                        for (i in 0 until arr.length()) {
+                            val item = arr.optJSONObject(i) ?: continue
+                            val url = normalizedArtworkUrl(item.optString("url")) ?: continue
+                            val size = item.optInt("width").toLong().coerceAtLeast(0) *
+                                item.optInt("height", item.optInt("width")).toLong().coerceAtLeast(0)
+                            candidates += url to size
+                        }
+                    }
+                }
+                return candidates.maxByOrNull { it.second }?.first
+            }
+            for (root in roots) best(root)?.let { return it }
+            for (key in listOf("musicThumbnailRenderer", "croppedSquareThumbnailRenderer", "thumbnailViewModel")) {
+                findObject(node, key)?.let(::best)?.let { return it }
+            }
+            return null
         }
         private fun duration(value: String): Int {
             val match = Regex("\\b\\d{1,3}:\\d{2}(?::\\d{2})?\\b").find(value)?.value ?: return 0
@@ -822,7 +889,7 @@ class InnerTubeClient(context: Context) {
             val fixed = node.optJSONArray("fixedColumns")?.optJSONObject(0)
                 ?.optJSONObject("musicResponsiveListItemFixedColumnRenderer")?.optJSONObject("text")?.let(::readText).orEmpty()
             val tracks = if (kind == YouTubeKind.SONG) listOf(Track(title, duration("$fixed $subtitle"),
-                "https://music.youtube.com/watch?v=$remoteId", "yt-track-$remoteId")) else emptyList()
+                "https://music.youtube.com/watch?v=$remoteId", "yt-track-$remoteId", thumbnail(node), author)) else emptyList()
             return Record(id = "yt-" + kind.name.lowercase(Locale.ROOT) + "-" + remoteId, title = title, artist = author,
                 source = Source.YOUTUBE, genre = kind.name.lowercase(Locale.ROOT).replaceFirstChar { it.uppercase() },
                 artUri = thumbnail(node), tracks = tracks, remoteKind = kind, remoteId = remoteId,
@@ -844,6 +911,33 @@ class InnerTubeClient(context: Context) {
             }
             return YouTubeSuggestions(queries.take(8), parseRecords(doc).take(5))
         }
+        /** Prefer feed-level continuation over tokens belonging to an individual shelf. */
+        internal fun homeContinuationOf(doc: JSONObject): String? {
+            for (name in listOf("sectionListContinuation", "sectionListRenderer")) {
+                val root = findObject(doc, name) ?: continue
+                root.optJSONArray("continuations")?.let { items ->
+                    for (i in 0 until items.length()) {
+                        items.optJSONObject(i)?.let(::continuationOf)?.let { return it }
+                    }
+                }
+                root.optJSONArray("contents")?.let { items ->
+                    for (i in 0 until items.length()) {
+                        items.optJSONObject(i)?.optJSONObject("continuationItemRenderer")
+                            ?.let(::continuationOf)?.let { return it }
+                    }
+                }
+            }
+            for (name in listOf("appendContinuationItemsAction", "reloadContinuationItemsCommand")) {
+                val items = findObject(doc, name)?.optJSONArray("continuationItems") ?: continue
+                for (i in 0 until items.length()) {
+                    items.optJSONObject(i)?.optJSONObject("continuationItemRenderer")
+                        ?.let(::continuationOf)?.let { return it }
+                }
+            }
+            // The provider may return a standalone continuation shelf.
+            return continuationOf(doc)
+        }
+
         internal fun continuationOf(doc: JSONObject): String? {
             var found: String? = null
             visit(doc) { obj ->

@@ -1,11 +1,37 @@
 package com.afterglow.recordroom
 
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.Spring
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.zIndex
+import androidx.activity.compose.BackHandler
+import kotlin.math.abs
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
+import androidx.compose.material3.pulltorefresh.pullToRefresh
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -15,6 +41,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -26,183 +54,520 @@ private fun Record.kindLabel() = if (isDemo) "Preview" else when(remoteKind) {
     else -> "Album"
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit) {
+internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, bottomClearance: Dp,
+    editing: Boolean, onEditingChange: (Boolean) -> Unit) {
     var retry by remember { mutableIntStateOf(0) }
     var handledRetry by remember { mutableIntStateOf(0) }
+    var refreshing by remember { mutableStateOf(false) }
+    val refreshState = rememberPullToRefreshState()
+    fun requestRefresh() {
+        if (!editing && !refreshing && m.includesYouTube) {
+            refreshing = true
+            retry++
+        }
+    }
+    val prefs = LocalContext.current.getSharedPreferences("home_layout", 0)
+    var options by remember { mutableStateOf(HomePreferences.decode(prefs.getString("settings", null))) }
+    var picker by remember { mutableStateOf(false) }
+    var settings by remember { mutableStateOf(false) }
+    var menuKey by remember { mutableStateOf<String?>(null) }
+    var menuPosition by remember { mutableStateOf(Offset.Zero) }
+    var dragKey by remember { mutableStateOf<String?>(null) }
+    var dragTop by remember { mutableFloatStateOf(0f) }
+    var dragFinger by remember { mutableFloatStateOf(0f) }
+    var dragDirection by remember { mutableIntStateOf(0) }
+    var expectedIndex by remember { mutableIntStateOf(-1) }
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    fun enterEdit() {
+        if (!editing) {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            onEditingChange(true)
+        }
+    }
+    LaunchedEffect(editing) {
+        if (!editing) { picker = false; settings = false; menuKey = null; dragKey = null }
+    }
+    BackHandler(editing && (menuKey != null || picker || settings)) {
+        menuKey = null; picker = false; settings = false
+    }
+    fun update(value: HomePreferences) {
+        options = value
+        prefs.edit().putString("settings", value.encode()).apply()
+    }
     LaunchedEffect(m.source, m.youtubeAccountRevision, retry) {
         val force = retry != handledRetry
         handledRetry = retry
-        if(m.includesYouTube) {
-            m.loadRemoteHome(force = force)
-            m.loadRemoteExplore(force = force)
+        if (force && m.includesYouTube) refreshing = true
+        try {
+            if (m.includesYouTube) {
+                m.loadRemoteHome(force = force)
+                m.loadRemoteExplore(force = force)
+            }
+        } finally {
+            refreshing = false
         }
     }
-    val live = if(m.includesYouTube) m.remoteHome.distinctBy { it.id } else emptyList()
-    val demos = if(m.source == Source.SPOTIFY || m.source == Source.BOTH) m.demos.filter { it.source == Source.SPOTIFY } else emptyList()
-    val albums = live.filter { it.remoteKind == YouTubeKind.ALBUM }
-    val songs = live.filter { it.remoteKind == YouTubeKind.SONG }
-    val mixes = live.filter { it.remoteKind == YouTubeKind.PLAYLIST }
-    val artists = live.filter { it.remoteKind == YouTubeKind.ARTIST }
-    val featured = albums.firstOrNull() ?: mixes.firstOrNull() ?: songs.firstOrNull() ?: demos.firstOrNull() ?: artists.firstOrNull()
-    val quick = (listOfNotNull(songs.firstOrNull(), albums.firstOrNull { it.id != featured?.id }, mixes.firstOrNull(), artists.firstOrNull()) + live + demos)
-        .filter { it.id != featured?.id }.distinctBy { it.id }.take(4)
-    val saved = m.records.filter { it.id in m.liked }
-    LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(top=8.dp,bottom=24.dp), verticalArrangement=Arrangement.spacedBy(24.dp)) {
-        item {
-            Column(Modifier.padding(horizontal=gutter)) {
-                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                    Eyebrow("THE LISTENING ROOM")
-                    Spacer(Modifier.weight(1f))
-                    TextButton(onClick={retry++}) { Text("Refresh",fontSize=12.sp,color=Muted) }
-                }
-                Spacer(Modifier.height(5.dp))
-                Headline("Discover.",43)
-                Text("Find something worth listening to.",color=Muted,fontSize=13.sp)
+    val sections = buildList<YouTubeSection> {
+        if (m.includesYouTube) {
+            addAll(m.remoteHomeSections)
+            val grouped = m.remoteHomeSections.flatMap { it.records }.map { it.id }.toSet()
+            val remaining = m.remoteHome.filter { it.id !in grouped }
+            if (remaining.isNotEmpty()) add(YouTubeSection("More music", remaining, layout = HomeLayout.CAROUSEL))
+            m.remoteExplore?.let { page ->
+                if (page.newReleaseAlbums.isNotEmpty() && none { it.title.equals("New releases", true) })
+                    add(YouTubeSection("New releases", page.newReleaseAlbums,
+                        YouTubeEndpoint("FEmusic_new_releases_albums"), "Fresh albums from YouTube Music", HomeLayout.CAROUSEL))
+                if (page.moodsAndGenres.isNotEmpty() && none { it.title.equals("Moods and genres", true) })
+                    add(YouTubeSection("Moods and genres", emptyList(), subtitle = "Browse by sound",
+                        layout = HomeLayout.GRID, destinations = page.moodsAndGenres))
             }
         }
-        if(m.includesYouTube && m.remoteHomeLoading) item {
-            LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal=gutter),color=Accent)
+        if (m.source == Source.SPOTIFY || m.source == Source.BOTH) {
+            val demos = m.demos.filter { it.source == Source.SPOTIFY }
+            if (demos.isNotEmpty()) add(YouTubeSection("Record room previews", demos, subtitle = "Sample catalog", layout = HomeLayout.CAROUSEL))
         }
-        if(m.includesYouTube && m.remoteHomeError != null) item {
-            Row(Modifier.padding(horizontal=gutter).fillMaxWidth().glass(18).padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
-                Text(m.remoteHomeError.orEmpty(),Modifier.weight(1f),color=Muted,fontSize=12.sp)
-                TextButton(onClick={retry++}) { Text("Retry") }
+        val saved = m.records.filter { it.id in m.liked }
+        if (saved.isNotEmpty()) add(YouTubeSection("Your collection", saved, layout = HomeLayout.GRID))
+        if (m.localRecords.isNotEmpty()) add(YouTubeSection("On your device", m.localRecords, layout = HomeLayout.LIST))
+    }.let { mergeHomeSections(emptyList(), it) }
+    val byKey = sections.associateBy { it.homeKey() }
+    val keys = sections.map { it.homeKey() }
+    val ordered = options.ordered(keys)
+    val visible = ordered.filterNot { it in options.hidden }.mapNotNull(byKey::get)
+    val nearEnd by remember(state) { derivedStateOf {
+        val info = state.layoutInfo
+        (state.firstVisibleItemIndex > 0 || state.firstVisibleItemScrollOffset > 0) &&
+            (info.visibleItemsInfo.lastOrNull()?.index ?: -1) >= info.totalItemsCount - 3
+    } }
+    LaunchedEffect(nearEnd, m.homeContinuation, m.homeMoreLoading, m.remoteHomeError, editing, refreshing) {
+        if (nearEnd && !refreshing && !editing && m.includesYouTube && m.homeContinuation != null &&
+            !m.homeMoreLoading && m.remoteHomeError == null) m.loadMoreHome()
+    }
+    // Coordinates are relative to the same list viewport throughout the gesture.
+    fun topOf(item: LazyListItemInfo): Float =
+        (item.offset - state.layoutInfo.viewportStartOffset).toFloat()
+    fun shelfAt(y: Float): LazyListItemInfo? = state.layoutInfo.visibleItemsInfo.firstOrNull {
+        (it.key as? String)?.startsWith("shelf:") == true && y >= topOf(it) && y < topOf(it) + it.size
+    }
+    fun maybeMove(direction: Int) {
+        val key = dragKey ?: return
+        if (direction == 0) return
+        val info = state.layoutInfo
+        val current = info.visibleItemsInfo.firstOrNull { it.key == "shelf:$key" } ?: return
+        if (expectedIndex >= 0 && current.index != expectedIndex) return
+        expectedIndex = -1
+        val target = info.visibleItemsInfo.filter {
+            (it.key as? String)?.startsWith("shelf:") == true &&
+                if (direction > 0) it.index > current.index else it.index < current.index
+        }.let { if (direction > 0) it.minByOrNull { it.index } else it.maxByOrNull { it.index } } ?: return
+        val threshold = topOf(target) + target.size / 2f
+        val crossed = if (direction > 0) dragTop + current.size >= threshold else dragTop <= threshold
+        if (!crossed) return
+        val targetKey = (target.key as String).removePrefix("shelf:")
+        val next = options.moveWidget(keys, key, targetKey)
+        if (next != options) {
+            expectedIndex = target.index
+            // Keep the viewport anchored by position, rather than by the moving shelf key.
+            if (state.firstVisibleItemIndex in minOf(current.index, target.index)..maxOf(current.index, target.index)) {
+                state.requestScrollToItem(state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset)
             }
+            update(next)
         }
-        if(featured != null) item { Spotlight(featured,m,about) }
-        if(quick.isNotEmpty()) item {
-            Column(Modifier.padding(horizontal=gutter),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                HomeHeading("Quick picks","A little bit of everything")
-                quick.chunked(2).forEach { pair ->
-                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                        pair.forEach { r ->
-                            Row(Modifier.weight(1f).height(68.dp).glass(14).clickable { m.open(r) }.padding(6.dp),verticalAlignment=Alignment.CenterVertically) {
-                                Cover(r,Modifier.size(52.dp).clip(RoundedCornerShape(9.dp)))
-                                Column(Modifier.weight(1f).padding(horizontal=8.dp)) {
-                                    Text(r.title,color=Ink,fontSize=12.sp,fontWeight=FontWeight.SemiBold,maxLines=2,lineHeight=15.sp,overflow=TextOverflow.Ellipsis)
-                                    Text(r.kindLabel(),color=Muted,fontSize=10.sp)
-                                }
-                            }
-                        }
-                        if(pair.size==1) Spacer(Modifier.weight(1f))
-                    }
-                }
-            }
+    }
+    val latestMove by rememberUpdatedState<(Int) -> Unit>({ maybeMove(it) })
+    val latestHold by rememberUpdatedState<(Offset) -> String?>({ point ->
+        if (!editing) {
+            // The first five-second hold only enters edit mode.
+            enterEdit()
+            null
+        } else {
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        picker = false; settings = false; menuKey = null
+        val hit = shelfAt(point.y)
+        val key = (hit?.key as? String)?.removePrefix("shelf:")
+        if (hit != null && key != null) {
+            dragTop = topOf(hit)
+            dragFinger = point.y
+            expectedIndex = -1
         }
-        if(albums.isNotEmpty()) item { ArtworkRail("Albums to explore","Full-length listening",albums,m) }
-        if(m.includesYouTube) m.remoteExplore?.newReleaseAlbums?.takeIf { it.isNotEmpty() }?.let { releases ->
-            item { ArtworkRail("New releases", "Fresh albums from YouTube Music", releases, m) }
+        key
         }
-        if(m.includesYouTube) m.remoteExplore?.moodsAndGenres?.takeIf { it.isNotEmpty() }?.let { moods ->
-            item {
-                Column(Modifier.padding(horizontal = gutter), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    HomeHeading("Moods and genres", "Browse by the sound you want")
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                        items(moods, key = { it.endpoint.browseId + it.title }) { mood ->
-                            TextButton(onClick = { m.openBrowse(mood.endpoint, mood.title) }, modifier = Modifier.glass(18).padding(horizontal = 4.dp)) {
-                                Text(mood.title, color = Ink, maxLines = 1)
-                            }
-                        }
-                    }
-                }
-            }
+    })
+    val latestDrag by rememberUpdatedState<(String, Offset) -> Unit>({ key, point ->
+        if (dragKey == null) { dragKey = key; menuKey = null }
+        val delta = point.y - dragFinger
+        dragTop += delta
+        dragFinger = point.y
+        if (abs(delta) > .5f) dragDirection = if (delta > 0) 1 else -1
+        latestMove(dragDirection)
+    })
+    val latestFinish by rememberUpdatedState<(String?, Offset, Boolean, Boolean) -> Unit>({ key, point, moved, canceled ->
+        if (!moved && !canceled && key != null) {
+            menuPosition = point
+            menuKey = key
         }
-        if(m.remoteExploreLoading && m.remoteExplore == null) item {
+        dragKey = null
+        dragDirection = 0
+        expectedIndex = -1
+    })
+    LaunchedEffect(dragKey) {
+        if (dragKey == null) return@LaunchedEffect
+        while (dragKey != null) {
+            withFrameNanos { }
+            val info = state.layoutInfo
+            val viewportHeight = info.viewportSize.height.toFloat()
+            val edge = with(density) { 68.dp.toPx() }
+            val lower = viewportHeight - with(density) { (bottomClearance + 60.dp).toPx() }
+            val speed = when {
+                dragFinger < edge -> -((edge - dragFinger) / edge).coerceIn(0f, 1f)
+                dragFinger > lower - edge -> ((dragFinger - lower + edge) / edge).coerceIn(0f, 1f)
+                else -> 0f
+            } * with(density) { 16.dp.toPx() }
+            if (abs(speed) > .5f) {
+                state.scrollBy(speed)
+                latestMove(if (speed > 0) 1 else -1)
+            } else latestMove(dragDirection)
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val menuWidth = minOf(310.dp, maxWidth - 24.dp)
+    val menuX = with(density) { menuPosition.x.toDp() - menuWidth / 2 }
+        .coerceIn(12.dp, (maxWidth - menuWidth - 12.dp).coerceAtLeast(12.dp))
+    val usableHeight = (maxHeight - bottomClearance - 76.dp).coerceAtLeast(100.dp)
+    val menuHeight = minOf(380.dp, usableHeight)
+    val menuY = (with(density) { menuPosition.y.toDp() } - 24.dp)
+        .coerceIn(8.dp, (usableHeight - menuHeight + 8.dp).coerceAtLeast(8.dp))
+    Box(Modifier.fillMaxSize().homeShelfGesture(
+        editing = editing,
+        onHold = { latestHold(it) },
+        onDrag = { key, point -> latestDrag(key, point) },
+        onFinish = { key, point, moved, canceled -> latestFinish(key, point, moved, canceled) }
+    ).pullToRefresh(isRefreshing = refreshing, state = refreshState,
+        enabled = !editing && m.includesYouTube, onRefresh = { requestRefresh() })) {
+    LazyColumn(Modifier.fillMaxSize(), state = state,
+        contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp + bottomClearance + if (editing) 60.dp else 0.dp),
+        verticalArrangement = Arrangement.spacedBy(if (options.compact) 18.dp else 28.dp)) {
+        if (m.includesYouTube && m.remoteHomeLoading && !refreshing) item(key = "home-loading") {
             LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = gutter), color = Accent)
         }
-        if(m.includesYouTube && m.remoteExploreError != null) item {
-            Text(m.remoteExploreError.orEmpty(), Modifier.padding(horizontal = gutter), color = Muted, fontSize = 12.sp)
+        if (m.includesYouTube && m.remoteHomeError != null) item(key = "home-error") {
+            Row(Modifier.padding(horizontal = gutter).fillMaxWidth().glass(18).padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(m.remoteHomeError.orEmpty(), Modifier.weight(1f), color = Muted, fontSize = 12.sp)
+                Text("Pull down to retry", color = Muted, fontSize = 11.sp)
+            }
         }
-        if(songs.isNotEmpty()) item {
-            Column(Modifier.padding(horizontal=gutter)) {
-                HomeHeading("Pick a track","Straight to the music")
-                Spacer(Modifier.height(12.dp))
-                Column(Modifier.fillMaxWidth().glass(20).padding(10.dp)) {
-                    songs.take(8).forEachIndexed { i,r ->
-                        if(i>0) HorizontalDivider(color=Ink.copy(alpha=.07f),modifier=Modifier.padding(start=62.dp))
-                        HomeSong(r,r.title,m)
-                    }
+        items(visible, key = { "shelf:" + it.homeKey() }) { section ->
+            val key = section.homeKey()
+            val chosen = options.layouts[key] ?: HomeLayout.AUTO
+            val dragging = dragKey == key
+            val offset = if (dragging) state.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "shelf:$key" }
+                ?.let { dragTop - topOf(it) } ?: 0f else 0f
+            val translation by animateFloatAsState(offset, if (dragging) snap() else spring(stiffness = Spring.StiffnessMediumLow), label = "shelf position")
+            val lift by animateFloatAsState(if (dragging) 1.025f else 1f, spring(), label = "shelf lift")
+            Box(Modifier.fillMaxWidth()
+                .animateItem(placementSpec = if (dragging) null else spring(dampingRatio = .82f, stiffness = Spring.StiffnessMediumLow))
+                .zIndex(if (dragging) 2f else if (menuKey == key) 1f else 0f)
+                .graphicsLayer { translationY = translation; scaleX = lift; scaleY = lift }
+                .then(if (dragging) Modifier.frostedChrome(24, false) else Modifier)
+                .semantics { onLongClick(if (editing) "Change shelf layout" else "Enter Home edit mode") {
+                    if (editing) {
+                        menuKey = key
+                        menuPosition = Offset(0f, state.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "shelf:$key" }?.let { topOf(it) } ?: 0f)
+                    } else enterEdit()
+                    true
+                } }) {
+                Box(Modifier.fillMaxWidth().animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))) {
+                    HomeShelf(section, if (chosen == HomeLayout.AUTO) section.layout else chosen, options.compact, m, about,
+                        options.showSubtitles, options.showPlayButtons)
                 }
             }
         }
-        if(mixes.isNotEmpty()) item {
-            Column {
-                HomeHeading("Find your mix","Playlists to get lost in",Modifier.padding(horizontal=gutter))
-                Spacer(Modifier.height(12.dp))
-                LazyRow(contentPadding=PaddingValues(horizontal=gutter),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                    items(mixes.take(20),key={it.id}) { r ->
-                        Box(Modifier.width(248.dp).height(158.dp).clip(RoundedCornerShape(22.dp)).clickable { m.open(r) }) {
-                            Cover(r,Modifier.matchParentSize())
-                            Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(alpha=.85f)))))
-                            Column(Modifier.align(Alignment.BottomStart).padding(14.dp).padding(end=42.dp)) {
-                                Eyebrow("PLAYLIST",Ink)
-                                Text(r.title,color=Ink,fontSize=20.sp,fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis)
+        if (visible.isEmpty() && !m.remoteHomeLoading) item(key = "home-empty") {
+            Column(Modifier.padding(horizontal = gutter).fillMaxWidth().glass(22).padding(18.dp)) {
+                Text(if (sections.isEmpty()) "Nothing on the deck yet" else "All sections are hidden", color = Ink, fontSize = 19.sp)
+                if (editing) TextButton(onClick = { picker = true }) { Text("Add widgets") }
+                else Text(if (sections.isEmpty()) "Pull down to try again." else "Hold for 5 seconds to edit.",
+                    color = Muted, fontSize = 13.sp)
+            }
+        }
+        if (m.includesYouTube && m.homeContinuation != null) item(key = "home-more") {
+            TextButton(onClick = m::loadMoreHome, enabled = !m.homeMoreLoading,
+                modifier = Modifier.padding(horizontal = gutter).fillMaxWidth().glass(18)) {
+                Text(if (m.homeMoreLoading) "Loading more…" else "Load more recommendations", color = Ink)
+            }
+        }
+        if (m.includesYouTube && m.remoteExploreLoading && m.remoteExplore == null) item(key = "explore-loading") {
+            LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = gutter), color = Accent)
+        }
+    }
+    if (!editing && m.includesYouTube) {
+        PullToRefreshDefaults.Indicator(
+            state = refreshState, isRefreshing = refreshing,
+            modifier = Modifier.align(Alignment.TopCenter),
+            containerColor = Night.copy(alpha = .92f), color = Accent
+        )
+    }
+    }
+    AnimatedVisibility(editing, Modifier.align(Alignment.BottomCenter).padding(bottom = bottomClearance + 6.dp),
+        enter = fadeIn(), exit = fadeOut()) {
+        Row(Modifier.padding(horizontal = 18.dp).shadow(8.dp, RoundedCornerShape(26.dp), clip = false)
+            .frostedChrome(26, false).padding(horizontal = 8.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly) {
+            TextButton(onClick = { menuKey = null; settings = false; picker = !picker }) { Text("+ Widgets", color = Ink) }
+            TextButton(onClick = { menuKey = null; picker = false; settings = !settings }) { Text("Settings", color = Ink) }
+            TextButton(onClick = { onEditingChange(false) }) { Text("Done", color = Accent) }
+        }
+    }
+    val selected = menuKey?.let(byKey::get)
+    if (editing && selected != null && dragKey == null) {
+        val key = selected.homeKey()
+        Box(Modifier.fillMaxSize().clickable(indication = null,
+            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }) { menuKey = null })
+        Column(Modifier.offset(x = menuX, y = menuY).width(menuWidth).heightIn(max = menuHeight)
+            .shadow(12.dp, RoundedCornerShape(24.dp), clip = false).frostedChrome(24, false)
+            .verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(selected.title, color = Ink, fontWeight = FontWeight.SemiBold, maxLines = 2, modifier = Modifier.padding(8.dp))
+            Text("Choose layout", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 8.dp))
+            HomeLayout.entries.chunked(2).forEach { pair ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    pair.forEach { choice ->
+                        val active = (options.layouts[key] ?: HomeLayout.AUTO) == choice
+                        Column(Modifier.weight(1f).glass(14, if (active) 1.5f else .75f)
+                            .clickable { update(options.copy(layouts = options.layouts + (key to choice))); menuKey = null }
+                            .padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            LayoutGlyph(choice)
+                            Text(choice.label, color = if (active) Accent else Ink, fontSize = 11.sp, maxLines = 1)
+                        }
+                    }
+                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
+            TextButton(onClick = { update(options.copy(hidden = options.hidden + key)); menuKey = null }) {
+                Text("Remove widget", color = Accent)
+            }
+        }
+    }
+    if (editing && (picker || settings)) {
+        Box(Modifier.fillMaxSize().clickable(indication = null,
+            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }) { picker = false; settings = false })
+        Column(Modifier.align(Alignment.BottomCenter).padding(start = 16.dp, end = 16.dp, bottom = bottomClearance + 64.dp)
+            .fillMaxWidth().heightIn(max = minOf(420.dp, usableHeight))
+            .shadow(12.dp, RoundedCornerShape(24.dp), clip = false).frostedChrome(24, false)
+            .padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (picker) {
+                var query by remember { mutableStateOf("") }
+                Text("Add widgets", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+                OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    placeholder = { Text("Find a widget") })
+                val available = ordered.filter { it in options.hidden }.mapNotNull(byKey::get).filter { it.title.contains(query, true) }
+                LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(available, key = { it.homeKey() }) { section ->
+                        Column(Modifier.fillMaxWidth().glass(16).padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(section.title, color = Ink)
+                            WidgetArtworkPreview(section, options.layouts[section.homeKey()] ?: HomeLayout.AUTO)
+                            TextButton(onClick = { update(options.addWidget(keys, section.homeKey(), options.layouts[section.homeKey()] ?: HomeLayout.AUTO)); picker = false }) {
+                                Text("+ Add", color = Accent)
                             }
-                            GlassIcon(RecordIcons.Play,"Play playlist",Modifier.align(Alignment.BottomEnd).padding(12.dp),size=44){m.play(r)}
+                        }
+                    }
+                    if (available.isEmpty()) item { Text("No hidden widgets match. Hold a shelf and remove it to add it back later.", color = Muted, fontSize = 13.sp) }
+                    if (m.includesYouTube && m.homeContinuation != null) item {
+                        TextButton(onClick = m::loadMoreHome, enabled = !m.homeMoreLoading) { Text("Load more recommendations") }
+                    }
+                }
+            } else {
+                Text("Home settings", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Compact cards", Modifier.weight(1f), color = Ink)
+                    Switch(checked = options.compact, onCheckedChange = { update(options.copy(compact = it)) })
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Show subtitles", Modifier.weight(1f), color = Ink)
+                    Switch(checked = options.showSubtitles, onCheckedChange = { update(options.copy(showSubtitles = it)) })
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Show play buttons", Modifier.weight(1f), color = Ink)
+                    Switch(checked = options.showPlayButtons, onCheckedChange = { update(options.copy(showPlayButtons = it)) })
+                }
+                TextButton(onClick = { update(HomePreferences()); settings = false }) { Text("Reset layout") }
+            }
+        }
+    }
+    }
+}
+
+/** One stable viewport-level recognizer: a stationary hold opens the context menu on release,
+ * while movement after the hold drags the existing shelf. Taps and ordinary scrolls pass through. */
+@Composable
+private fun Modifier.homeShelfGesture(
+    editing: Boolean,
+    onHold: (Offset) -> String?, onDrag: (String, Offset) -> Unit,
+    onFinish: (String?, Offset, Boolean, Boolean) -> Unit
+): Modifier {
+    val editMode by rememberUpdatedState(editing)
+    val hold by rememberUpdatedState(onHold)
+    val drag by rememberUpdatedState(onDrag)
+    val finish by rememberUpdatedState(onFinish)
+    return this.pointerInput(Unit) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            // Capture mode at touch-down so entering edit mode never shortens an active hold.
+            val timeout = if (editMode) viewConfiguration.longPressTimeoutMillis
+                else maxOf(5_000L, viewConfiguration.longPressTimeoutMillis)
+            val aborted = withTimeoutOrNull(timeout) {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val change = event.changes.firstOrNull { it.id == down.id }
+                    if (change == null || !change.pressed || event.changes.count { it.pressed } != 1 ||
+                        (change.position - down.position).getDistance() > viewConfiguration.touchSlop) break
+                }
+                true
+            }
+            if (aborted != null) return@awaitEachGesture
+            val key = hold(down.position)
+            var moved = false
+            var point = down.position
+            var completed = false
+            try {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    point = change.position
+                    event.changes.forEach { it.consume() }
+                    if (event.changes.count { it.pressed } > 1) break
+                    if (!change.pressed) { completed = true; break }
+                    if (key != null && (moved || abs(point.y - down.position.y) > viewConfiguration.touchSlop)) {
+                        moved = true
+                        drag(key, point)
+                    }
+                }
+            } finally { finish(key, point, moved, !completed) }
+        }
+    }
+}
+
+@Composable
+private fun LayoutGlyph(layout: HomeLayout) {
+    val c = Ink.copy(alpha = .65f)
+    val muted = Ink.copy(alpha = .20f)
+    Canvas(Modifier.fillMaxWidth().height(25.dp)) {
+        val w = size.width; val h = size.height
+        fun tile(x: Float, y: Float, width: Float, height: Float, color: Color = muted) =
+            drawRoundRect(color, topLeft = Offset(x*w, y*h), size = androidx.compose.ui.geometry.Size(width*w, height*h),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(3.dp.toPx()))
+        when (layout) {
+            HomeLayout.GRID -> repeat(6) { tile((it%3)*.34f, (it/3)*.52f, .29f, .43f) }
+            HomeLayout.LIST, HomeLayout.VERTICAL -> repeat(3) {
+                tile(0f,it*.34f,.19f,.28f); tile(.25f,it*.34f+.06f,.55f,.10f,c)
+            }
+            HomeLayout.FEATURE -> { tile(0f,0f,1f,1f); tile(.08f,.69f,.49f,.12f,c) }
+            HomeLayout.WIDE -> { tile(0f,0f,.65f,.91f); tile(.71f,0f,.29f,.91f) }
+            else -> repeat(3) { tile(it*.34f,0f,.29f,.82f); tile(it*.34f,.88f,.23f,.10f,c) }
+        }
+    }
+}
+
+@Composable
+private fun WidgetArtworkPreview(section: YouTubeSection, layout: HomeLayout) {
+    val actual = if (layout == HomeLayout.AUTO) section.layout else layout
+    if (section.records.isEmpty()) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            section.destinations.take(3).forEach { item ->
+                Box(Modifier.weight(1f).height(54.dp).glass(12).padding(6.dp), contentAlignment = Alignment.Center) {
+                    Text(item.title, color = Ink, fontSize = 11.sp, maxLines = 2)
+                }
+            }
+        }
+    } else if (actual == HomeLayout.LIST || actual == HomeLayout.VERTICAL) {
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            section.records.take(2).forEach { r ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Cover(r, Modifier.size(30.dp).clip(RoundedCornerShape(6.dp)))
+                    Text(r.title, Modifier.weight(1f).padding(start = 8.dp), color = Ink, fontSize = 12.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    } else {
+        val count = when (actual) { HomeLayout.FEATURE -> 1; HomeLayout.WIDE -> 2; else -> 3 }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            section.records.take(count).forEach { r ->
+                Cover(r, Modifier.weight(1f).height(72.dp).clip(RoundedCornerShape(10.dp)))
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeShelf(section: YouTubeSection, layout: HomeLayout, compact: Boolean, m: RoomModel, about: () -> Unit, showSubtitles: Boolean, showPlayButtons: Boolean) {
+    val records = section.records
+    val actual = if (layout == HomeLayout.AUTO) HomeLayout.CAROUSEL else layout
+    val cardWidth = if (compact) 112.dp else 154.dp
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(Modifier.padding(horizontal = gutter).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(section.title, color = Ink, fontSize = if (compact) 21.sp else 24.sp,
+                    fontWeight = FontWeight.Medium, letterSpacing = (-.5).sp)
+                if (showSubtitles && section.subtitle.isNotBlank()) Text(section.subtitle, color = Muted, fontSize = 12.sp, maxLines = 2)
+            }
+            section.more?.let { endpoint ->
+                TextButton(onClick = { m.openBrowse(endpoint, section.title) }) { Text("More", color = Ink) }
+            }
+        }
+        if (records.isNotEmpty()) when (actual) {
+            HomeLayout.LIST -> LazyRow(contentPadding = PaddingValues(horizontal = gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(records.chunked(if (compact) 5 else 4)) { group ->
+                    Column(Modifier.width(if (compact) 260.dp else 302.dp).glass(18).padding(8.dp)) {
+                        group.forEach { HomeShelfRow(it, compact, m, showSubtitles, showPlayButtons) }
+                    }
+                }
+            }
+            HomeLayout.GRID -> Column(Modifier.padding(horizontal = gutter), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                val columns = if (compact) 3 else 2
+                records.chunked(columns).forEach { group ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        group.forEach { r -> HomeShelfCard(r, m, Modifier.weight(1f), compact, showSubtitles, showPlayButtons) }
+                        repeat(columns - group.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            }
+            HomeLayout.VERTICAL -> Column(Modifier.padding(horizontal = gutter).fillMaxWidth().glass(18).padding(8.dp)) {
+                records.forEach { HomeShelfRow(it, compact, m, showSubtitles, showPlayButtons) }
+            }
+            HomeLayout.WIDE -> LazyRow(contentPadding = PaddingValues(horizontal = gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(records, key = { it.id }) {
+                    HomeShelfCard(it, m, Modifier.width(if (compact) 190.dp else 258.dp), compact, showSubtitles, showPlayButtons, wide = true)
+                }
+            }
+            HomeLayout.FEATURE -> {
+                Spotlight(records.first(), m, about)
+                if (records.size > 1) LazyRow(contentPadding = PaddingValues(horizontal = gutter),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    items(records.drop(1), key = { it.id }) { HomeShelfCard(it, m, Modifier.width(cardWidth), compact, showSubtitles, showPlayButtons) }
+                }
+            }
+            else -> LazyRow(contentPadding = PaddingValues(horizontal = gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(records, key = { it.id }) { HomeShelfCard(it, m, Modifier.width(cardWidth), compact, showSubtitles, showPlayButtons) }
+            }
+        }
+        if (section.destinations.isNotEmpty()) {
+            if (actual == HomeLayout.GRID || actual == HomeLayout.VERTICAL) {
+                Column(Modifier.padding(horizontal = gutter), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    val columns = if (actual == HomeLayout.VERTICAL) 1 else 2
+                    section.destinations.chunked(columns).forEach { group ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                            group.forEach { mood -> HomeDestination(mood, m, Modifier.weight(1f)) }
+                            repeat(columns - group.size) { Spacer(Modifier.weight(1f)) }
                         }
                     }
                 }
-            }
-        }
-        if(artists.isNotEmpty()) item {
-            Column {
-                HomeHeading("Explore artists","Go deeper into their sound",Modifier.padding(horizontal=gutter))
-                Spacer(Modifier.height(12.dp))
-                LazyRow(contentPadding=PaddingValues(horizontal=gutter),horizontalArrangement=Arrangement.spacedBy(14.dp)) {
-                    items(artists.take(20),key={it.id}) { r ->
-                        Column(Modifier.width(112.dp).clickable { m.open(r) },horizontalAlignment=Alignment.CenterHorizontally) {
-                            Cover(r,Modifier.size(100.dp).clip(CircleShape))
-                            Spacer(Modifier.height(8.dp))
-                            Text(r.title,color=Ink,fontSize=13.sp,fontWeight=FontWeight.Medium,maxLines=1,overflow=TextOverflow.Ellipsis)
-                            Text("Artist",color=Muted,fontSize=11.sp)
-                        }
-                    }
-                }
-            }
-        }
-        if(m.includesYouTube && m.homeContinuation != null) item {
-            Box(Modifier.fillMaxWidth().padding(horizontal=gutter),contentAlignment=Alignment.Center) {
-                TextButton(onClick=m::loadMoreHome, enabled=!m.homeMoreLoading, modifier=Modifier.fillMaxWidth().glass(18)) {
-                    Text(if(m.homeMoreLoading) "Loading more…" else "Load more from YouTube Music", color=Ink, fontSize=13.sp)
-                }
-            }
-        }
-        if(demos.isNotEmpty()) item { ArtworkRail("Record room previews","Spotify • sample catalog",demos,m) }
-        if(demos.isNotEmpty()) item {
-            Column(Modifier.padding(horizontal=gutter)) {
-                HomeHeading("Sample listening","Preview tracks")
-                Spacer(Modifier.height(12.dp))
-                Column(Modifier.fillMaxWidth().glass(20).padding(10.dp)) {
-                    demos.forEach { r -> r.tracks.firstOrNull()?.let { HomeSong(r,it.title,m) } }
-                }
-            }
-        }
-        if(featured==null && !m.remoteHomeLoading && m.remoteHomeError==null) item {
-            Column(Modifier.padding(horizontal=gutter).fillMaxWidth().glass(22).padding(18.dp)) {
-                Text("Nothing on the deck yet",color=Ink,fontSize=19.sp)
-                TextButton(onClick={m.navigate(Screen.SEARCH)}) { Text("Discover music") }
-            }
-        }
-        item {
-            Column(Modifier.padding(horizontal=gutter)) {
-                HomeHeading("Your shelf","Keep the good ones close")
-                Spacer(Modifier.height(12.dp))
-                Row(Modifier.fillMaxWidth().glass(22).clickable { m.navigate(Screen.LIBRARY) }.padding(14.dp),verticalAlignment=Alignment.CenterVertically) {
-                    if(saved.isNotEmpty()) {
-                        Box(Modifier.width(100.dp).height(68.dp)) {
-                            saved.take(3).asReversed().forEachIndexed { i,r ->
-                                Cover(r,Modifier.offset(x=(i*16).dp).size(62.dp).graphicsLayer { rotationZ=(i-1)*7f }.clip(RoundedCornerShape(9.dp)))
-                            }
-                        }
-                    } else Box(Modifier.size(64.dp).glass(18),contentAlignment=Alignment.Center) {
-                        Icon(RecordIcons.Library,null,tint=Accent,modifier=Modifier.size(30.dp))
-                    }
-                    Column(Modifier.weight(1f).padding(horizontal=12.dp)) {
-                        Text("Your collection",color=Ink,fontSize=15.sp,fontWeight=FontWeight.Medium)
-                        Text(if(saved.isEmpty()) "Save your favorites" else "${saved.size} saved",color=Muted,fontSize=12.sp)
-                    }
-                    Icon(RecordIcons.Chevron,"Open library",tint=Muted)
+            } else LazyRow(contentPadding = PaddingValues(horizontal = gutter), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                items(section.destinations, key = { it.endpoint.browseId + "|" + it.title }) { mood ->
+                    HomeDestination(mood, m, Modifier.width(172.dp))
                 }
             }
         }
@@ -210,11 +575,51 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit) {
 }
 
 @Composable
-internal fun BrowseScreen(m: RoomModel) {
+private fun HomeShelfCard(r: Record, m: RoomModel, modifier: Modifier, compact: Boolean, showSubtitles: Boolean, showPlayButtons: Boolean, wide: Boolean = false) {
+    Column(modifier.clickable { m.open(r) }) {
+        val artist = r.remoteKind == YouTubeKind.ARTIST
+        Box(Modifier.fillMaxWidth().aspectRatio(if (wide && !artist) 1.65f else 1f).clip(if (artist) CircleShape else RoundedCornerShape(16.dp))) {
+            Cover(r, Modifier.matchParentSize(), r.title)
+            if (!artist && showPlayButtons) GlassIcon(RecordIcons.Play, "Play " + r.title,
+                Modifier.align(Alignment.BottomEnd).padding(6.dp), size = if (compact) 34 else 40) { m.play(r) }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(r.title, color = Ink, fontSize = if (compact) 12.sp else 14.sp, fontWeight = FontWeight.Medium,
+            maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (showSubtitles) Text(r.artist, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun HomeShelfRow(r: Record, compact: Boolean, m: RoomModel, showSubtitles: Boolean, showPlayButtons: Boolean) {
+    Row(Modifier.fillMaxWidth().height(if (compact) 57.dp else 68.dp).clickable { m.open(r) }.padding(horizontal = 3.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Cover(r, Modifier.size(if (compact) 42.dp else 50.dp).clip(RoundedCornerShape(9.dp)))
+        Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+            Text(r.title, color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (showSubtitles) Text(r.artist, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        val artist = r.remoteKind == YouTubeKind.ARTIST
+        if (showPlayButtons || artist) GlassIcon(if (artist) RecordIcons.Chevron else RecordIcons.Play, if (artist) "Open artist" else "Play " + r.title,
+            size = 38) { if (artist) m.open(r) else m.play(r) }
+    }
+}
+
+@Composable
+private fun HomeDestination(mood: YouTubeMoodGenre, m: RoomModel, modifier: Modifier) {
+    Row(modifier.height(70.dp).glass(18).clickable { m.openBrowse(mood.endpoint, mood.title) }.padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text(mood.title, Modifier.weight(1f), color = Ink, fontWeight = FontWeight.Medium, maxLines = 2)
+        Icon(RecordIcons.Chevron, null, tint = Muted, modifier = Modifier.size(18.dp))
+    }
+}
+
+@Composable
+internal fun BrowseScreen(m: RoomModel, bottomClearance: Dp) {
     val page = m.remoteBrowse
     LazyColumn(
         Modifier.fillMaxSize().padding(horizontal = gutter),
-        contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
+        contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp + bottomClearance),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
