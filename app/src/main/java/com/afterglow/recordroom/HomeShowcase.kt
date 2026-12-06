@@ -248,7 +248,7 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
     ).pullToRefresh(isRefreshing = refreshing, state = refreshState,
         enabled = !editing && m.includesYouTube, onRefresh = { requestRefresh() })) {
     LazyColumn(Modifier.fillMaxSize(), state = state,
-        contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp + bottomClearance + if (editing) 60.dp else 0.dp),
+        contentPadding = PaddingValues(top = 72.dp, bottom = 24.dp + bottomClearance + if (editing) 60.dp else 0.dp),
         verticalArrangement = Arrangement.spacedBy(if (options.compact) 18.dp else 28.dp)) {
         if (m.includesYouTube && m.remoteHomeLoading && !refreshing) item(key = "home-loading") {
             LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = gutter), color = Accent)
@@ -307,7 +307,7 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
     if (!editing && m.includesYouTube) {
         PullToRefreshDefaults.Indicator(
             state = refreshState, isRefreshing = refreshing,
-            modifier = Modifier.align(Alignment.TopCenter),
+            modifier = Modifier.align(Alignment.TopCenter).padding(top=64.dp),
             containerColor = Night.copy(alpha = .92f), color = Accent
         )
     }
@@ -615,11 +615,11 @@ private fun HomeDestination(mood: YouTubeMoodGenre, m: RoomModel, modifier: Modi
 }
 
 @Composable
-internal fun BrowseScreen(m: RoomModel, bottomClearance: Dp) {
+internal fun BrowseScreen(m: RoomModel, state: LazyListState, bottomClearance: Dp) {
     val page = m.remoteBrowse
     LazyColumn(
-        Modifier.fillMaxSize().padding(horizontal = gutter),
-        contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp + bottomClearance),
+        Modifier.fillMaxSize().padding(horizontal = gutter), state=state,
+        contentPadding = PaddingValues(top = 76.dp, bottom = 28.dp + bottomClearance),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {

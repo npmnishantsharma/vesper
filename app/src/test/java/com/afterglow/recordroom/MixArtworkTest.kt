@@ -19,6 +19,38 @@ class MixArtworkTest {
         assertNull(normalizedArtworkUrl("https://i.ytimg.com:8080/test"))
     }
 
+    @Test fun acceptsMixartAndListeningReviewCoversOnly() {
+        val mix = "https://music.youtube.com/image/mixart?example=synthetic"
+        assertEquals(mix, normalizedArtworkUrl(mix))
+        assertEquals(mix, normalizedArtworkUrl("/image/mixart?example=synthetic"))
+        for (season in listOf("YEARLY_REVIEW", "FALL", "SUMMER")) {
+            for (size in listOf(60,120,226,544)) {
+                val url = "https://www.gstatic.com/music/listening_review/${season}_2026_${size}x${size}.png"
+                assertEquals(url, normalizedArtworkUrl(url))
+                assertEquals(url, artworkRedirect(mix,url))
+            }
+        }
+        assertNull(normalizedArtworkUrl("https://music.youtube.com/image/mixart/other"))
+        assertNull(normalizedArtworkUrl("https://music.youtube.com/image/other"))
+        assertNull(normalizedArtworkUrl("https://music.youtube.com/image/../image/mixart"))
+        assertNull(normalizedArtworkUrl("https://www.gstatic.com/music/listening_review/../other.png"))
+        assertNull(normalizedArtworkUrl("https://www.gstatic.com/music/listening_review/%2e%2e/YEARLY_REVIEW_2026_60x60.png"))
+        assertNull(normalizedArtworkUrl("https://www.gstatic.com/music/listening_review/YEARLY_REVIEW_2026_60x60.html"))
+        assertNull(normalizedArtworkUrl("http://music.youtube.com/image/mixart"))
+        assertNull(normalizedArtworkUrl("https://music.youtube.com.evil.example/image/mixart"))
+    }
+
+    @Test fun newMixartIsRetainedByCatalogAndHomeCache() {
+        val mix = "https://music.youtube.com/image/mixart?example=synthetic"
+        val node = JSONObject("""{"musicTwoRowItemRenderer":{"title":{"simpleText":"Replay Mix"},
+            "navigationEndpoint":{"browseEndpoint":{"browseId":"VLexample"}},
+            "thumbnailRenderer":{"thumbnailViewModel":{"image":{"sources":[
+            {"url":"$mix","width":544}]}}}}}""")
+        val record = InnerTubeClient.parseRecords(node).single()
+        assertEquals(mix,record.artUri)
+        assertEquals(mix,HomeSnapshotCodec.decodeRecords(HomeSnapshotCodec.encodeRecords(listOf(record))).single().artUri)
+    }
+
     @Test fun handlesOnlyTrustedRedirects() {
         assertEquals(staticCover, artworkRedirect("https://i.ytimg.com/start", staticCover))
         assertEquals("https://i.ytimg.com/new", artworkRedirect("https://i.ytimg.com/start", "/new"))

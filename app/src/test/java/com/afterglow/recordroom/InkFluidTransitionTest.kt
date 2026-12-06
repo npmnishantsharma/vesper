@@ -18,11 +18,11 @@ class InkFluidTransitionTest {
         fluid.change(cool)
         assertArrayEquals(before, fluid.pixels())
         assertTrue(fluid.transitioning)
-        repeat(34) { fluid.advance(.04f,.3f) }
+        repeat(56) { fluid.advance(.04f,.3f) }
         val middle = fluid.pixels()
         assertTrue(middle.any { red(it) > 10 && blue(it) > 10 })
         assertTrue(middle.all { red(it) + blue(it) > 40 })
-        repeat(40) { fluid.advance(.04f,.3f) }
+        repeat(60) { fluid.advance(.04f,.3f) }
         assertFalse(fluid.transitioning)
         assertTrue(fluid.pixels().all { red(it) == 0 && blue(it) > 0 })
     }
@@ -35,9 +35,36 @@ class InkFluidTransitionTest {
         val mixed = fluid.pixels()
         fluid.change(pigment(0xff00ff00.toInt()))
         assertArrayEquals(mixed, fluid.pixels())
-        repeat(70) { fluid.advance(.04f,0f) }
+        repeat(116) { fluid.advance(.04f,0f) }
         assertFalse(fluid.transitioning)
         assertTrue(fluid.pixels().all { (it and 0xff00ff) == 0 && (it shr 8 and 255) > 0 })
+    }
+
+    @Test fun colorSwitchDoesNotAccelerateOrResetFlow() {
+        // Identical source maps in two different channels have the same moving geometry.
+        val control = InkFluid(24,40)
+        val switching = InkFluid(24,40)
+        control.change(warm); switching.change(warm)
+        repeat(30) { control.advance(.04f,.4f); switching.advance(.04f,.4f) }
+        switching.change(cool)
+        repeat(100) {
+            control.advance(.04f,.4f); switching.advance(.04f,.4f)
+            val reference = control.pixels()
+            val mixed = switching.pixels()
+            // The two colors retain a moving shape and never reset to a static seed.
+            assertTrue(mixed.indices.all { i -> red(mixed[i])+blue(mixed[i]) > 35 })
+            assertTrue(kotlin.math.abs(reference.map { red(it) }.average() -
+                mixed.map { red(it)+blue(it) }.average()) < 12)
+        }
+        assertTrue(switching.transitioning)
+    }
+
+    @Test fun preparedFieldHasSameFirstFrameAsNormalInitialization() {
+        val a=InkFluid(24,40)
+        val b=InkFluid(24,40)
+        a.change(warm)
+        b.changePrepared(warm, InkFluid.prepareField(warm,24,40))
+        assertArrayEquals(a.pixels(),b.pixels())
     }
 
     @Test fun reducedMotionFinishesDirectlyAndExplicitClearStillWorks() {

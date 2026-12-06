@@ -19,6 +19,12 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -91,10 +97,13 @@ fun RecordRoom(m:RoomModel) {
     LaunchedEffect(m.screen) { if (m.screen != Screen.HOME) homeEditing = false }
     val homeScroll = rememberLazyListState()
     val searchScroll = rememberLazyListState()
+    val libraryScroll = rememberScrollState()
+    val browseScroll = rememberLazyListState()
     val miniRecord = m.currentRecord?.takeIf { !it.isDemo && it.tracks.getOrNull(m.trackIndex) != null }
     // Only reserve room at the end of scrollable content, never shrink its viewport.
     val chromeClearance = 82.dp + if (miniRecord != null) 64.dp else 0.dp
     LaunchedEffect(m.source) { homeScroll.scrollToItem(0) }
+    LaunchedEffect(m.remoteBrowseTitle) { browseScroll.scrollToItem(0) }
     LaunchedEffect(m.searchInput, m.searchTab, m.source) { searchScroll.scrollToItem(0) }
     LaunchedEffect(m.message) { m.message?.let { message=it; m.message=null } }
     LaunchedEffect(message) { if(message!=null) { delay(2800);message=null } }
@@ -103,15 +112,89 @@ fun RecordRoom(m:RoomModel) {
     }
     val showChrome=m.screen in listOf(Screen.HOME,Screen.SEARCH,Screen.LIBRARY,Screen.BROWSE)
     val showMini = miniRecord != null && (showChrome || m.screen == Screen.ALBUM)
+    val atTop by remember(m.screen) { derivedStateOf {
+        when(m.screen) {
+            Screen.HOME -> !homeScroll.canScrollBackward
+            Screen.SEARCH -> !searchScroll.canScrollBackward
+            Screen.LIBRARY -> !libraryScroll.canScrollBackward
+            Screen.BROWSE -> !browseScroll.canScrollBackward
+            else -> true
+        }
+    } }
+    val scrolling by remember(m.screen) { derivedStateOf {
+        when(m.screen) {
+            Screen.HOME -> homeScroll.isScrollInProgress
+            Screen.SEARCH -> searchScroll.isScrollInProgress
+            Screen.LIBRARY -> libraryScroll.isScrollInProgress
+            Screen.BROWSE -> browseScroll.isScrollInProgress
+            else -> false
+        }
+    } }
+    var headerCollapsed by remember(m.screen) { mutableStateOf(false) }
+    LaunchedEffect(atTop) { if(atTop) headerCollapsed = false }
+    val threshold = with(LocalDensity.current) { 12.dp.toPx() }
+    val headerScroll = remember(m.screen,threshold) {
+        object : NestedScrollConnection {
+            private var travel = 0f
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                // Observe vertical feed motion without consuming it or changing the scroll position.
+                if (source == NestedScrollSource.UserInput && abs(consumed.y) > abs(consumed.x) && consumed.y != 0f) {
+                    if (travel * consumed.y < 0f) travel = 0f
+                    travel += consumed.y
+                    if (travel <= -threshold) { headerCollapsed = true; travel = 0f }
+                    else if (travel >= threshold) { headerCollapsed = false; travel = 0f }
+                }
+                return Offset.Zero
+            }
+        }
+    }
+    val showHeader = showChrome && (atTop || !headerCollapsed || homeEditing)
+    val glassHeader = showChrome && !atTop
+    val headerVisibility = remember { MutableTransitionState(false) }
+    headerVisibility.targetState = showHeader
+    var interacting by remember { mutableStateOf(false) }
+    var activityTick by remember { mutableIntStateOf(0) }
+    var navIdle by remember { mutableStateOf(false) }
+    val idleAllowed = showChrome && showMini && m.playing && !homeEditing && sheet == null && !showAccountLogin
+    LaunchedEffect(idleAllowed, interacting, scrolling, activityTick, m.screen, m.searchInput, m.source) {
+        navIdle = false
+        if (idleAllowed && !interacting && !scrolling) {
+            delay(5_000L)
+            navIdle = true
+        }
+    }
+    val showNav = showChrome && (!idleAllowed || !navIdle || interacting || scrolling)
+    val navVisibility = remember { MutableTransitionState(false) }
+    navVisibility.targetState = showNav
+    val headerLens = glassHeader && (headerVisibility.currentState || headerVisibility.targetState)
+    val navLens = navVisibility.currentState || navVisibility.targetState
     var navBounds by remember { mutableStateOf<Rect?>(null) }
     var miniBounds by remember { mutableStateOf<Rect?>(null) }
+    var headerBounds by remember { mutableStateOf<Rect?>(null) }
     var feedOrigin by remember { mutableStateOf(Offset.Zero) }
     val lensEffect = rememberGlassRefraction(
-        navBounds?.takeIf { showChrome }?.translate(-feedOrigin),
+        navBounds?.takeIf { navLens }?.translate(-feedOrigin),
         miniBounds?.takeIf { showMini }?.translate(-feedOrigin),
-        showChrome || showMini
+        headerBounds?.takeIf { headerLens }?.translate(-feedOrigin),
+        headerLens || navLens || showMini
     )
-    Box(Modifier.fillMaxSize().background(Night)) {
+    Box(Modifier.fillMaxSize().background(Night)
+        .onPreviewKeyEvent { activityTick++; navIdle = false; false }
+        .pointerInput(Unit) {
+            try {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val pressed = event.changes.any { it.pressed }
+                        if (pressed != interacting || event.changes.any { it.position != it.previousPosition }) {
+                            interacting = pressed
+                            activityTick++
+                            navIdle = false
+                        }
+                    }
+                }
+            } finally { interacting = false }
+        }) {
         SharedTransitionLayout(Modifier.fillMaxSize()
             .onGloballyPositioned { feedOrigin = it.positionInRoot() }
             .then(if(lensEffect != null) Modifier.graphicsLayer { renderEffect = lensEffect } else Modifier)) {
@@ -144,13 +227,12 @@ fun RecordRoom(m:RoomModel) {
                     // replacing it with a separate opaque background.
                     if(route==Screen.ALBUM) AlbumBackdrop(backdrop,artHandoff,transparentBody=true)
                     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-                        if(!detail) Spacer(Modifier.height(64.dp))
-                        Box(Modifier.weight(1f)) {
+                        Box(Modifier.weight(1f).then(if (!detail) Modifier.nestedScroll(headerScroll) else Modifier)) {
                             when(route) {
                                 Screen.HOME -> HomeScreen(m,homeScroll,{ sheet="About" },chromeClearance,homeEditing,{ homeEditing=it })
                                 Screen.SEARCH -> SearchScreen(m,searchScroll,chromeClearance)
-                                Screen.LIBRARY -> LibraryScreen(m,{ audio.launch(arrayOf("audio/*")) },{ sheet="Liked songs" },{ sheet="YouTube Music account" },chromeClearance)
-                                Screen.BROWSE -> BrowseScreen(m,chromeClearance)
+                                Screen.LIBRARY -> LibraryScreen(m,libraryScroll,{ audio.launch(arrayOf("audio/*")) },{ sheet="Liked songs" },{ sheet="YouTube Music account" },chromeClearance)
+                                Screen.BROWSE -> BrowseScreen(m,browseScroll,chromeClearance)
                                 Screen.LOADING -> LoadingScreen(m,artHandoff)
                                 Screen.ALBUM -> AlbumScreen(m,chooseCover,{ sheet=it },if(miniRecord != null) 78.dp else 0.dp)
                                 Screen.PLAYER -> PlayerScreen(m,chooseCover,{sheet=it})
@@ -161,20 +243,30 @@ fun RecordRoom(m:RoomModel) {
             }
         }
         }
-        // Shared chrome stays mounted while tabs change: its selection lens slides instead of resetting.
-        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-            AnimatedVisibility(showChrome,enter=fadeIn(tween(240)),exit=fadeOut(tween(160))) {
-                Header(m,m.screen,Modifier.padding(horizontal=20.dp,vertical=10.dp))
+        // Independent overlay chrome: the feed never shrinks as the header or navigation hides.
+        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+            AnimatedVisibility(headerVisibility, Modifier.align(Alignment.TopCenter),
+                enter=slideInVertically(tween(300,easing=FastOutSlowInEasing)) { -it } + fadeIn(tween(180)),
+                exit=slideOutVertically(tween(240,easing=FastOutSlowInEasing)) { -it } + fadeOut(tween(170))) {
+                Header(m,m.screen,Modifier.padding(horizontal=8.dp,vertical=6.dp),
+                    glass=glassHeader, backdropBlurred=headerLens && lensEffect != null && headerBounds != null) { headerBounds = it }
             }
-            Spacer(Modifier.weight(1f))
-            AnimatedVisibility(showMini,enter=fadeIn(tween(240)),exit=fadeOut(tween(160))) {
-                Box(Modifier.fillMaxWidth().padding(bottom=if(showChrome) 0.dp else 14.dp)) {
-                    miniRecord?.let{ MiniPlayer(m,it,backdropBlurred=lensEffect != null && miniBounds != null) { miniBounds = it } }
+            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+                val miniBottom by animateDpAsState(if(showNav) 0.dp else 14.dp,
+                    tween(300,easing=FastOutSlowInEasing),label="mini player clearance")
+                AnimatedVisibility(showMini,enter=fadeIn(tween(240)),exit=fadeOut(tween(160))) {
+                    Box(Modifier.fillMaxWidth().padding(bottom=miniBottom)) {
+                        miniRecord?.let{ MiniPlayer(m,it,backdropBlurred=lensEffect != null && miniBounds != null) { miniBounds = it } }
+                    }
                 }
-            }
-            AnimatedVisibility(showChrome,enter=fadeIn(tween(240)),exit=fadeOut(tween(160))) {
-                Box(Modifier.fillMaxWidth(), contentAlignment=Alignment.Center) {
-                    NavBar(m,m.screen,Modifier.padding(top=12.dp,bottom=14.dp),backdropBlurred=lensEffect != null && navBounds != null) { navBounds = it }
+                AnimatedVisibility(navVisibility,
+                    enter=slideInVertically(tween(320,easing=FastOutSlowInEasing)) { it } +
+                        expandVertically(tween(320,easing=FastOutSlowInEasing),expandFrom=Alignment.Top,clip=false) + fadeIn(tween(230)),
+                    exit=slideOutVertically(tween(300,easing=FastOutSlowInEasing)) { it } +
+                        shrinkVertically(tween(300,easing=FastOutSlowInEasing),shrinkTowards=Alignment.Top,clip=false) + fadeOut(tween(220))) {
+                    Box(Modifier.fillMaxWidth(), contentAlignment=Alignment.Center) {
+                        NavBar(m,m.screen,Modifier.padding(top=12.dp,bottom=14.dp),backdropBlurred=lensEffect != null && navBounds != null) { navBounds = it }
+                    }
                 }
             }
         }
@@ -254,14 +346,21 @@ fun RecordRoom(m:RoomModel) {
 }
 
 @Composable
-private fun Header(m:RoomModel,route:Screen,modifier:Modifier=Modifier) {
-    Row(modifier.fillMaxWidth().height(44.dp),verticalAlignment=Alignment.CenterVertically) {
-        Icon(RecordIcons.Logo,"Afterglow",tint=Accent,modifier=Modifier.size(26.dp))
-        Spacer(Modifier.width(4.dp))
-        Text("afterglow.",color=Ink,fontSize=19.sp,fontWeight=FontWeight.SemiBold)
-        Spacer(Modifier.weight(1f))
-        if(route==Screen.HOME || route==Screen.SEARCH)SourceRail(m.source){m.source=it}
-        else Eyebrow("RECORD ROOM",Muted)
+private fun Header(m:RoomModel,route:Screen,modifier:Modifier=Modifier,glass:Boolean,
+    backdropBlurred:Boolean,onBounds:(Rect)->Unit) {
+    Box(modifier.fillMaxWidth().height(52.dp)
+        .onGloballyPositioned { onBounds(Rect(it.positionInRoot(), Size(it.size.width.toFloat(),it.size.height.toFloat()))) }) {
+        AnimatedVisibility(glass,Modifier.matchParentSize(),enter=fadeIn(tween(240)),exit=fadeOut(tween(200))) {
+            Box(Modifier.fillMaxSize().shadow(8.dp,RoundedCornerShape(26.dp),clip=false).frostedChrome(26,backdropBlurred))
+        }
+        Row(Modifier.fillMaxSize().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically) {
+            Icon(RecordIcons.Logo,"Afterglow",tint=Accent,modifier=Modifier.size(26.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("afterglow.",color=Ink,fontSize=19.sp,fontWeight=FontWeight.SemiBold)
+            Spacer(Modifier.weight(1f))
+            if(route==Screen.HOME || route==Screen.SEARCH)SourceRail(m.source){m.source=it}
+            else Eyebrow("RECORD ROOM",Muted)
+        }
     }
 }
 @Composable
@@ -351,7 +450,7 @@ private fun SearchScreen(m:RoomModel, scroll:LazyListState, bottomClearance:Dp) 
     val matches = m.displayedSearchQuery == query.trim() && m.displayedSearchKind == kind && m.displayedSearchFilter == filter?.value
     val samples = m.demos.filter { (m.source==Source.BOTH||it.source==m.source) && it.source==Source.SPOTIFY && (query.isBlank()||it.title.contains(query,true)||it.artist.contains(query,true)||it.tracks.any{t->t.title.contains(query,true)}) }
     val filtered = (if(m.includesYouTube && matches) m.remoteSearch else emptyList()) + (if(tab in setOf(0,1,2,5)) samples else emptyList())
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal=20.dp),state=scroll,contentPadding=PaddingValues(bottom=bottomClearance+8.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
+    LazyColumn(Modifier.fillMaxSize().padding(horizontal=20.dp),state=scroll,contentPadding=PaddingValues(top=64.dp,bottom=bottomClearance+8.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
         item { Column(verticalArrangement=Arrangement.spacedBy(14.dp)) {
         Headline("Dig through\nsound.",43)
         Row(Modifier.fillMaxWidth().height(49.dp).glass(25).padding(horizontal=15.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -439,13 +538,13 @@ private fun SearchScreen(m:RoomModel, scroll:LazyListState, bottomClearance:Dp) 
 @Composable private fun rememberSaveableString():MutableState<String> = androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
 
 @Composable
-private fun LibraryScreen(m:RoomModel,importAudio:()->Unit,likedSongs:()->Unit,account:()->Unit,bottomClearance:Dp) {
+private fun LibraryScreen(m:RoomModel,scroll:ScrollState,importAudio:()->Unit,likedSongs:()->Unit,account:()->Unit,bottomClearance:Dp) {
     LaunchedEffect(m.youtubeAccountConnected, m.youtubeAccountRevision) {
         if (m.youtubeAccountConnected) m.loadLikedPlaylists()
     }
     val liked=m.records.filter { it.id in m.liked }
     val collected=(m.demos.take(3)+liked).distinctBy { it.id }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=20.dp),verticalArrangement=Arrangement.spacedBy(15.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal=20.dp).padding(top=64.dp),verticalArrangement=Arrangement.spacedBy(15.dp)) {
         Column {Eyebrow("THE COLLECTION",Muted);Headline("Your shelf.",38);Text("Keep what moves you.",color=Muted,fontSize=15.sp)}
         Row(Modifier.fillMaxWidth().height(64.dp).glass(20).clickable(onClick=account).padding(10.dp),verticalAlignment=Alignment.CenterVertically) {
             Box(Modifier.size(45.dp).glass(22),contentAlignment=Alignment.Center){ProviderIcon(Source.YOUTUBE,Modifier.size(24.dp))}

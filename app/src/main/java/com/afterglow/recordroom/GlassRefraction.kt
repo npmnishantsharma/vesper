@@ -15,18 +15,18 @@ import androidx.compose.ui.unit.dp
  * The glass controls themselves are composited afterwards, so glyphs stay sharp.
  */
 @Composable
-internal fun rememberGlassRefraction(nav: Rect?, mini: Rect?, enabled: Boolean): RenderEffect? {
+internal fun rememberGlassRefraction(nav: Rect?, mini: Rect?, header: Rect?, enabled: Boolean): RenderEffect? {
     val density = LocalDensity.current
     val divergence = with(density) { 5.dp.toPx() }
     val blurRadius = with(density) { 28.dp.toPx() }
-    return remember(nav, mini, enabled, divergence, blurRadius) {
-        if (!enabled || Build.VERSION.SDK_INT < 33 || (nav == null && mini == null)) null
-        else runCatching { createGlassRefraction(nav, mini, divergence, blurRadius) }.getOrNull()
+    return remember(nav, mini, header, enabled, divergence, blurRadius) {
+        if (!enabled || Build.VERSION.SDK_INT < 33 || (nav == null && mini == null && header == null)) null
+        else runCatching { createGlassRefraction(nav, mini, header, divergence, blurRadius) }.getOrNull()
     }
 }
 
 @RequiresApi(33)
-private fun createGlassRefraction(nav: Rect?, mini: Rect?, divergence: Float, blurRadius: Float): RenderEffect {
+private fun createGlassRefraction(nav: Rect?, mini: Rect?, header: Rect?, divergence: Float, blurRadius: Float): RenderEffect {
     val shader = android.graphics.RuntimeShader(GLASS_SHADER)
     fun setBounds(name: String, rect: Rect?) {
         shader.setFloatUniform(name, rect?.left ?: 0f, rect?.top ?: 0f,
@@ -34,6 +34,7 @@ private fun createGlassRefraction(nav: Rect?, mini: Rect?, divergence: Float, bl
     }
     setBounds("navRect", nav)
     setBounds("miniRect", mini)
+    setBounds("headerRect", header)
     shader.setFloatUniform("divergence", divergence)
     // GPU blur first; the shader masks and refracts that blurred image. Composite it
     // onto an untouched copy of the feed so only the capsule interiors are frosted.
@@ -55,6 +56,7 @@ private const val GLASS_SHADER = """
 uniform shader feed;
 uniform float4 navRect;
 uniform float4 miniRect;
+uniform float4 headerRect;
 uniform float divergence;
 
 float2 lens(float2 p, float4 b) {
@@ -85,10 +87,11 @@ float coverage(float2 p, float4 b) {
 }
 
 half4 main(float2 p) {
-    float mask = max(coverage(p, navRect), coverage(p, miniRect));
+    float mask = max(max(coverage(p, navRect), coverage(p, miniRect)), coverage(p, headerRect));
     if (mask <= 0.0) return half4(0.0);
     float2 q = lens(p, navRect);
     q = lens(q, miniRect);
+    q = lens(q, headerRect);
     return feed.eval(q) * half(mask);
 }
 """

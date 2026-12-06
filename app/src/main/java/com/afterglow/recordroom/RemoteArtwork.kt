@@ -15,7 +15,7 @@ internal fun artworkDiagnosticUrl(raw: String?): String {
     val value = raw?.trim().orEmpty()
     val address = when {
         value.startsWith("//") -> "https:$value"
-        value.startsWith("/img/") -> "https://music.youtube.com$value"
+        value.startsWith("/img/") || value.substringBefore('?') == "/image/mixart" -> "https://music.youtube.com$value"
         else -> value
     }
     val uri = runCatching { URI(address) }.getOrNull() ?: return "[invalid URL]"
@@ -41,6 +41,9 @@ internal fun logArtworkFailure(event: String, url: String?, code: Int? = null, e
     }
 }
 
+private val listeningReviewArtwork =
+    Regex("""/music/listening_review/[A-Z][A-Z0-9_]*_[0-9]{4}_[0-9]{1,4}x[0-9]{1,4}\.png""")
+
 /** Shared catalog/disk/network policy for ordinary provider artwork only. */
 internal fun normalizedArtworkUrl(raw: String?): String? {
     fun blocked(reason: String): String? {
@@ -50,7 +53,7 @@ internal fun normalizedArtworkUrl(raw: String?): String? {
     val value = raw?.trim()?.takeIf { it.isNotEmpty() && it.length <= 4096 } ?: return blocked("invalid_url")
     val address = when {
         value.startsWith("//") -> "https:$value"
-        value.startsWith("/img/") -> "https://music.youtube.com$value"
+        value.startsWith("/img/") || value.substringBefore('?') == "/image/mixart" -> "https://music.youtube.com$value"
         else -> value
     }
     val uri = runCatching { URI(address).normalize() }.getOrNull() ?: return blocked("malformed_url")
@@ -62,7 +65,13 @@ internal fun normalizedArtworkUrl(raw: String?): String? {
         host.endsWith(".googleusercontent.com") || host.endsWith(".ggpht.com") || host.endsWith(".ytimg.com")
     val staticPath = (host == "music.youtube.com" && path.startsWith("/img/")) ||
         (host == "www.gstatic.com" && path.startsWith("/youtube/media/ytm/"))
-    return if (imageHost || staticPath) address else blocked("unsupported_origin")
+    // Permit these specific provider image routes, not arbitrary Music or gstatic URLs.
+    val mixArtwork = host == "music.youtube.com" && uri.rawPath == "/image/mixart" &&
+        URI(address).rawPath == "/image/mixart"
+    val listeningReview = host == "www.gstatic.com" &&
+        uri.rawPath == URI(address).rawPath &&
+        listeningReviewArtwork.matches(uri.rawPath.orEmpty())
+    return if (imageHost || staticPath || mixArtwork || listeningReview) address else blocked("unsupported_origin")
 }
 
 internal fun artworkRedirect(current: String, location: String?): String? {
