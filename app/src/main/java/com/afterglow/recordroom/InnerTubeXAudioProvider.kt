@@ -1,5 +1,6 @@
 package com.afterglow.recordroom
 
+import android.util.Log
 import com.metrolist.innertubex.InnerTube
 import com.metrolist.innertubex.cipher.PlayerConfigRepository
 import com.metrolist.innertubex.cipher.RemotePlayerConfigStore
@@ -7,28 +8,193 @@ import com.metrolist.innertubex.cipher.YouTubeCipherService
 import com.metrolist.innertubex.extraction.AudioQuality
 import com.metrolist.innertubex.extraction.ContentHints
 import com.metrolist.innertubex.extraction.InnerTubeExtractor
-import com.metrolist.innertubex.extraction.YtConfigParserImpl
-import com.metrolist.innertubex.models.YouTubeLocale
-import com.metrolist.innertubex.models.YouTubeClient
+import com.metrolist.innertubex.extraction.PlayerConfig
 import com.metrolist.innertubex.extraction.StreamResolveException
+import com.metrolist.innertubex.extraction.YtConfigParserImpl
+import com.metrolist.innertubex.extraction.selectBestAudioFormat
+import com.metrolist.innertubex.models.YouTubeClient
+import com.metrolist.innertubex.models.YouTubeLocale
+import com.metrolist.innertubex.models.response.PlayerResponse.StreamingData.Format
 import com.metrolist.innertubex.sabr.ExperimentalSabrApi
 import com.metrolist.innertubex.sabr.SabrAudioStream
 import com.metrolist.innertubex.sabr.SabrChunk
-import io.ktor.client.statement.bodyAsText
-import kotlinx.coroutines.flow.Flow
-import org.json.JSONObject
-import android.util.Log
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.client.statement.bodyAsText
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import org.json.JSONObject
+import java.net.URLEncoder
+import java.security.SecureRandom
 import java.util.Locale
 
-/** Uses the upstream extraction engine; the existing Media3 service owns decoding. */
+/** Native playback profiles verified against yt_playback_decoder.py and innertubex v0.13.2. */
+internal object NativePlayerSpecs {
+    val IOS = YouTubeClient.IOS.copy(
+        clientName = "IOS",
+        clientVersion = "21.26.4",
+        clientId = "5",
+        userAgent = "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+        osName = "iPhone",
+        osVersion = "18.3.2.22D82",
+        deviceMake = "Apple",
+        deviceModel = "iPhone16,2"
+    )
+    val IOS_PRODUCER = YouTubeClient.IOS_PRODUCER
+    const val IOS_DIRECT_PARAMS = "2AMB"
+}
+
+/** Content/account policy denials: never retry under another client or identity. */
+internal val hardPlaybackDenials = setOf(
+    "age_restricted", "account_restricted", "region_unavailable",
+    "entitlement_required", "content_unavailable", "protected"
+)
+
+internal fun buildNativePlayerBody(
+    spec: YouTubeClient,
+    videoId: String,
+    hl: String = "en",
+    gl: String = "IN",
+    visitorData: String? = null,
+    params: String? = null
+): JSONObject {
+    val client = JSONObject().apply {
+        put("clientName", spec.clientName)
+        put("clientVersion", spec.clientVersion)
+        put("userAgent", spec.userAgent)
+        spec.osName?.let { put("osName", it) }
+        spec.osVersion?.let { put("osVersion", it) }
+        spec.deviceMake?.let { put("deviceMake", it) }
+        spec.deviceModel?.let { put("deviceModel", it) }
+        put("hl", hl)
+        put("gl", gl)
+        visitorData?.takeIf { it.isNotBlank() }?.let { put("visitorData", it) }
+    }
+    return JSONObject()
+        .put("context", JSONObject().put("client", client))
+        .put("videoId", videoId)
+        .put("contentCheckOk", true)
+        .put("racyCheckOk", true)
+        .put("videoCheckOk", true)
+        .put("playbackContext", JSONObject().put("contentPlaybackContext",
+            JSONObject().put("html5Preference", "HTML5_PREF_WANTS")))
+        .apply { params?.let { put("params", it) } }
+}
+
+internal fun nativePlayerHeaders(spec: YouTubeClient, visitorData: String? = null): Map<String, String> =
+    buildMap {
+        put("User-Agent", spec.userAgent)
+        put("X-YouTube-Client-Name", spec.clientId)
+        put("X-YouTube-Client-Version", spec.clientVersion)
+        put("X-Goog-Api-Format-Version", "1")
+        put("Origin", "https://www.youtube.com")
+        put("Referer", "https://www.youtube.com/")
+        visitorData?.takeIf { it.isNotBlank() }?.let { put("X-Goog-Visitor-Id", it) }
+    }
+
+private val cpnAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_".toCharArray()
+
+internal fun generateClientPlaybackNonce(random: SecureRandom = SecureRandom()): String =
+    buildString(16) { repeat(16) { append(cpnAlphabet[random.nextInt(cpnAlphabet.size)]) } }
+
+internal fun appendClientPlaybackNonce(url: String, cpn: String): String {
+    if (cpn.isBlank() || !isAllowedMediaUrl(url)) return url
+    val fragmentIndex = url.indexOf('#')
+    val base = if (fragmentIndex >= 0) url.substring(0, fragmentIndex) else url
+    val fragment = if (fragmentIndex >= 0) url.substring(fragmentIndex) else ""
+    if (Regex("(?:^|[?&])cpn=").containsMatchIn(base)) return url
+    val separator = if ('?' in base) '&' else '?'
+    return base + separator + "cpn=" + URLEncoder.encode(cpn, "UTF-8") + fragment
+}
+
+internal fun nativeMediaHeaders(spec: YouTubeClient): Map<String, String> =
+    mapOf("User-Agent" to spec.userAgent)
+
+internal fun webRemixMediaHeaders(userAgent: String = YouTubeClient.WEB_REMIX.userAgent): Map<String, String> =
+    mapOf(
+        "User-Agent" to userAgent,
+        "Origin" to "https://music.youtube.com",
+        "Referer" to "https://music.youtube.com/"
+    )
+
+internal fun parseAudioFormats(array: org.json.JSONArray?): List<Format> {
+    if (array == null) return emptyList()
+    return (0 until array.length()).mapNotNull { i ->
+        val json = array.optJSONObject(i) ?: return@mapNotNull null
+        if (json.has("drmFamilies") || json.has("drmTrackType")) return@mapNotNull null
+        Format(
+            itag = json.optInt("itag", -1),
+            url = json.optString("url").ifBlank { null },
+            mimeType = json.optString("mimeType"),
+            bitrate = json.optInt("bitrate", 0),
+            averageBitrate = json.optString("averageBitrate").toIntOrNull(),
+            width = if (json.has("width")) json.optInt("width") else null,
+            height = if (json.has("height")) json.optInt("height") else null,
+            contentLength = json.optString("contentLength").toLongOrNull()?.takeIf { it > 0L },
+            audioQuality = json.optString("audioQuality").ifBlank { null },
+            approxDurationMs = json.optString("approxDurationMs").ifBlank { null },
+            audioSampleRate = json.optString("audioSampleRate").toIntOrNull(),
+            audioChannels = if (json.has("audioChannels")) json.optInt("audioChannels") else null,
+            loudnessDb = if (json.has("loudnessDb")) json.optDouble("loudnessDb") else null,
+            xtags = json.optString("xtags").ifBlank { null },
+            audioTrack = json.optJSONObject("audioTrack")?.let { track ->
+                Format.AudioTrack(
+                    id = track.optString("id").ifBlank { null },
+                    displayName = track.optString("displayName").ifBlank { null },
+                    audioIsDefault = if (track.has("audioIsDefault")) track.optBoolean("audioIsDefault") else null
+                )
+            },
+            isDrc = json.optBoolean("isDrc", false),
+            signatureCipher = json.optString("signatureCipher").ifBlank { null },
+            cipher = json.optString("cipher").ifBlank { null }
+        )
+    }
+}
+
+/** Metrolist policy: original audio track first, non-DRC preferred, then quality/bitrate. */
+internal fun selectPreferredAudioFormat(formats: List<Format>): Format? {
+    val clear = formats.filter { !it.url.isNullOrBlank() && isAllowedMediaUrl(it.url.orEmpty()) }
+    val nonDrc = clear.filter { !it.isDrc }.ifEmpty { clear }
+    return selectBestAudioFormat(nonDrc, AudioQuality.HIGH, requireUrl = true)
+}
+
+/** iOS Producer only exposes muxed itag 18 (video/mp4 containing AAC); never accept video otherwise. */
+internal fun selectMuxedAudioFormat(formats: List<Format>): Format? =
+    formats.filter {
+        it.itag == 18 && it.mimeType.startsWith("video/mp4", ignoreCase = true) &&
+            !it.url.isNullOrBlank() && isAllowedMediaUrl(it.url.orEmpty())
+    }.maxByOrNull { it.bitrate }
+
+internal fun nativeAudioStreamFromPlayer(
+    player: JSONObject,
+    spec: YouTubeClient,
+    allowMuxed: Boolean = false,
+    cpn: String = generateClientPlaybackNonce()
+): RemoteAudioStream? {
+    if (playbackAccessFailure(player) != null) return null
+    val data = player.optJSONObject("streamingData") ?: return null
+    val ttl = data.optString("expiresInSeconds").toLongOrNull()?.coerceIn(0L, 1800L) ?: 120L
+    val chosen = selectPreferredAudioFormat(parseAudioFormats(data.optJSONArray("adaptiveFormats")))
+        ?: if (allowMuxed) selectMuxedAudioFormat(parseAudioFormats(data.optJSONArray("formats"))) else null
+        ?: return null
+    val isMuxed = chosen.mimeType.startsWith("video/", ignoreCase = true)
+    return RemoteAudioStream(
+        url = appendClientPlaybackNonce(requireNotNull(chosen.url), cpn),
+        ttlSeconds = ttl,
+        headers = nativeMediaHeaders(spec),
+        transport = AudioTransport.DIRECT,
+        contentLength = chosen.contentLength,
+        itag = chosen.itag.takeIf { it > 0 },
+        mimeType = if (isMuxed) chosen.mimeType else null
+    ).takeIf(::isSupportedStream)
+}
+
+/** Native iOS direct audio first, then InnerTubeX, then iOS Producer within one anonymous session. */
 @OptIn(ExperimentalSabrApi::class)
 internal class InnerTubeXAudioProvider(private val catalog: InnerTubeClient) : DirectAudioProvider {
     private val http = HttpClient(OkHttp) {
@@ -44,36 +210,78 @@ internal class InnerTubeXAudioProvider(private val catalog: InnerTubeClient) : D
     }
     private val config = RemotePlayerConfigStore(http, PlayerConfigRepository.disabled())
     private val cipher = YouTubeCipherService(http, config)
+    private val configParser = YtConfigParserImpl(http, innerTube, config, cipherService = cipher)
     private val extractor = InnerTubeExtractor(
-        configParser = YtConfigParserImpl(http, innerTube, config, cipherService = cipher),
+        configParser = configParser,
         cipherService = cipher,
         innerTube = innerTube
     )
+    private val playerConfigLock = Any()
+    private val playerConfigs = LinkedHashMap<String, PlayerConfig>(16, 0.75f, true)
 
     override val sessionRevision: Long get() = catalog.sessionRevision
 
+    private suspend fun publicPlayerConfig(videoId: String): PlayerConfig? {
+        synchronized(playerConfigLock) { playerConfigs[videoId] }?.let { return it }
+        val fetched = try {
+            configParser.fetchConfig(videoId, useLoginCookies = false)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            debugPlayback("player_config_unavailable " + playbackExceptionTypes(e))
+            null
+        }
+        return fetched?.also { cfg ->
+            synchronized(playerConfigLock) {
+                playerConfigs[videoId] = cfg
+                while (playerConfigs.size > 32) playerConfigs.remove(playerConfigs.keys.first())
+            }
+        }
+    }
+
     override fun resolveAudio(videoId: String): RemoteAudioStream = runBlocking(Dispatchers.IO) {
         debugPlayback("resolve_start")
-        // Connected playback is resolved through a single authenticated player
-        // response. A denial never falls back to another identity.
+        if (!videoId.matches(Regex("[A-Za-z0-9_-]{11}"))) throw RemoteAudioUnavailable("Invalid track ID.")
         if (catalog.hasConnectedAccount) {
             debugPlayback("access_check_connected_account")
             return@runBlocking resolveConnectedAudio(videoId, catalog.sessionRevision)
         }
-        // Use the current library's Music player API instead of the legacy catalog transport
-        // for the anonymous authorization check. Never retry access-denied content as another user.
-        val player = try {
-            JSONObject(innerTube.player(YouTubeClient.WEB_REMIX, videoId).bodyAsText())
+        val cpn = generateClientPlaybackNonce()
+        var lastFailure: RemoteAudioUnavailable? = null
+
+        // 1. Native iOS 21.26.4 + params=2AMB: direct unciphered adaptive audio without a PO token.
+        val ios = try {
+            catalog.nativePlayerDocument(NativePlayerSpecs.IOS, videoId, NativePlayerSpecs.IOS_DIRECT_PARAMS)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            debugPlayback("player_request_failed")
-            ErrorReporter.report("playback", "innertubex_player_request", e)
-            throw RemoteAudioUnavailable("YouTube Music player request failed. Check your connection and retry.")
+            debugPlayback("ios_2amb_request_failed " + playbackExceptionTypes(e))
+            ErrorReporter.report("playback", "native_ios_player", e)
+            lastFailure = RemoteAudioUnavailable("YouTube player request failed. Check your connection and retry.")
+            null
         }
-        checkPlaybackAccess(player, "public")
-        debugPlayback("player_status_OK")
-        val stream = try {
+        if (ios != null) {
+            if (catalog.hasConnectedAccount) throw RemoteAudioUnavailable("Account changed. Retry playback.")
+            val denial = playbackAccessFailure(ios)
+            if (denial == null) {
+                nativeAudioStreamFromPlayer(ios, NativePlayerSpecs.IOS, cpn = cpn)?.let { stream ->
+                    debugPlayback("resolved_direct itag=" + stream.itag)
+                    debugPlayback("stream_url=" + redactedStreamUrl(stream.url))
+                    return@runBlocking stream
+                }
+                lastFailure = RemoteAudioUnavailable(AudioFailure.MISSING_URL.explanation)
+            } else {
+                debugPlayback("ios_2amb_" + denial.first)
+                if (denial.first in hardPlaybackDenials) {
+                    ErrorReporter.report("playback", "innertubex_" + denial.first)
+                    throw RemoteAudioUnavailable(denial.second)
+                }
+                lastFailure = RemoteAudioUnavailable(denial.second)
+            }
+        }
+
+        // 2. InnerTubeX multi-client extraction (web cipher, native probes, HLS, SABR).
+        val extracted = try {
             extractor.extract(
                 videoId = videoId,
                 hints = ContentHints(wantVideo = false).withStreamCapabilities(
@@ -81,36 +289,60 @@ internal class InnerTubeXAudioProvider(private val catalog: InnerTubeClient) : D
                 ),
                 audioQuality = AudioQuality.HIGH
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: StreamResolveException) {
             debugPlayback("extract_" + e.reason.name.lowercase(Locale.ROOT))
             ErrorReporter.report("playback", "innertubex_" + e.reason.name.lowercase(Locale.ROOT), e)
-            throw RemoteAudioUnavailable(when (e.reason) {
-                StreamResolveException.Reason.AGE_RESTRICTED -> "This track is age-restricted."
-                StreamResolveException.Reason.UNAVAILABLE -> "This track is unavailable."
-                StreamResolveException.Reason.NETWORK -> "Could not connect to the media provider."
-                else -> "InnerTubeX could not resolve a playable audio stream."
-            })
-        } ?: throw RemoteAudioUnavailable("InnerTubeX did not return a supported audio stream.")
-        val transport = when {
-            stream.sabrBootstrap != null -> AudioTransport.SABR
-            stream.mimeType.orEmpty().contains("mpegurl", ignoreCase = true) -> AudioTransport.HLS
-            stream.mimeType?.startsWith("audio/", ignoreCase = true) != true ->
-                throw RemoteAudioUnavailable("The provider did not return an audio stream.")
-            stream.requireBoundedRange || stream.useRangeChunks -> AudioTransport.RANGED
-            else -> AudioTransport.DIRECT
+            if (e.reason == StreamResolveException.Reason.AGE_RESTRICTED) {
+                throw RemoteAudioUnavailable("This track is age-restricted.")
+            }
+            null
+        } catch (e: Exception) {
+            debugPlayback("extract_failed " + playbackExceptionTypes(e))
+            null
         }
-        val ttl = stream.expiresAt?.let { (it.toEpochMilliseconds() - System.currentTimeMillis()) / 1000L } ?: 120L
-        val result = RemoteAudioStream(
-            stream.audioUrl, ttl, stream.headers, transport,
-            stream.contentLengthBytes, stream.rangeChunkSizeBytes, stream.sabrBootstrap, stream.itag
-        )
-        if (!isSupportedStream(result)) throw RemoteAudioUnavailable("The provider returned an invalid media transport.")
-        debugPlayback("resolved_" + transport.name.lowercase(Locale.ROOT) + " itag=" + stream.itag)
-        debugPlayback("stream_url=" + redactedStreamUrl(stream.sabrBootstrap?.serverAbrStreamingUrl ?: stream.audioUrl))
-        debugPlayback("stream_metadata mime=" + stream.mimeType.orEmpty().substringBefore(';').takeIf {
-            it.matches(Regex("[A-Za-z0-9/+.-]{1,80}"))
-        }.orEmpty() + " bytes=" + stream.contentLengthBytes + " ttl_seconds=" + ttl)
-        result
+        if (extracted != null) {
+            val transport = when {
+                extracted.sabrBootstrap != null -> AudioTransport.SABR
+                extracted.mimeType.orEmpty().contains("mpegurl", ignoreCase = true) -> AudioTransport.HLS
+                extracted.mimeType?.startsWith("audio/", ignoreCase = true) != true -> null
+                extracted.requireBoundedRange || extracted.useRangeChunks -> AudioTransport.RANGED
+                else -> AudioTransport.DIRECT
+            }
+            if (transport != null) {
+                val ttl = extracted.expiresAt?.let { (it.toEpochMilliseconds() - System.currentTimeMillis()) / 1000L } ?: 120L
+                val result = RemoteAudioStream(
+                    extracted.audioUrl, ttl, extracted.headers, transport,
+                    extracted.contentLengthBytes, extracted.rangeChunkSizeBytes, extracted.sabrBootstrap, extracted.itag
+                )
+                if (isSupportedStream(result)) {
+                    debugPlayback("resolved_" + transport.name.lowercase(Locale.ROOT) + " itag=" + extracted.itag)
+                    debugPlayback("stream_url=" + redactedStreamUrl(extracted.sabrBootstrap?.serverAbrStreamingUrl ?: extracted.audioUrl))
+                    return@runBlocking result
+                }
+            }
+        }
+
+        // 3. Tokenless iOS Producer progressive AAC (itag 18) last resort, same anonymous identity.
+        val producer = try {
+            catalog.nativePlayerDocument(NativePlayerSpecs.IOS_PRODUCER, videoId)
+        } catch (e: Exception) {
+            debugPlayback("ios_producer_failed " + playbackExceptionTypes(e))
+            null
+        }
+        if (producer != null) {
+            if (catalog.hasConnectedAccount) throw RemoteAudioUnavailable("Account changed. Retry playback.")
+            val denial = playbackAccessFailure(producer)
+            if (denial != null && denial.first in hardPlaybackDenials) throw RemoteAudioUnavailable(denial.second)
+            if (denial == null) {
+                nativeAudioStreamFromPlayer(producer, NativePlayerSpecs.IOS_PRODUCER, allowMuxed = true, cpn = cpn)?.let { stream ->
+                    debugPlayback("resolved_muxed itag=" + stream.itag)
+                    return@runBlocking stream
+                }
+            }
+        }
+        throw lastFailure ?: RemoteAudioUnavailable("InnerTubeX could not resolve a playable audio stream.")
     }
 
     private suspend fun resolveConnectedAudio(videoId: String, revision: Long): RemoteAudioStream {
@@ -136,18 +368,6 @@ internal class InnerTubeXAudioProvider(private val catalog: InnerTubeClient) : D
                         debugPlayback("account_http_request")
                         chain.proceed(request).also {
                             debugPlayback("account_http_status=" + it.code)
-                            if (BuildConfig.DEBUG && !it.isSuccessful) {
-                                runCatching {
-                                    val doc = JSONObject(it.peekBody(16384L).string())
-                                    val error = doc.optJSONObject("error")
-                                    val category = error?.optString("status").orEmpty()
-                                        .takeIf { value -> value in setOf("INTERNAL", "UNAVAILABLE", "INVALID_ARGUMENT",
-                                            "UNAUTHENTICATED", "PERMISSION_DENIED", "RESOURCE_EXHAUSTED", "FAILED_PRECONDITION") }
-                                        ?: "unknown"
-                                    debugPlayback("account_server_error_category=" + category)
-                                    debugPlayback(streamFieldSummary(doc))
-                                }.onFailure { _ -> debugPlayback("account_error_body_not_json") }
-                            }
                         }
                     }
                 }
@@ -168,19 +388,54 @@ internal class InnerTubeXAudioProvider(private val catalog: InnerTubeClient) : D
                 useLoginForBrowse = false
             )
             if (!client.hasSapCookieAuth()) throw RemoteAudioUnavailable("Reconnect your YouTube Music account.")
-            debugPlayback("account_session_metadata_present")
-            debugPlayback("account_resolver_innertubex")
-            val httpResponse = client.player(YouTubeClient.WEB_REMIX, videoId)
+            // Player JS URL + signatureTimestamp come from the public watch page (no account cookies).
+            val playerConfig = publicPlayerConfig(videoId)
+            val httpResponse = client.player(
+                YouTubeClient.WEB_REMIX, videoId,
+                signatureTimestamp = playerConfig?.signatureTimestamp
+            )
             debugPlayback("account_player_http_status=" + httpResponse.status.value)
             if (httpResponse.status.value !in 200..299)
                 throw RemoteAudioUnavailable("YouTube Music player returned HTTP " + httpResponse.status.value + ".")
             val response = JSONObject(httpResponse.bodyAsText())
-            debugPlayback("account_player_json_parsed")
             if (!catalog.hasConnectedAccount || catalog.sessionRevision != revision)
                 throw RemoteAudioUnavailable("Account changed. Retry playback.")
+            // Any account denial stops here; never fall back to anonymous playback.
             checkPlaybackAccess(response, "account_innertubex")
             debugPlayback(streamFieldSummary(response))
-            val result = authorizedAccountStream(response)
+            val data = response.optJSONObject("streamingData")
+                ?: throw RemoteAudioUnavailable("No authorized media formats were returned.")
+            val cpn = generateClientPlaybackNonce()
+            val ttl = data.optString("expiresInSeconds").toLongOrNull()?.coerceIn(0L, 1800L) ?: 120L
+            val rawFormats = parseAudioFormats(data.optJSONArray("adaptiveFormats"))
+            val processed = if (playerConfig != null) {
+                try {
+                    cipher.processFormats(playerConfig.playerUrl, rawFormats)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    debugPlayback("account_cipher_failed " + playbackExceptionTypes(e))
+                    ErrorReporter.report("playback", "account_cipher", e)
+                    rawFormats
+                }
+            } else rawFormats
+            if (!catalog.hasConnectedAccount || catalog.sessionRevision != revision)
+                throw RemoteAudioUnavailable("Account changed. Retry playback.")
+            val chosen = selectPreferredAudioFormat(processed)
+            val result = if (chosen != null) {
+                RemoteAudioStream(
+                    url = appendClientPlaybackNonce(requireNotNull(chosen.url), cpn),
+                    ttlSeconds = ttl,
+                    headers = webRemixMediaHeaders(YouTubeClient.WEB_REMIX.userAgent),
+                    transport = AudioTransport.DIRECT,
+                    contentLength = chosen.contentLength,
+                    itag = chosen.itag.takeIf { it > 0 }
+                )
+            } else {
+                // Plain-URL adaptive formats or HLS manifest in the same authorized response.
+                authorizedAccountStream(response)
+            }
+            if (!isSupportedStream(result)) throw RemoteAudioUnavailable("The provider returned an invalid media transport.")
             debugPlayback("resolved_" + result.transport.name.lowercase(Locale.ROOT) + " itag=" + result.itag)
             debugPlayback("stream_url=" + redactedStreamUrl(result.url))
             return result
@@ -237,11 +492,11 @@ internal fun playbackAccessFailure(player: JSONObject): Pair<String, String>? {
                 return "client_unsupported" to "YouTube Music does not support playback through this client."
         }
         return when (code) {
-        "LOGIN_REQUIRED" -> "login_required" to "YouTube Music requires sign-in or verification."
-        "AGE_CHECK_REQUIRED", "AGE_VERIFICATION_REQUIRED" -> "age_restricted" to "This track is age-restricted."
-        "UNPLAYABLE" -> "unplayable" to "YouTube Music marked this track unavailable."
-        "ERROR" -> "provider_error" to "YouTube Music could not open this track."
-        else -> "unknown_status" to "YouTube Music did not confirm playback access."
+            "LOGIN_REQUIRED" -> "login_required" to "YouTube Music requires sign-in or verification."
+            "AGE_CHECK_REQUIRED", "AGE_VERIFICATION_REQUIRED" -> "age_restricted" to "This track is age-restricted."
+            "UNPLAYABLE" -> "unplayable" to "YouTube Music marked this track unavailable."
+            "ERROR" -> "provider_error" to "YouTube Music could not open this track."
+            else -> "unknown_status" to "YouTube Music did not confirm playback access."
         }
     }
     val data = player.optJSONObject("streamingData")
@@ -312,7 +567,6 @@ private fun checkPlaybackAccess(player: JSONObject, stage: String) {
         throw RemoteAudioUnavailable(message)
     }
 }
-
 
 /** Choose only clear streams present in the same explicitly authorized account response. */
 internal fun authorizedAccountStream(response: JSONObject): RemoteAudioStream {

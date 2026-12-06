@@ -3,6 +3,7 @@ package com.afterglow.recordroom
 import android.net.Uri
 import java.io.IOException
 import java.net.URI
+import java.util.Locale
 import com.metrolist.innertubex.sabr.SabrBootstrap
 
 internal class RemoteAudioUnavailable(message: String) : IOException(message)
@@ -16,7 +17,8 @@ internal data class RemoteAudioStream(
     val contentLength: Long? = null,
     val rangeChunkSize: Long = 1_048_576L,
     val sabr: SabrBootstrap? = null,
-    val itag: Int? = null
+    val itag: Int? = null,
+    val mimeType: String? = null
 ) {
     override fun toString(): String = "RemoteAudioStream(ttlSeconds=$ttlSeconds)"
 }
@@ -50,8 +52,8 @@ internal fun evaluateAudioCandidate(
 }
 
 internal fun shouldRefreshAudioStream(responseCode: Int, errorCount: Int): Boolean =
-    errorCount == 1 && responseCode == 410
-
+    errorCount == 1 && (responseCode == 403 || responseCode == 410)
+    
 internal fun remoteAudioFailureMessage(responseCode: Int?, providerMessage: String? = null): String {
     if (!providerMessage.isNullOrBlank()) return providerMessage
     return when (responseCode) {
