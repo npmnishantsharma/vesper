@@ -77,6 +77,8 @@ internal class InkFluid(private val w: Int = 80, private val h: Int = 144) {
     private var incomingBuffer = FloatArray(dye.size)
     private val incomingBase = FloatArray(dye.size)
     private val falloff = FloatArray(257) { exp(-it / 32f) }
+    private val edgeX = FloatArray(w) { sin(PI.toFloat()*it/(w-1)).coerceAtLeast(0f) }
+    private val edgeY = FloatArray(h) { sin(PI.toFloat()*it/(h-1)).coerceAtLeast(0f) }
     private val rowX = FloatArray(h)
     private val colY = FloatArray(w)
     private val ex = FloatArray(3); private val ey = FloatArray(3); private val er = FloatArray(3); private val spin = FloatArray(3)
@@ -87,6 +89,8 @@ internal class InkFluid(private val w: Int = 80, private val h: Int = 144) {
     private val phases = floatArrayOf(.3f,2.1f,4.3f)
     private var fieldTime = 0f
     private var drive = 0f
+    private var driftX = 0f
+    private var driftY = 0f
     private var fade = 1f
     private var current: FluidPigment? = null
     private var initialized = false
@@ -165,12 +169,15 @@ internal class InkFluid(private val w: Int = 80, private val h: Int = 144) {
         // Keep fieldTime, velocity and beat envelope unchanged.
     }
 
-    fun advance(dt: Float, beat: Float) {
+    fun advance(dt: Float, beat: Float, tiltX: Float = 0f, tiltY: Float = 0f) {
         val before = fade
         fade=(fade+dt/(if(current==null) 2.7f else MIX_SECONDS)).coerceAtMost(1f)
         if(current==null && before>=1f) return
         val target=beat.coerceIn(0f,1f)
         drive=mix(drive,target,1-exp(-dt/if(target>drive).20f else 1.15f))
+        val damp = 1f-exp(-dt/.32f)
+        driftX = mix(driftX, tiltX.takeIf { it.isFinite() }?.coerceIn(-1f,1f) ?: 0f, damp)
+        driftY = mix(driftY, tiltY.takeIf { it.isFinite() }?.coerceIn(-1f,1f) ?: 0f, damp)
         fieldTime+=dt*(1+drive*.30f)
         val minSide=min(w,h).toFloat()
         val motion=(1+drive*.65f)*dt*minSide
@@ -185,7 +192,9 @@ internal class InkFluid(private val w: Int = 80, private val h: Int = 144) {
         for(x in 0 until w) colY[x]=cos(x.toFloat()/w*6.3f-slow*.75f)*.018f+cos(x.toFloat()/w*9.4f+slow*.5f)*.007f
         val relax=1-exp(-dt*.024f)
         for(y in 0 until h) for(x in 0 until w) {
-            var vx=rowX[y]; var vy=colY[x]
+            // Taper the motion near walls to keep pigment inside the canvas.
+            var vx=rowX[y]+driftX*.24f*edgeX[x]
+            var vy=colY[x]+driftY*.24f*edgeY[y]
             for(e in 0..2) {
                 val dx=x-ex[e]; val dy=y-ey[e]
                 val q=(dx*dx+dy*dy)/er[e]
@@ -281,6 +290,7 @@ internal fun InkFluidBackground(record: Record?, active: Boolean, revision: Long
         runCatching { android.provider.Settings.Global.getFloat(context.contentResolver,
             android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,1f)==0f }.getOrDefault(false)
     }
+    val deviceMotion = rememberFluidMotion(!reduced && record != null)
     LaunchedEffect(reduced) {
         val engine=InkFluid()
         var last=0L
@@ -294,9 +304,11 @@ internal fun InkFluidBackground(record: Record?, active: Boolean, revision: Long
             val dt=if(last==0L) .04f else ((now-last)/1e9f).coerceIn(.001f,.075f)
             last=now
             val beat=if(playing) max(AudioPulse.beat,AudioPulse.bass*.35f) else 0f
+            val tiltX = deviceMotion.x
+            val tiltY = deviceMotion.y
             frame=withContext(Dispatchers.Default) {
                 engine.changePrepared(next?.pigment,next?.seed)
-                if(reduced) engine.finishTransition() else engine.advance(dt,beat)
+                if(reduced) engine.finishTransition() else engine.advance(dt,beat,tiltX,tiltY)
                 engine.frame().also { transitioning=engine.transitioning }
             }
             previous=next

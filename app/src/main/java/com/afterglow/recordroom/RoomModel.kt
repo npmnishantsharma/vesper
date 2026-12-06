@@ -32,7 +32,6 @@ import kotlin.math.max
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class RoomModel(private val app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("record_room",0)
-    val demos = demoCatalog()
     private val youtube = InnerTubeClient(app)
     private val youtubeSession = YouTubeSession(app)
     var youtubeAccountName by mutableStateOf<String?>(null); private set
@@ -192,7 +191,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     private var searchKind: YouTubeKind? = null
     private var activeSearchFilter: YouTubeSearchFilter? = null
     private var remoteKnown by mutableStateOf(readRemoteFavorites())
-    val includesYouTube get() = source == Source.YOUTUBE || source == Source.BOTH
+    val includesYouTube get() = true
 
     fun selectPlaylistSearchFilter(index: Int) {
         playlistSearchFilter = index.coerceIn(0, 1)
@@ -255,7 +254,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
             val old = known[item.id]
             known[item.id] = if (item.tracks.isEmpty() && old?.tracks?.isNotEmpty() == true) old else item
         }
-        val pinned = known.values.filter { it.id in liked || it.id == currentRecord?.id || it.id == selected.id }
+        val pinned = known.values.filter { it.id in liked || it.id == currentRecord?.id || it.id == selected?.id }
         remoteKnown = (pinned + known.values.toList().takeLast(400)).distinctBy { it.id }
     }
     private fun detailKey(record: Record) = DetailKey(record.remoteId ?: record.id, record.remoteParams)
@@ -540,8 +539,8 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
                 val videoId = first.id.removePrefix("yt-track-")
                 val source = currentRecord ?: selected
                 val record = Record(
-                    id = "yt-radio-$videoId", title = page.title ?: source.title, artist = source.artist,
-                    source = Source.YOUTUBE, genre = "Radio", artUri = source.artUri, tracks = tracks,
+                    id = "yt-radio-$videoId", title = page.title ?: source?.title ?: first.title, artist = source?.artist ?: first.artist.orEmpty(),
+                    source = Source.YOUTUBE, genre = "Radio", artUri = source?.artUri ?: first.artUri, tracks = tracks,
                     remoteKind = YouTubeKind.SONG, remoteId = videoId
                 )
                 rememberRemote(listOf(record))
@@ -658,14 +657,12 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         }
     }.getOrDefault(emptyList())
     var localRecords by mutableStateOf(readLocal()); private set
-    val records get() = (demos + localRecords + remoteKnown).distinctBy { it.id }
-    var liked by mutableStateOf(prefs.getStringSet("liked", emptySet())!!.toSet()); private set
-    private var sourceState by mutableStateOf(runCatching { Source.valueOf(prefs.getString("source","BOTH")!!) }.getOrDefault(Source.BOTH))
-    var source: Source
-        get() = sourceState
-        set(value) { sourceState=value; prefs.edit().putString("source",value.name).apply() }
+    val records get() = (localRecords + remoteKnown).filterNot { it.isDemo }.distinctBy { it.id }
+    var liked by mutableStateOf(prefs.getStringSet("liked", emptySet())!!.filterNot { it.startsWith("demo-") }.toSet()); private set
+    // Ignore old saved Spotify/Both selections. YouTube Music is the only remote provider.
+    val source: Source get() = Source.YOUTUBE
     var screen by mutableStateOf(Screen.HOME); private set
-    var selected by mutableStateOf(demos.first()); private set
+    var selected by mutableStateOf<Record?>(null); private set
     private val lastPlayback = LastPlaybackStore(app)
     private val restoredPlayback = lastPlayback.read()
     var currentRecord by mutableStateOf(restoredPlayback?.record?.let { saved ->
@@ -692,6 +689,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     private var controller: MediaController? = null
     private val future = MediaController.Builder(app, SessionToken(app,ComponentName(app,PlaybackService::class.java))).buildAsync()
     init {
+        prefs.edit().remove("source").putStringSet("liked",liked).apply()
         if (youtubeSession.enabled) verifyYoutubeAccount()
         future.addListener({
             runCatching { future.get() }.onSuccess { c ->
@@ -716,7 +714,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
                         }
                     }
                 })
-                if (c.currentMediaItem != null && currentRecord?.isDemo != true) {
+                if (c.currentMediaItem != null) {
                     val snapshot = lastPlayback.read()
                     if (snapshot != null && snapshot.record.tracks.any { it.id == c.currentMediaItem?.mediaId }) {
                         currentRecord = snapshot.record
@@ -727,26 +725,13 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
             }.onFailure { ErrorReporter.report("playback", "service_start", it); message = "Audio service could not start." }
         },app.mainExecutor)
         viewModelScope.launch {
-            var previous = android.os.SystemClock.elapsedRealtime()
             while(true) {
                 delay(180)
-                val now = android.os.SystemClock.elapsedRealtime()
-                if(currentRecord?.isDemo == true) {
-                    if(playing) {
-                        position += ((now - previous)*playbackSpeed).toLong()
-                        if(position >= duration) {
-                            if(repeat) position = 0
-                            else if(trackIndex < (currentRecord?.tracks?.lastIndex ?: 0)) next()
-                            else { position=duration; playing=false }
-                        }
-                    }
-                } else sync()
-                previous = now
+                sync()
             }
         }
     }
     private fun sync() {
-        if (currentRecord?.isDemo == true) return
         val c = controller ?: return
         val id = c.currentMediaItem?.mediaId
         if(id != null) (currentRecord?.takeIf { r -> r.tracks.any { it.id == id } }
@@ -764,6 +749,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     }
     fun navigate(to: Screen) { detailJob?.cancel(); opening++; screen=to }
     fun open(record: Record) {
+        if (record.isDemo || record.source !in setOf(Source.YOUTUBE, Source.LOCAL)) return
         // A song is a playback action, not a detail destination.
         if (record.playsDirectlyOnTap()) {
             play(record)
@@ -790,7 +776,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
                 // Colour extraction is optional and must not hold up album navigation.
                 if (opening == token && loaded.artUri != null) {
                     val colors = withContext(Dispatchers.IO) { palette(loaded.artUri) }
-                    if (opening == token && screen == Screen.ALBUM && selected.id == loaded.id) {
+                    if (opening == token && screen == Screen.ALBUM && selected?.id == loaded.id) {
                         selected = loaded.copy(colors = colors)
                     }
                 }
@@ -816,6 +802,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
     fun play(record: Record, index:Int=0, shuffled:Boolean=false) {
+        if (record.isDemo || record.source !in setOf(Source.YOUTUBE, Source.LOCAL)) return
         remotePlaybackError=null
         pendingPlay?.cancel()
         pendingPlay = null
@@ -833,7 +820,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
                     }
                     val complete = loaded
                     rememberRemote(listOf(complete))
-                    if (selected.id == record.id) selected = complete
+                    if (selected?.id == record.id) selected = complete
                     startPlayback(complete, index, shuffled)
                 } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
                 catch (error: Exception) { ErrorReporter.report("playback", "load_tracks", error); message = error.message ?: "Could not load tracks." }
@@ -854,14 +841,6 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         remoteTranscript = emptyList()
         remoteRelatedRecords = emptyList()
         if (record.tracks.isEmpty()) { ErrorReporter.report("playback", "empty_tracks"); message="No playable tracks available."; return }
-        if(record.isDemo) {
-            currentRecord=record
-            controller?.stop()
-            controller?.clearMediaItems()
-            trackIndex=index.coerceIn(0,record.tracks.lastIndex)
-            position=0; duration=record.tracks[trackIndex].seconds*1000L
-            shuffle=shuffled; repeat=false; buffering=false; playing=true; showPlayer(); return
-        }
         val c=controller ?: run { message="Playback is starting. Try again in a moment."; return }
         val items=record.tracks.map { t ->
             playbackItem(app, record, t) ?: run {
@@ -930,7 +909,6 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
 
     fun showPlayer() { if(currentRecord!=null && screen!=Screen.PLAYER) { playerOrigin=screen; screen=Screen.PLAYER } }
     fun toggle() {
-        if(currentRecord?.isDemo==true) { if(position>=duration)position=0; playing=!playing;return }
         controller?.let { c ->
             if(c.playWhenReady && (c.isPlaying || c.playbackState==Player.STATE_BUFFERING)) c.pause()
             else {
@@ -943,34 +921,21 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     fun seek(fraction:Float) {
         if(duration<=0)return
         val to=(fraction.coerceIn(0f,1f)*duration).toLong()
-        if(currentRecord?.isDemo==true) position=to else { controller?.seekTo(to);sync() }
-    }
-    private fun selectDemoTrack(index:Int) {
-        val r=currentRecord ?: return
-        trackIndex=index.coerceIn(0,r.tracks.lastIndex)
-        position=0;duration=r.tracks[trackIndex].seconds*1000L
+        controller?.seekTo(to);sync()
     }
     fun next() {
-        val r=currentRecord
-        if(r?.isDemo==true) {
-            selectDemoTrack(if(shuffle && r.tracks.size>1) r.tracks.indices.filter { it!=trackIndex }.random() else (trackIndex+1)%r.tracks.size);return
-        }
         controller?.let {
             if(it.hasNextMediaItem()) it.seekToNextMediaItem() else it.seekTo(0,0)
             if(it.playbackState==Player.STATE_IDLE) { it.prepare(); it.play() }
         }; sync()
     }
     fun previous() {
-        val r=currentRecord
-        if(r?.isDemo==true) { if(position>3000)position=0 else selectDemoTrack((trackIndex-1+r.tracks.size)%r.tracks.size);return }
         controller?.let { if(it.currentPosition>3000) it.seekTo(0) else if(it.hasPreviousMediaItem()) it.seekToPreviousMediaItem() else it.seekTo(0) }; sync()
     }
     fun toggleShuffle() {
-        if(currentRecord?.isDemo==true){shuffle=!shuffle;return}
         controller?.let { it.shuffleModeEnabled=!it.shuffleModeEnabled }; sync()
     }
     fun toggleRepeat() {
-        if(currentRecord?.isDemo==true){repeat=!repeat;return}
         controller?.let { it.repeatMode=if(it.repeatMode==Player.REPEAT_MODE_OFF) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF };sync()
     }
     fun toggleLike(record:Record) { if (record.remoteKind != null) rememberRemote(listOf(record)); liked=if(record.id in liked) liked-record.id else liked+record.id; prefs.edit().putStringSet("liked",liked).apply(); if (record.remoteKind != null) saveRemoteFavorites() }
@@ -1006,7 +971,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
             }.onFailure { ErrorReporter.report("artwork", "set_cover", it) }.getOrNull() }
             if(updated==null) {message="Couldn't load artwork.";return@launch}
             localRecords=localRecords.map { if(it.id==updated.id)updated else it }
-            if(selected.id==updated.id) selected=updated
+            if(selected?.id==updated.id) selected=updated
             if(currentRecord?.id==updated.id) {
                 currentRecord=updated
                 controller?.let { c ->

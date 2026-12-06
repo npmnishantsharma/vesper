@@ -15,18 +15,19 @@ import androidx.compose.ui.unit.dp
  * The glass controls themselves are composited afterwards, so glyphs stay sharp.
  */
 @Composable
-internal fun rememberGlassRefraction(nav: Rect?, mini: Rect?, header: Rect?, enabled: Boolean): RenderEffect? {
+internal fun rememberGlassRefraction(nav: Rect?, mini: Rect?, header: Rect?, drag: Rect?, enabled: Boolean): RenderEffect? {
     val density = LocalDensity.current
     val divergence = with(density) { 5.dp.toPx() }
     val blurRadius = with(density) { 28.dp.toPx() }
-    return remember(nav, mini, header, enabled, divergence, blurRadius) {
-        if (!enabled || Build.VERSION.SDK_INT < 33 || (nav == null && mini == null && header == null)) null
-        else runCatching { createGlassRefraction(nav, mini, header, divergence, blurRadius) }.getOrNull()
+    val dragRadius = with(density) { 24.dp.toPx() }
+    return remember(nav, mini, header, drag, enabled, divergence, blurRadius, dragRadius) {
+        if (!enabled || Build.VERSION.SDK_INT < 33 || (nav == null && mini == null && header == null && drag == null)) null
+        else runCatching { createGlassRefraction(nav, mini, header, drag, divergence, blurRadius, dragRadius) }.getOrNull()
     }
 }
 
 @RequiresApi(33)
-private fun createGlassRefraction(nav: Rect?, mini: Rect?, header: Rect?, divergence: Float, blurRadius: Float): RenderEffect {
+private fun createGlassRefraction(nav: Rect?, mini: Rect?, header: Rect?, drag: Rect?, divergence: Float, blurRadius: Float, dragRadius: Float): RenderEffect {
     val shader = android.graphics.RuntimeShader(GLASS_SHADER)
     fun setBounds(name: String, rect: Rect?) {
         shader.setFloatUniform(name, rect?.left ?: 0f, rect?.top ?: 0f,
@@ -35,6 +36,8 @@ private fun createGlassRefraction(nav: Rect?, mini: Rect?, header: Rect?, diverg
     setBounds("navRect", nav)
     setBounds("miniRect", mini)
     setBounds("headerRect", header)
+    setBounds("dragRect", drag)
+    shader.setFloatUniform("dragRadius", dragRadius)
     shader.setFloatUniform("divergence", divergence)
     // GPU blur first; the shader masks and refracts that blurred image. Composite it
     // onto an untouched copy of the feed so only the capsule interiors are frosted.
@@ -57,6 +60,8 @@ uniform shader feed;
 uniform float4 navRect;
 uniform float4 miniRect;
 uniform float4 headerRect;
+uniform float4 dragRect;
+uniform float dragRadius;
 uniform float divergence;
 
 float2 lens(float2 p, float4 b) {
@@ -86,12 +91,32 @@ float coverage(float2 p, float4 b) {
     return 1.0 - smoothstep(-1.0, 0.0, length(p - closest) - r);
 }
 
+float dragCoverage(float2 p) {
+    if (dragRect.z <= 0.0 || dragRect.w <= 0.0) return 0.0;
+    float r = min(dragRadius, min(dragRect.z, dragRect.w)*0.5);
+    float2 q = abs(p - dragRect.xy - dragRect.zw*0.5) - (dragRect.zw*0.5-r);
+    float d = length(max(q, float2(0.0))) + min(max(q.x,q.y),0.0) - r;
+    return 1.0-smoothstep(-1.0,0.0,d);
+}
+
+float2 dragLens(float2 p) {
+    if (dragRect.z <= 0.0 || dragRect.w <= 0.0) return p;
+    float r = min(dragRadius, min(dragRect.z, dragRect.w)*0.5);
+    float2 center=dragRect.xy+dragRect.zw*0.5;
+    float2 inner=max(dragRect.zw*0.5-r,float2(0.0));
+    float2 v=p-center-clamp(p-center,-inner,inner);
+    float d=length(v);
+    if(d<=0.001 || d>=r) return p;
+    return p+v/d*divergence*smoothstep(0.0,r,d)*smoothstep(0.0,1.5,r-d);
+}
+
 half4 main(float2 p) {
-    float mask = max(max(coverage(p, navRect), coverage(p, miniRect)), coverage(p, headerRect));
+    float mask = max(max(max(coverage(p, navRect), coverage(p, miniRect)), coverage(p, headerRect)),dragCoverage(p));
     if (mask <= 0.0) return half4(0.0);
     float2 q = lens(p, navRect);
     q = lens(q, miniRect);
     q = lens(q, headerRect);
+    q = dragLens(q);
     return feed.eval(q) * half(mask);
 }
 """

@@ -228,18 +228,3 @@ fun Eyebrow(text:String,color:Color=Accent) { Text(text,color=color,fontSize=10.
 fun Headline(text:String,size:Int=40,modifier:Modifier=Modifier) { Text(text,modifier,color=Ink,fontSize=size.sp,fontWeight=FontWeight.Light,letterSpacing=(-1.6).sp,lineHeight=(size+2).sp) }
 @Composable
 fun SourceBadge(source:Source) { Box(Modifier.size(40.dp).glass(20),contentAlignment=Alignment.Center){ProviderIcon(source,Modifier.size(22.dp))} }
-@Composable
-fun SourceRail(source:Source,onSource:(Source)->Unit) {
-    val list=listOf(Source.SPOTIFY,Source.YOUTUBE,Source.BOTH)
-    val offset by animateDpAsState((list.indexOf(source).coerceAtLeast(0)*44).dp, spring(dampingRatio=.76f, stiffness=Spring.StiffnessLow),label="source lens")
-    Box(Modifier.width(132.dp).height(40.dp).glass(20)) {
-        Box(Modifier.offset(x=offset).padding(3.dp).width(38.dp).fillMaxHeight().glass(19,1.6f))
-        Row(Modifier.fillMaxSize()) {
-            list.forEach { s ->
-                Box(Modifier.width(44.dp).fillMaxHeight().semantics { selected=source==s; contentDescription=s.label }.clickable(role=Role.Tab){onSource(s)},contentAlignment=Alignment.Center) {
-                    ProviderIcon(s,Modifier.size(if(s==Source.BOTH)34.dp else 21.dp),if(source==s)Ink else Ink.copy(alpha=.55f))
-                }
-            }
-        }
-    }
-}

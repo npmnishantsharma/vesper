@@ -12,6 +12,9 @@ import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.Spring
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.zIndex
 import androidx.activity.compose.BackHandler
@@ -22,6 +25,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.*
@@ -47,7 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 private val gutter = 20.dp
-private fun Record.kindLabel() = if (isDemo) "Preview" else when(remoteKind) {
+private fun Record.kindLabel() = when(remoteKind) {
     YouTubeKind.SONG -> "Song"
     YouTubeKind.ARTIST -> "Artist"
     YouTubeKind.PLAYLIST -> "Playlist"
@@ -56,8 +60,9 @@ private fun Record.kindLabel() = if (isDemo) "Preview" else when(remoteKind) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, bottomClearance: Dp,
-    editing: Boolean, onEditingChange: (Boolean) -> Unit) {
+internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, bottomClearance: Dp, topClearance: Dp,
+    editing: Boolean, onEditingChange: (Boolean) -> Unit,
+    onDragOverlay: (HomeDragOverlay?) -> Unit) {
     var retry by remember { mutableIntStateOf(0) }
     var handledRetry by remember { mutableIntStateOf(0) }
     var refreshing by remember { mutableStateOf(false) }
@@ -76,6 +81,8 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
     var menuPosition by remember { mutableStateOf(Offset.Zero) }
     var dragKey by remember { mutableStateOf<String?>(null) }
     var dragTop by remember { mutableFloatStateOf(0f) }
+    var dragHeight by remember { mutableIntStateOf(0) }
+    var viewportBounds by remember { mutableStateOf(Rect.Zero) }
     var dragFinger by remember { mutableFloatStateOf(0f) }
     var dragDirection by remember { mutableIntStateOf(0) }
     var expectedIndex by remember { mutableIntStateOf(-1) }
@@ -124,10 +131,6 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
                     add(YouTubeSection("Moods and genres", emptyList(), subtitle = "Browse by sound",
                         layout = HomeLayout.GRID, destinations = page.moodsAndGenres))
             }
-        }
-        if (m.source == Source.SPOTIFY || m.source == Source.BOTH) {
-            val demos = m.demos.filter { it.source == Source.SPOTIFY }
-            if (demos.isNotEmpty()) add(YouTubeSection("Record room previews", demos, subtitle = "Sample catalog", layout = HomeLayout.CAROUSEL))
         }
         val saved = m.records.filter { it.id in m.liked }
         if (saved.isNotEmpty()) add(YouTubeSection("Your collection", saved, layout = HomeLayout.GRID))
@@ -190,6 +193,7 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
         val key = (hit?.key as? String)?.removePrefix("shelf:")
         if (hit != null && key != null) {
             dragTop = topOf(hit)
+            dragHeight = hit.size
             dragFinger = point.y
             expectedIndex = -1
         }
@@ -232,6 +236,17 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
             } else latestMove(dragDirection)
         }
     }
+    val latestOverlayCallback by rememberUpdatedState(onDragOverlay)
+    val liftedSection = dragKey?.let(byKey::get)
+    val lifted = if (editing && liftedSection != null && dragHeight > 0 && viewportBounds.width > 0f) {
+        val chosen = options.layouts[liftedSection.homeKey()] ?: HomeLayout.AUTO
+        HomeDragOverlay(liftedSection, if (chosen == HomeLayout.AUTO) liftedSection.layout else chosen,
+            options.compact, options.showSubtitles, options.showPlayButtons,
+            Rect(viewportBounds.left, viewportBounds.top + dragTop, viewportBounds.right,
+                viewportBounds.top + dragTop + dragHeight))
+    } else null
+    SideEffect { latestOverlayCallback(lifted) }
+    DisposableEffect(Unit) { onDispose { latestOverlayCallback(null) } }
     BoxWithConstraints(Modifier.fillMaxSize()) {
     val menuWidth = minOf(310.dp, maxWidth - 24.dp)
     val menuX = with(density) { menuPosition.x.toDp() - menuWidth / 2 }
@@ -240,7 +255,10 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
     val menuHeight = minOf(380.dp, usableHeight)
     val menuY = (with(density) { menuPosition.y.toDp() } - 24.dp)
         .coerceIn(8.dp, (usableHeight - menuHeight + 8.dp).coerceAtLeast(8.dp))
-    Box(Modifier.fillMaxSize().homeShelfGesture(
+    Box(Modifier.fillMaxSize().onGloballyPositioned {
+        val origin = it.positionInRoot()
+        viewportBounds = Rect(origin.x,origin.y,origin.x+it.size.width,origin.y+it.size.height)
+    }.homeShelfGesture(
         editing = editing,
         onHold = { latestHold(it) },
         onDrag = { key, point -> latestDrag(key, point) },
@@ -248,7 +266,7 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
     ).pullToRefresh(isRefreshing = refreshing, state = refreshState,
         enabled = !editing && m.includesYouTube, onRefresh = { requestRefresh() })) {
     LazyColumn(Modifier.fillMaxSize(), state = state,
-        contentPadding = PaddingValues(top = 72.dp, bottom = 24.dp + bottomClearance + if (editing) 60.dp else 0.dp),
+        contentPadding = PaddingValues(top = topClearance + 8.dp, bottom = 24.dp + bottomClearance + if (editing) 60.dp else 0.dp),
         verticalArrangement = Arrangement.spacedBy(if (options.compact) 18.dp else 28.dp)) {
         if (m.includesYouTube && m.remoteHomeLoading && !refreshing) item(key = "home-loading") {
             LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = gutter), color = Accent)
@@ -267,12 +285,11 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
             val offset = if (dragging) state.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "shelf:$key" }
                 ?.let { dragTop - topOf(it) } ?: 0f else 0f
             val translation by animateFloatAsState(offset, if (dragging) snap() else spring(stiffness = Spring.StiffnessMediumLow), label = "shelf position")
-            val lift by animateFloatAsState(if (dragging) 1.025f else 1f, spring(), label = "shelf lift")
+            val outline by animateFloatAsState(if (editing) .88f else 0f, label = "widget outline")
             Box(Modifier.fillMaxWidth()
                 .animateItem(placementSpec = if (dragging) null else spring(dampingRatio = .82f, stiffness = Spring.StiffnessMediumLow))
                 .zIndex(if (dragging) 2f else if (menuKey == key) 1f else 0f)
-                .graphicsLayer { translationY = translation; scaleX = lift; scaleY = lift }
-                .then(if (dragging) Modifier.frostedChrome(24, false) else Modifier)
+                .graphicsLayer { translationY = translation; alpha = if(dragging && lifted != null) 0f else 1f }
                 .semantics { onLongClick(if (editing) "Change shelf layout" else "Enter Home edit mode") {
                     if (editing) {
                         menuKey = key
@@ -284,6 +301,9 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
                     HomeShelf(section, if (chosen == HomeLayout.AUTO) section.layout else chosen, options.compact, m, about,
                         options.showSubtitles, options.showPlayButtons)
                 }
+                // Draw-only outline, so entering customization never resizes the original shelf.
+                if (outline > 0f) Box(Modifier.matchParentSize().padding(horizontal=8.dp)
+                    .border(1.4.dp,Color.White.copy(alpha=outline),RoundedCornerShape(24.dp)))
             }
         }
         if (visible.isEmpty() && !m.remoteHomeLoading) item(key = "home-empty") {
@@ -307,7 +327,7 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
     if (!editing && m.includesYouTube) {
         PullToRefreshDefaults.Indicator(
             state = refreshState, isRefreshing = refreshing,
-            modifier = Modifier.align(Alignment.TopCenter).padding(top=64.dp),
+            modifier = Modifier.align(Alignment.TopCenter).padding(top=topClearance),
             containerColor = Night.copy(alpha = .92f), color = Accent
         )
     }
@@ -502,6 +522,23 @@ private fun WidgetArtworkPreview(section: YouTubeSection, layout: HomeLayout) {
     }
 }
 
+internal data class HomeDragOverlay(
+    val section: YouTubeSection, val layout: HomeLayout, val compact: Boolean,
+    val subtitles: Boolean, val playButtons: Boolean, val bounds: Rect
+)
+
+@Composable
+internal fun LiftedHomeShelf(item: HomeDragOverlay, m: RoomModel, backdropBlurred: Boolean, modifier: Modifier = Modifier) {
+    Box(modifier.clearAndSetSemantics {}) {
+        Box(Modifier.matchParentSize().padding(horizontal=8.dp)
+            .shadow(12.dp,RoundedCornerShape(24.dp),clip=false)
+            .frostedChrome(24,backdropBlurred))
+        HomeShelf(item.section,item.layout,item.compact,m,{},item.subtitles,item.playButtons)
+        Box(Modifier.matchParentSize().padding(horizontal=8.dp)
+            .border(1.6.dp,Color.White,RoundedCornerShape(24.dp)))
+    }
+}
+
 @Composable
 private fun HomeShelf(section: YouTubeSection, layout: HomeLayout, compact: Boolean, m: RoomModel, about: () -> Unit, showSubtitles: Boolean, showPlayButtons: Boolean) {
     val records = section.records
@@ -615,11 +652,11 @@ private fun HomeDestination(mood: YouTubeMoodGenre, m: RoomModel, modifier: Modi
 }
 
 @Composable
-internal fun BrowseScreen(m: RoomModel, state: LazyListState, bottomClearance: Dp) {
+internal fun BrowseScreen(m: RoomModel, state: LazyListState, bottomClearance: Dp, topClearance: Dp) {
     val page = m.remoteBrowse
     LazyColumn(
         Modifier.fillMaxSize().padding(horizontal = gutter), state=state,
-        contentPadding = PaddingValues(top = 76.dp, bottom = 28.dp + bottomClearance),
+        contentPadding = PaddingValues(top = topClearance + 12.dp, bottom = 28.dp + bottomClearance),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {

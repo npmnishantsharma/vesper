@@ -1,5 +1,3 @@
-import java.util.Base64
-
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
@@ -45,26 +43,3 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }
-
-// Decode the exact six original artwork images from the untouched design demo.
-// This is a build-time asset conversion only; the Android app never runs HTML.
-val generatedArtwork = layout.buildDirectory.dir("generated/afterglowArtwork")
-val prototypeHtml = rootProject.layout.projectDirectory.file("html-demos/Afterglow-Album-Handoff.html")
-val extractPrototypeArtwork by tasks.registering {
-    inputs.file(prototypeHtml)
-    outputs.dir(generatedArtwork)
-    doLast {
-        val source = prototypeHtml.asFile.readText()
-        val block = Regex("""const embeddedArtwork = \[(.*?)\];""", RegexOption.DOT_MATCHES_ALL)
-            .find(source)?.groupValues?.get(1) ?: error("Embedded artwork not found in prototype")
-        val images = Regex("""data:image/png;base64,([A-Za-z0-9+/=]+)""").findAll(block).toList()
-        val names = listOf("slow_burn","soft_focus","blue_hour","golden","gravity","city_lights")
-        require(images.size == names.size) { "Expected six prototype covers, got ${images.size}" }
-        val drawable = generatedArtwork.get().dir("drawable-nodpi").asFile.apply { mkdirs() }
-        names.zip(images).forEach { (name, image) ->
-            drawable.resolve("$name.png").writeBytes(Base64.getDecoder().decode(image.groupValues[1]))
-        }
-    }
-}
-android.sourceSets.getByName("main").res.srcDir(generatedArtwork.get().asFile)
-tasks.named("preBuild").configure { dependsOn(extractPrototypeArtwork) }
