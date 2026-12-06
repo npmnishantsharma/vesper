@@ -385,7 +385,7 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
         Column(Modifier.offset(x = menuX, y = menuY).width(menuWidth).heightIn(max = menuHeight)
             .shadow(12.dp, RoundedCornerShape(24.dp), clip = false).frostedChrome(24, false)
             .verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(selected.title, color = Ink, fontWeight = FontWeight.SemiBold, maxLines = 2, modifier = Modifier.padding(8.dp))
+            Text(selected.title, color = Ink, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(8.dp))
             Text("Choose layout", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 8.dp))
             HomeLayout.entries.chunked(2).forEach { pair ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -422,7 +422,7 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
                 LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(available, key = { it.homeKey() }) { section ->
                         Column(Modifier.fillMaxWidth().glass(16).padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(section.title, color = Ink)
+                            Text(section.title, color = Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             WidgetArtworkPreview(section, options.layouts[section.homeKey()] ?: HomeLayout.AUTO)
                             TextButton(onClick = { update(options.addWidget(keys, section.homeKey(), options.layouts[section.homeKey()] ?: HomeLayout.AUTO)); picker = false }) {
                                 Text("+ Add", color = Accent)
@@ -533,7 +533,7 @@ private fun WidgetArtworkPreview(section: YouTubeSection, layout: HomeLayout) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             section.destinations.take(3).forEach { item ->
                 Box(Modifier.weight(1f).height(54.dp).glass(12).padding(6.dp), contentAlignment = Alignment.Center) {
-                    Text(item.title, color = Ink, fontSize = 11.sp, maxLines = 2)
+                    Text(item.title, color = Ink, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -603,8 +603,10 @@ private fun HomeShelf(section: YouTubeSection, layout: HomeLayout, compact: Bool
         Row(Modifier.padding(horizontal = gutter).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(section.title, color = Ink, fontSize = if (compact) 21.sp else 24.sp,
-                    fontWeight = FontWeight.Medium, letterSpacing = (-.5).sp)
-                if (showSubtitles && section.subtitle.isNotBlank()) Text(section.subtitle, color = Muted, fontSize = 12.sp, maxLines = 2)
+                    fontWeight = FontWeight.Medium, letterSpacing = (-.5).sp, maxLines = 1,
+                    minLines = 1, overflow = TextOverflow.Ellipsis)
+                if (showSubtitles && section.subtitle.isNotBlank()) Text(section.subtitle, color = Muted, fontSize = 12.sp,
+                    maxLines = 1, minLines = 1, overflow = TextOverflow.Ellipsis)
             }
             section.more?.let { endpoint ->
                 TextButton(onClick = { m.openBrowse(endpoint, section.title) }) { Text("More", color = Ink) }
@@ -613,7 +615,10 @@ private fun HomeShelf(section: YouTubeSection, layout: HomeLayout, compact: Bool
         if (records.isNotEmpty()) when (actual) {
             HomeLayout.LIST -> LazyRow(state=recordScroll,contentPadding = PaddingValues(horizontal = gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(records.chunked(if (compact) 5 else 4)) { group ->
-                    Column(Modifier.width(if (compact) 260.dp else 302.dp).glass(18).padding(8.dp)) {
+                    // Keep even the final partial page as tall as the other pages.
+                    val rows = minOf(records.size, if (compact) 5 else 4)
+                    val pageHeight = (if (compact) 57.dp else 68.dp) * rows + 16.dp
+                    Column(Modifier.width(if (compact) 260.dp else 302.dp).height(pageHeight).glass(18).padding(8.dp)) {
                         group.forEach { HomeShelfRow(it, compact, m, showSubtitles, showPlayButtons) }
                     }
                 }
@@ -670,15 +675,22 @@ private fun HomeShelf(section: YouTubeSection, layout: HomeLayout, compact: Bool
 private fun HomeShelfCard(r: Record, m: RoomModel, modifier: Modifier, compact: Boolean, showSubtitles: Boolean, showPlayButtons: Boolean, wide: Boolean = false) {
     Column(modifier.clickable { m.open(r) }) {
         val artist = r.remoteKind == YouTubeKind.ARTIST
-        Box(Modifier.fillMaxWidth().aspectRatio(if (wide && !artist) 1.65f else 1f).clip(if (artist) CircleShape else RoundedCornerShape(16.dp))) {
-            Cover(r, Modifier.matchParentSize(), r.title)
-            if (!artist && showPlayButtons) GlassIcon(RecordIcons.Play, "Play " + r.title,
-                Modifier.align(Alignment.BottomEnd).padding(6.dp), size = if (compact) 34 else 40) { m.play(r) }
+        // Use one artwork height for all cards in the current layout, even mixed artist/album shelves.
+        Box(Modifier.fillMaxWidth().aspectRatio(if (wide) 1.65f else 1f), contentAlignment = Alignment.Center) {
+            if (artist) {
+                Cover(r, Modifier.fillMaxHeight().aspectRatio(1f).clip(CircleShape), r.title)
+            } else {
+                Cover(r, Modifier.matchParentSize().clip(RoundedCornerShape(16.dp)), r.title)
+                if (showPlayButtons) GlassIcon(RecordIcons.Play, "Play " + r.title,
+                    Modifier.align(Alignment.BottomEnd).padding(6.dp), size = if (compact) 34 else 40) { m.play(r) }
+            }
         }
         Spacer(Modifier.height(6.dp))
-        Text(r.title, color = Ink, fontSize = if (compact) 12.sp else 14.sp, fontWeight = FontWeight.Medium,
-            maxLines = 2, overflow = TextOverflow.Ellipsis)
-        if (showSubtitles) Text(r.artist, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        // Fixed line slots prevent long or missing metadata from moving neighboring content.
+        Text(r.title, Modifier.fillMaxWidth(), color = Ink, fontSize = if (compact) 12.sp else 14.sp,
+            fontWeight = FontWeight.Medium, maxLines = 1, minLines = 1, overflow = TextOverflow.Ellipsis)
+        if (showSubtitles) Text(r.artist, Modifier.fillMaxWidth(), color = Muted, fontSize = 11.sp,
+            maxLines = 1, minLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -701,7 +713,8 @@ private fun HomeShelfRow(r: Record, compact: Boolean, m: RoomModel, showSubtitle
 private fun HomeDestination(mood: YouTubeMoodGenre, m: RoomModel, modifier: Modifier) {
     Row(modifier.height(70.dp).glass(18).clickable { m.openBrowse(mood.endpoint, mood.title) }.padding(12.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Text(mood.title, Modifier.weight(1f), color = Ink, fontWeight = FontWeight.Medium, maxLines = 2)
+        Text(mood.title, Modifier.weight(1f), color = Ink, fontWeight = FontWeight.Medium,
+            maxLines = 2, overflow = TextOverflow.Ellipsis)
         Icon(RecordIcons.Chevron, null, tint = Muted, modifier = Modifier.size(18.dp))
     }
 }
@@ -768,7 +781,7 @@ private fun Spotlight(r:Record,m:RoomModel,about:()->Unit) {
         Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(18.dp)) {
             Eyebrow("IN THE SPOTLIGHT",Ink)
             Spacer(Modifier.height(4.dp))
-            Text(r.title,color=Ink,fontSize=30.sp,lineHeight=32.sp,fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis)
+            Text(r.title,color=Ink,fontSize=30.sp,lineHeight=32.sp,fontWeight=FontWeight.SemiBold,maxLines=1,minLines=1,overflow=TextOverflow.Ellipsis)
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment=Alignment.CenterVertically) {
                 Text(r.artist,Modifier.weight(1f),color=Ink.copy(alpha=.85f),fontSize=14.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
