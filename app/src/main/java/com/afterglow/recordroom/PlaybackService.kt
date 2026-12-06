@@ -33,10 +33,11 @@ object AudioPulse {
 }
 
 @UnstableApi
-private class PulseProcessor : BaseAudioProcessor() {
+internal class PulseProcessor : BaseAudioProcessor() {
     private var low = 0f
     private var baseline = .02f
     private var envelope = 0f
+    private var scratch: ByteBuffer = ByteBuffer.allocate(0)
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         return if (inputAudioFormat.encoding == C.ENCODING_PCM_16BIT) inputAudioFormat
@@ -44,7 +45,22 @@ private class PulseProcessor : BaseAudioProcessor() {
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
-        val read = inputBuffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+        val byteCount = inputBuffer.remaining()
+        if (byteCount == 0) return
+
+        // Media3 may hand back the exact ByteBuffer instance returned by getOutput(). Because
+        // replaceOutputBuffer() clears and reuses BaseAudioProcessor's internal buffer, writing
+        // inputBuffer straight into it throws "The source buffer is this buffer" when both
+        // references point to that same buffer. Stage through a private scratch buffer that is
+        // never exposed via getOutput() so reading and forwarding are always alias-safe.
+        if (scratch.capacity() < byteCount) {
+            scratch = ByteBuffer.allocateDirect(byteCount).order(ByteOrder.nativeOrder())
+        } else {
+            scratch.clear()
+        }
+        scratch.put(inputBuffer).flip()
+
+        val read = scratch.duplicate().order(ByteOrder.nativeOrder())
         var total = 0.0
         var bassTotal = 0.0
         var n = 0
@@ -65,11 +81,22 @@ private class PulseProcessor : BaseAudioProcessor() {
             AudioPulse.bass = (b * 7f).coerceIn(0f, 1f)
             AudioPulse.beat = envelope
         }
-        replaceOutputBuffer(inputBuffer.remaining()).put(inputBuffer).flip()
+        replaceOutputBuffer(byteCount).put(scratch).flip()
     }
 
-    override fun onFlush() { low = 0f; baseline = .02f; envelope = 0f; AudioPulse.energy = 0f; AudioPulse.beat = 0f }
-    override fun onReset() { onFlush() }
+    override fun onFlush() {
+        low = 0f
+        baseline = .02f
+        envelope = 0f
+        AudioPulse.energy = 0f
+        AudioPulse.bass = 0f
+        AudioPulse.beat = 0f
+    }
+
+    override fun onReset() {
+        onFlush()
+        scratch = ByteBuffer.allocate(0)
+    }
 }
 
 @UnstableApi
