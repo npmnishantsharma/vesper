@@ -161,6 +161,13 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit) {
                 }
             }
         }
+        if(m.includesYouTube && m.homeContinuation != null) item {
+            Box(Modifier.fillMaxWidth().padding(horizontal=gutter),contentAlignment=Alignment.Center) {
+                TextButton(onClick=m::loadMoreHome, enabled=!m.homeMoreLoading, modifier=Modifier.fillMaxWidth().glass(18)) {
+                    Text(if(m.homeMoreLoading) "Loading more…" else "Load more from YouTube Music", color=Ink, fontSize=13.sp)
+                }
+            }
+        }
         if(demos.isNotEmpty()) item { ArtworkRail("Record room previews","Spotify • sample catalog",demos,m) }
         if(demos.isNotEmpty()) item {
             Column(Modifier.padding(horizontal=gutter)) {

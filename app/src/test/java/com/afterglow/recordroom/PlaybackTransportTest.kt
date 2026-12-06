@@ -89,7 +89,9 @@ class PlaybackTransportTest {
         assertTrue(canReprepareMedia(MediaHttpFailure(410)))
         assertTrue(canReprepareMedia(MediaHttpFailure(503)))
         assertTrue(canReprepareMedia(MediaTransientFailure()))
-        assertFalse(canReprepareMedia(MediaHttpFailure(403)))
+        assertTrue(canReprepareMedia(MediaHttpFailure(403)))
+        assertFalse(canReprepareMedia(MediaHttpFailure(401)))
+        assertFalse(canReprepareMedia(MediaHttpFailure(404)))
         assertFalse(canReprepareMedia(RemoteAudioUnavailable("Not available")))
         assertFalse(canReprepareMedia(IOException("Unknown SABR protocol rejection")))
     }

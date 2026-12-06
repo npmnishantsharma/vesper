@@ -124,6 +124,8 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     var remoteHome by mutableStateOf(emptyList<Record>()); private set
     var remoteHomeLoading by mutableStateOf(false); private set
     var remoteHomeError by mutableStateOf<String?>(null); private set
+    var homeContinuation by mutableStateOf<String?>(null); private set
+    var homeMoreLoading by mutableStateOf(false); private set
     var remoteExplore by mutableStateOf<YouTubeExplorePage?>(null); private set
     var remoteExploreLoading by mutableStateOf(false); private set
     var remoteExploreError by mutableStateOf<String?>(null); private set
@@ -195,6 +197,8 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         remoteHome = emptyList()
         remoteHomeLoading = false
         remoteHomeError = null
+        homeContinuation = null
+        homeMoreLoading = false
         remoteExplore = null
         remoteExploreLoading = false
         remoteExploreError = null
@@ -263,6 +267,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         val cached = homeCache.peek(Unit)
         if (cached != null) {
             remoteHome = cached.value.records
+            homeContinuation = cached.value.continuation
             rememberRemote(cached.value.records)
             if (cached.fresh && !force) {
                 remoteHomeLoading = false
@@ -276,6 +281,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
             val result = homeCache.get(Unit, force) { youtube.home() }
             if (generation == homeGeneration) {
                 remoteHome = result.records
+                homeContinuation = result.continuation
                 rememberRemote(result.records)
                 prefetchHome(result.records)
             }
@@ -284,6 +290,32 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
             ErrorReporter.report("catalog", "home", error)
             if (generation == homeGeneration && remoteHome.isEmpty()) remoteHomeError = error.message ?: "YouTube Music is unavailable."
         } finally { if (generation == homeGeneration) remoteHomeLoading = false }
+    }
+
+    fun loadMoreHome() {
+        val token = homeContinuation ?: return
+        if (homeMoreLoading || remoteHomeLoading || !includesYouTube) return
+        val generation = homeGeneration
+        val revision = youtubeAccountRevision
+        homeMoreLoading = true
+        remoteHomeError = null
+        viewModelScope.launch {
+            try {
+                val page = youtube.homeContinuation(token)
+                if (generation == homeGeneration && revision == youtubeAccountRevision) {
+                    val merged = (remoteHome + page.records).distinctBy { it.id }
+                    remoteHome = merged
+                    homeContinuation = page.continuation?.takeUnless { it == token }
+                    val cachedSections = homeCache.peek(Unit)?.value?.sections.orEmpty()
+                    homeCache.put(Unit, YouTubePage(merged, homeContinuation, cachedSections + page.sections))
+                    rememberRemote(page.records)
+                }
+            } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+            catch (error: Exception) {
+                ErrorReporter.report("catalog", "home_pagination", error)
+                if (generation == homeGeneration) remoteHomeError = error.message ?: "Could not load more from YouTube Music."
+            } finally { if (generation == homeGeneration) homeMoreLoading = false }
+        }
     }
 
     suspend fun loadRemoteExplore(force: Boolean = false) {

@@ -132,7 +132,7 @@ private class RemoteMediaSource(
             }
             AudioTransport.RANGED -> DataSource.Factory {
                 val id = requireNotNull(item.localConfiguration?.uri?.lastPathSegment)
-                RangeAudioSource(http, stream) { cache.resolve(id) }
+                RangeAudioSource(http, stream, { cache.resolve(id) }, { cache.invalidate(id) })
             }
             else -> DataSource.Factory {
                 val id = requireNotNull(item.localConfiguration?.uri?.lastPathSegment)
@@ -141,13 +141,28 @@ private class RemoteMediaSource(
                     private var delegate: ValidatedHttpSource? = null
                     private val listeners = mutableListOf<TransferListener>()
                     override fun addTransferListener(listener: TransferListener) { listeners.add(listener); delegate?.addTransferListener(listener) }
+                    private var refreshedOnReject = false
                     override fun open(spec: DataSpec): Long {
-                        val current = cache.resolve(id)
+                        var current = cache.resolve(id)
                         if (!sameAudioFormat(stream, current)) throw RemoteAudioUnavailable("The audio transport changed. Retry playback.")
                         val source = ValidatedHttpSource(http.createDataSource(), current.headers, false)
                         delegate = source
                         listeners.forEach(source::addTransferListener)
-                        return source.open(spec.withUri(Uri.parse(current.url)))
+                        return try {
+                            source.open(spec.withUri(Uri.parse(current.url)))
+                        } catch (e: MediaHttpFailure) {
+                            if (refreshedOnReject || (e.status != 403 && e.status != 410)) throw e
+                            refreshedOnReject = true
+                            debugPlayback("media_inline_refresh_" + e.status)
+                            source.close()
+                            cache.invalidate(id)
+                            current = cache.resolve(id)
+                            if (!sameAudioFormat(stream, current)) throw RemoteAudioUnavailable("The audio transport changed. Retry playback.")
+                            val retry = ValidatedHttpSource(http.createDataSource(), current.headers, false)
+                            delegate = retry
+                            listeners.forEach(retry::addTransferListener)
+                            retry.open(spec.withUri(Uri.parse(current.url)))
+                        }
                     }
                     override fun read(buffer: ByteArray, offset: Int, length: Int) = checkNotNull(delegate).read(buffer, offset, length)
                     override fun getUri() = item.localConfiguration?.uri
@@ -160,7 +175,10 @@ private class RemoteMediaSource(
             .setContinueLoadingCheckIntervalBytes(65_536)
             .setLoadErrorHandlingPolicy(policy)
         drmProvider?.let { factory.setDrmSessionManagerProvider(it) }
-        return factory.createMediaSource(item)
+        val progressiveItem = stream.mimeType?.takeIf { it.isNotBlank() }?.let { mime ->
+            item.buildUpon().setMimeType(mime.substringBefore(';').trim()).build()
+        } ?: item
+        return factory.createMediaSource(progressiveItem)
     }
 
     override fun maybeThrowSourceInfoRefreshError() {
@@ -236,13 +254,15 @@ internal class MediaHttpFailure(val status: Int) : IOException("Media server HTT
 private class RangeAudioSource(
     private val factory: DataSource.Factory,
     private val stream: RemoteAudioStream,
-    private val refresh: () -> RemoteAudioStream
+    private val refresh: () -> RemoteAudioStream,
+    private val invalidate: () -> Unit = {}
 ) : BaseDataSource(true) {
     private var spec: DataSpec? = null
     private var upstream: DataSource? = null
     private var position = 0L
     private var remaining = 0L
     private var chunkRemaining = 0L
+    private var refreshedOnReject = false
     override fun open(dataSpec: DataSpec): Long {
         transferInitializing(dataSpec)
         val size = requireNotNull(stream.contentLength)
@@ -256,16 +276,7 @@ private class RangeAudioSource(
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
         if (remaining == 0L) return C.RESULT_END_OF_INPUT
-        if (chunkRemaining == 0L) {
-            upstream?.close()
-            val current = refresh()
-            if (!sameAudioFormat(stream, current)) throw RemoteAudioUnavailable("The audio transport changed. Retry playback.")
-            upstream = ValidatedHttpSource(factory.createDataSource(), current.headers, false)
-            chunkRemaining = min(remaining, current.rangeChunkSize.coerceIn(1L, 1_048_576L))
-            val range = requireNotNull(spec).buildUpon().setUri(current.url)
-                .setPosition(position).setLength(chunkRemaining).build()
-            upstream!!.open(range)
-        }
+        if (chunkRemaining == 0L) openChunk(allowRefresh = true)
         val count = upstream!!.read(buffer, offset, min(length.toLong(), chunkRemaining).toInt())
         if (count == C.RESULT_END_OF_INPUT) throw IOException("Media range ended early.")
         position += count
@@ -273,6 +284,27 @@ private class RangeAudioSource(
         chunkRemaining -= count
         if (count > 0) bytesTransferred(count)
         return count
+    }
+    private fun openChunk(allowRefresh: Boolean) {
+        upstream?.close()
+        val current = refresh()
+        if (!sameAudioFormat(stream, current)) throw RemoteAudioUnavailable("The audio transport changed. Retry playback.")
+        val source = ValidatedHttpSource(factory.createDataSource(), current.headers, false)
+        upstream = source
+        val chunk = min(remaining, current.rangeChunkSize.coerceIn(1L, 1_048_576L))
+        val range = requireNotNull(spec).buildUpon().setUri(current.url)
+            .setPosition(position).setLength(chunk).build()
+        try {
+            source.open(range)
+            chunkRemaining = chunk
+        } catch (e: MediaHttpFailure) {
+            if (!allowRefresh || refreshedOnReject || (e.status != 403 && e.status != 410)) throw e
+            refreshedOnReject = true
+            debugPlayback("range_inline_refresh_" + e.status)
+            source.close()
+            invalidate()
+            openChunk(allowRefresh = false)
+        }
     }
     override fun getUri(): Uri? = spec?.uri
     override fun close() {

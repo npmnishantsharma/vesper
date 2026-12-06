@@ -207,10 +207,14 @@ class InnerTubeClient(context: Context) {
         val ctx = JSONObject().put("client", JSONObject().apply {
             put("clientName", "WEB_REMIX")
             put("clientVersion", client.version)
+            put("userAgent", agent)
             put("hl", language)
             put("gl", country)
             visitor?.let { put("visitorData", it) }
         })
+        accountContext?.dataSyncId?.takeIf { it.isNotBlank() }?.let {
+            ctx.put("user", JSONObject().put("onBehalfOfUser", it))
+        }
         val url = buildString {
             append("$origin/youtubei/v1/$endpoint?prettyPrint=false")
             client.key?.let { append("&key=").append(encode(it)) }
@@ -220,8 +224,11 @@ class InnerTubeClient(context: Context) {
                 if (endpoint == "browse") append("&type=next")
             }
         }
+        val overrideClient = contextOverride?.optJSONObject("client")
+        val requestVersion = overrideClient?.optString("clientVersion")?.takeIf { it.isNotBlank() } ?: client.version
+        val requestClientId = if (overrideClient?.optString("clientName") == "WEB") "1" else "67"
         val headers = mutableMapOf(
-            "X-YouTube-Client-Name" to "67", "X-YouTube-Client-Version" to client.version,
+            "X-YouTube-Client-Name" to requestClientId, "X-YouTube-Client-Version" to requestVersion,
             "X-Goog-Api-Format-Version" to "1", "Origin" to origin, "Referer" to "$origin/"
         )
         visitor?.let { headers["X-Goog-Visitor-Id"] = it }
@@ -276,23 +283,16 @@ class InnerTubeClient(context: Context) {
         parseSuggestions(post("music/get_search_suggestions", JSONObject().put("input", input.take(200))))
     }
     suspend fun home(): YouTubePage = withContext(Dispatchers.IO) {
+        // Render page 0 immediately (~0.25s) instead of draining the infinite feed before first paint.
         val doc = browseDocument("FEmusic_home")
-        val records = parseRecords(doc).toMutableList()
-        val sections = parseSections(doc).toMutableList()
-        var continuation = continuationOf(doc)
-        val seen = mutableSetOf<String>()
-        while (continuation != null && seen.size < 100) {
-            val token = continuation ?: break
-            if (!seen.add(token)) break
-            val next = browseDocument(continuation = token)
-            records += parseRecords(next)
-            sections += parseSections(next)
-            continuation = continuationOf(next)
-        }
-        YouTubePage(records.distinctBy { it.id }, continuation, sections)
+        YouTubePage(parseRecords(doc).distinctBy { it.id }, continuationOf(doc), parseSections(doc))
+    }
+    suspend fun homeContinuation(continuation: String): YouTubePage = withContext(Dispatchers.IO) {
+        val doc = browseDocument(continuation = continuation)
+        YouTubePage(parseRecords(doc).distinctBy { it.id }, continuationOf(doc), parseSections(doc))
     }
     suspend fun explore(kind: YouTubeKind?, continuation: String? = null): YouTubePage = withContext(Dispatchers.IO) {
-        val doc = if (continuation == null) browseDocument(if (kind == YouTubeKind.ALBUM) "FEmusic_new_releases_albums" else "FEmusic_home")
+        val doc = if (continuation == null) browseDocument(if (kind == YouTubeKind.ALBUM) "FEmusic_new_releases_albums" else "FEmusic_explore")
                   else browseDocument(continuation = continuation)
         YouTubePage(parseRecords(doc).filter { kind == null || it.remoteKind == kind }, continuationOf(doc))
     }
@@ -448,7 +448,7 @@ class InnerTubeClient(context: Context) {
         val client = publicProfile()
         val context = JSONObject().put("client", JSONObject().apply {
             put("clientName", "WEB")
-            put("clientVersion", client.version)
+            put("clientVersion", com.metrolist.innertubex.models.YouTubeClient.WEB.clientVersion)
             put("hl", language)
             put("gl", country)
             client.visitor?.let { put("visitorData", it) }
@@ -474,68 +474,35 @@ class InnerTubeClient(context: Context) {
             }
         }.visitor
     }
-    private data class PlayerClient(
-        val name: String,
-        val version: String,
-        val apiKey: String,
-        val userAgent: String,
-        val osVersion: String? = null,
-        val embedded: Boolean = false
-    )
-    private data class AudioOptions(
-        val formats: List<DirectAudioFormat>,
-        val protectedAudioCount: Int,
-        val ttlSeconds: Long
-    )
+    internal fun currentVisitorData(): String? = profile?.visitor ?: prefs.getString("visitor", null)
 
-    private fun playerDocument(videoId: String, playerClient: PlayerClient? = null): JSONObject {
+    /** Anonymous native player request (iOS 2AMB / iOS Producer). Never sends account credentials. */
+    internal fun nativePlayerDocument(
+        spec: com.metrolist.innertubex.models.YouTubeClient,
+        videoId: String,
+        params: String? = null
+    ): JSONObject {
         if (!videoId.matches(Regex("[A-Za-z0-9_-]{11}"))) throw RemoteAudioUnavailable("Invalid track ID.")
-        if (playerClient == null) {
-            return post("player", JSONObject().put("videoId", videoId)
-                .put("playbackContext", JSONObject().put("contentPlaybackContext",
-                    JSONObject().put("html5Preference", "HTML5_PREF_WANTS"))))
-        }
-
-        val public = publicProfile()
-        val context = JSONObject().put("client", JSONObject().apply {
-            put("clientName", playerClient.name)
-            put("clientVersion", playerClient.version)
-            put("hl", language)
-            put("gl", country)
-            playerClient.osVersion?.let { put("osVersion", it) }
-            public.visitor?.let { put("visitorData", it) }
-        })
-        if (playerClient.embedded) {
-            context.put("thirdParty", JSONObject().put(
-                "embedUrl", "https://www.youtube.com/watch?v=$videoId"
-            ))
-        }
-        val headers = mutableMapOf(
-            "X-YouTube-Client-Name" to playerClient.name,
-            "X-YouTube-Client-Version" to playerClient.version,
-            "X-Goog-Api-Format-Version" to "1",
-            "X-Origin" to origin
-        )
-        val auth = session.requestHeaders()
-        if (auth.isEmpty() && session.enabled) {
-            throw IOException("YouTube Music session expired. Reconnect your account.")
-        }
-        headers.putAll(auth)
-        val address = "$origin/youtubei/v1/player?prettyPrint=false&key=${encode(playerClient.apiKey)}"
+        if (session.enabled) throw RemoteAudioUnavailable("Native anonymous player is not used for a connected account.")
+        val visitor = currentVisitorData()
+        val body = buildNativePlayerBody(spec, videoId, language, country, visitor, params)
         return try {
             JSONObject(request(
-                address, JSONObject().put("context", context).put("videoId", videoId).put("contentCheckOk", true),
-                headers, playerClient.userAgent
+                "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+                body, nativePlayerHeaders(spec, visitor), spec.userAgent
             ))
         } catch (error: IOException) {
-            val operation = "player_${playerClient.name.lowercase(Locale.ROOT)}"
-            val status = (error as? CatalogHttpException)?.status
-            ErrorReporter.report("playback", operation, error, status)
-            if (BuildConfig.DEBUG) android.util.Log.w(
-                "AfterglowAudio", "$operation request failed with HTTP ${status ?: 0}"
-            )
+            ErrorReporter.report("playback", "player_" + spec.clientName.lowercase(Locale.ROOT),
+                error, (error as? CatalogHttpException)?.status)
             throw error
         }
+    }
+
+    private fun playerDocument(videoId: String): JSONObject {
+        if (!videoId.matches(Regex("[A-Za-z0-9_-]{11}"))) throw RemoteAudioUnavailable("Invalid track ID.")
+        return post("player", JSONObject().put("videoId", videoId)
+            .put("playbackContext", JSONObject().put("contentPlaybackContext",
+                JSONObject().put("html5Preference", "HTML5_PREF_WANTS"))))
     }
 
     /** Verify the signed-in account before enabling it for playback. */
@@ -576,97 +543,39 @@ class InnerTubeClient(context: Context) {
             result
         }
 
-    /** Called by Media3's background loader, not the UI thread. Use only direct, clear audio URLs
-     * issued by the provider; do not manufacture signatures or override playability decisions. */
     internal fun resolveAudio(videoId: String): RemoteAudioStream {
-        val doc = playerDocument(videoId)
-        requirePlayableResponse(doc)
-        var options = audioOptions(doc)
-        var selection = evaluateAudioCandidate(options.formats, options.protectedAudioCount, options.ttlSeconds)
-        var clientRequestError: CatalogHttpException? = null
-        var receivedPlayableAlternate = false
-
-        if (selection.stream == null) {
-            val clients = buildList {
-                if (session.enabled) add(androidMusicPlayer)
-                add(iosPlayer)
-                add(tvPlayer)
+        val cpn = generateClientPlaybackNonce()
+        if (session.enabled) {
+            val revision = session.revision
+            val doc = playerDocument(videoId)
+            if (!session.enabled || session.revision != revision)
+                throw RemoteAudioUnavailable("Account changed. Retry playback.")
+            return authorizedAccountStream(doc)
+        }
+        var lastFailure: RemoteAudioUnavailable? = null
+        for ((spec, params) in listOf(
+            NativePlayerSpecs.IOS to NativePlayerSpecs.IOS_DIRECT_PARAMS,
+            NativePlayerSpecs.IOS_PRODUCER to null
+        )) {
+            val doc = try {
+                nativePlayerDocument(spec, videoId, params)
+            } catch (error: CatalogHttpException) {
+                lastFailure = RemoteAudioUnavailable("YouTube player request failed (HTTP " + error.status + ").")
+                continue
             }
-            for (client in clients) {
-                val alternate = try {
-                    playerDocument(videoId, client)
-                } catch (error: CatalogHttpException) {
-                    clientRequestError = error
-                    continue
-                }
-                if (playerStatusFailure(alternate, report = false) != null) continue
-                receivedPlayableAlternate = true
-                options = audioOptions(alternate)
-                selection = evaluateAudioCandidate(options.formats, options.protectedAudioCount, options.ttlSeconds)
-                if (selection.stream != null) break
+            val denial = playbackAccessFailure(doc)
+            if (denial != null) {
+                if (denial.first in hardPlaybackDenials) throw RemoteAudioUnavailable(denial.second)
+                lastFailure = RemoteAudioUnavailable(denial.second)
+                continue
             }
+            val stream = nativeAudioStreamFromPlayer(
+                doc, spec, allowMuxed = spec == NativePlayerSpecs.IOS_PRODUCER, cpn = cpn
+            )
+            if (stream != null) return stream
+            lastFailure = RemoteAudioUnavailable(AudioFailure.MISSING_URL.explanation)
         }
-
-        val stream = selection.stream
-        if (stream == null) {
-            if (!receivedPlayableAlternate && clientRequestError != null) {
-                ErrorReporter.report("playback", "player_client_http_error", clientRequestError, clientRequestError.status)
-                throw RemoteAudioUnavailable(
-                    "YouTube Music rejected its alternate player requests (HTTP ${clientRequestError.status})."
-                )
-            }
-            val failure = requireNotNull(selection.failure)
-            if (BuildConfig.DEBUG) android.util.Log.w("AfterglowAudio",
-                "Stream selection failed: ${failure.operation}")
-            ErrorReporter.report("playback", failure.operation)
-            throw RemoteAudioUnavailable(failure.explanation)
-        }
-        return stream
-    }
-
-    private fun requirePlayableResponse(doc: JSONObject) {
-        playerStatusFailure(doc)?.let { throw RemoteAudioUnavailable(it) }
-    }
-
-    private fun playerStatusFailure(doc: JSONObject, report: Boolean = true): String? {
-        val status = doc.optJSONObject("playabilityStatus")?.optString("status")
-        if (status == "OK") return null
-        if (report) {
-            ErrorReporter.report("playback", when (status) {
-                "LOGIN_REQUIRED" -> "login_required"
-                "UNPLAYABLE" -> "unplayable"
-                else -> "provider_rejected"
-            })
-        }
-        return when (status) {
-            "LOGIN_REQUIRED" -> "YouTube Music requires sign-in or verification before playback."
-            "UNPLAYABLE" -> "YouTube Music marked this track as unavailable."
-            else -> "This track is not available for playback."
-        }
-    }
-
-    private fun audioOptions(doc: JSONObject): AudioOptions {
-        val data = doc.optJSONObject("streamingData")
-        if (data == null) {
-            return AudioOptions(emptyList(), 0, 120L)
-        }
-        val formats = mutableListOf<DirectAudioFormat>()
-        var protectedCount = 0
-        for (key in listOf("adaptiveFormats", "formats")) {
-            val array = data.optJSONArray(key) ?: continue
-            for (i in 0 until array.length()) {
-                val format = array.optJSONObject(i) ?: continue
-                if (format.has("drmFamilies") || format.has("drmTrackType")) {
-                    if (format.optString("mimeType").startsWith("audio/", ignoreCase = true)) protectedCount++
-                    continue
-                }
-                formats += DirectAudioFormat(
-                    format.optString("url"), format.optString("mimeType"),
-                    format.optLong("bitrate", 0L), format.optBoolean("isDrc", false)
-                )
-            }
-        }
-        return AudioOptions(formats, protectedCount, data.optString("expiresInSeconds").toLongOrNull() ?: 120L)
+        throw lastFailure ?: RemoteAudioUnavailable("Native playback is unavailable for this track.")
     }
 
     suspend fun details(record: Record): Record = withContext(Dispatchers.IO) {
@@ -711,14 +620,19 @@ class InnerTubeClient(context: Context) {
         val tracks = parseRecords(initial).filter { it.remoteKind == YouTubeKind.SONG }.flatMap { it.tracks }.toMutableList()
         var token = continuationOf(initial)
         val seen = mutableSetOf<String>()
-        while (token != null && seen.size < 100) {
+        while (token != null && seen.size < 5) {
             val next = token ?: break
             if (!seen.add(next)) break
-            val doc = browseDocument(continuation = next)
+            val doc = try { browseDocument(continuation = next) }
+            catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+            catch (error: Exception) {
+                ErrorReporter.report("catalog", "track_continuation", error)
+                break
+            }
             tracks += parseRecords(doc).filter { it.remoteKind == YouTubeKind.SONG }.flatMap { it.tracks }
             token = continuationOf(doc)
         }
-        return tracks
+        return tracks.distinctBy { it.id }
     }
 
     companion object {
@@ -826,26 +740,6 @@ class InnerTubeClient(context: Context) {
                     }
                 }
 
-        private val androidMusicPlayer = PlayerClient(
-            name = "ANDROID_MUSIC",
-            version = "5.01",
-            apiKey = "AIzaSyAOghZGza2MQSZkY_zfZ370N-PUdXEo8AI",
-            userAgent = "Mozilla/5.0 (Linux; Android 6.0; Nexus 5 Build/MRA58N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/65.0.3325.181 Mobile Safari/537.36"
-        )
-        private val iosPlayer = PlayerClient(
-            name = "IOS",
-            version = "19.29.1",
-            apiKey = "AIzaSyB-63vPrdThhKuerbB2N_l7Kwwcxj6yUAc",
-            userAgent = "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)",
-            osVersion = "17.5.1.21F90"
-        )
-        private val tvPlayer = PlayerClient(
-            name = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
-            version = "2.0",
-            apiKey = "AIzaSyDCU8hByM-4DrUqRUYnGn-3llEO78bcxq8",
-            userAgent = "Mozilla/5.0 (PlayStation 4 5.55) AppleWebKit/601.2 (KHTML, like Gecko)",
-            embedded = true
-        )
         private val rendererKeys = setOf("musicTwoRowItemRenderer", "musicResponsiveListItemRenderer", "musicMultiRowListItemRenderer", "musicCardShelfRenderer")
         private fun visit(value: Any?, onObject: (JSONObject) -> Unit) {
             when (value) {
@@ -889,7 +783,8 @@ class InnerTubeClient(context: Context) {
             val title = readText(titleObj).trim().takeIf { it.isNotBlank() } ?: return null
             val subtitleObj = column(node, 1) ?: node.optJSONObject("subtitle")
             val subtitle = subtitleObj?.let(::readText).orEmpty()
-            val nav = firstRun(titleObj)?.optJSONObject("navigationEndpoint") ?: node.optJSONObject("navigationEndpoint")
+            val nav = firstRun(titleObj)?.optJSONObject("navigationEndpoint")
+                ?: node.optJSONObject("navigationEndpoint") ?: node.optJSONObject("onTap")
             val browse = nav?.optJSONObject("browseEndpoint")
             val browseId = browse?.optString("browseId")?.takeIf { it.isNotBlank() }
             val pageType = browse?.optJSONObject("browseEndpointContextSupportedConfigs")
@@ -897,11 +792,13 @@ class InnerTubeClient(context: Context) {
             val watch = nav?.optJSONObject("watchEndpoint")
                 ?: findObject(node.optJSONObject("overlay") ?: JSONObject(), "watchEndpoint")
                 ?: findObject(node.optJSONObject("thumbnailOverlay") ?: JSONObject(), "watchEndpoint")
+                ?: findObject(node.optJSONObject("onTap") ?: JSONObject(), "watchEndpoint")
             val videoId = (node.optJSONObject("playlistItemData")?.optString("videoId")?.ifBlank { null }
                 ?: watch?.optString("videoId")?.ifBlank { null })?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{11}")) }
             val kind = when {
                 pageType.contains("ALBUM") || browseId?.startsWith("MPRE") == true -> YouTubeKind.ALBUM
-                pageType.contains("PLAYLIST") || browseId?.startsWith("VL") == true -> YouTubeKind.PLAYLIST
+                pageType.contains("PLAYLIST") || browseId?.startsWith("VL") == true ||
+                    browseId?.startsWith("MPSPPL") == true || browseId?.startsWith("MPSP") == true -> YouTubeKind.PLAYLIST
                 pageType.contains("ARTIST") || browseId?.startsWith("UC") == true || browseId?.startsWith("MPLA") == true -> YouTubeKind.ARTIST
                 videoId != null -> YouTubeKind.SONG
                 else -> return null

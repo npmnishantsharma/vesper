@@ -179,10 +179,11 @@ internal fun nativeAudioStreamFromPlayer(
     if (playbackAccessFailure(player) != null) return null
     val data = player.optJSONObject("streamingData") ?: return null
     val ttl = data.optString("expiresInSeconds").toLongOrNull()?.coerceIn(0L, 1800L) ?: 120L
-    val chosen = selectPreferredAudioFormat(parseAudioFormats(data.optJSONArray("adaptiveFormats")))
-        ?: if (allowMuxed) selectMuxedAudioFormat(parseAudioFormats(data.optJSONArray("formats"))) else null
+    val chosen = (selectPreferredAudioFormat(parseAudioFormats(data.optJSONArray("adaptiveFormats")))
+        ?: if (allowMuxed) selectMuxedAudioFormat(parseAudioFormats(data.optJSONArray("formats"))) else null)
         ?: return null
-    val isMuxed = chosen.mimeType.startsWith("video/", ignoreCase = true)
+    val chosenMimeType = chosen.mimeType.orEmpty()
+    val isMuxed = chosenMimeType.startsWith("video/", ignoreCase = true)
     return RemoteAudioStream(
         url = appendClientPlaybackNonce(requireNotNull(chosen.url), cpn),
         ttlSeconds = ttl,
@@ -190,7 +191,7 @@ internal fun nativeAudioStreamFromPlayer(
         transport = AudioTransport.DIRECT,
         contentLength = chosen.contentLength,
         itag = chosen.itag.takeIf { it > 0 },
-        mimeType = if (isMuxed) chosen.mimeType else null
+        mimeType = if (isMuxed) chosenMimeType else null
     ).takeIf(::isSupportedStream)
 }
 

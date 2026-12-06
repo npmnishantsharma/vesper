@@ -105,7 +105,7 @@ internal fun YouTubeLoginScreen(model: RoomModel, onClose: () -> Unit) {
                 factory = { context ->
                     WebView(context).apply {
                         CookieManager.getInstance().setAcceptCookie(true)
-                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
+                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
                         settings.allowFileAccess = false
@@ -151,6 +151,7 @@ internal fun YouTubeLoginScreen(model: RoomModel, onClose: () -> Unit) {
                                 if (allowedLoginPage(address)) {
                                     host = uri.host.orEmpty()
                                     onMusicPage = host == "music.youtube.com"
+                                    if (onMusicPage) CookieManager.getInstance().flush()
                                 } else {
                                     onMusicPage = false
                                 }

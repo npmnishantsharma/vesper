@@ -169,13 +169,27 @@ internal class DirectAudioCache(
         cache.clear()
         accountRevision = provider.sessionRevision
     }
+
+    @Synchronized
+    fun invalidate(videoId: String) {
+        cache.remove(videoId)
+    }
 }
 
-/** Authorization, cookies and range headers must never be forwarded to media hosts. */
+private val trustedMediaOrigins = Regex("^https://(?:music|www)\\.youtube\\.com/?$")
+
+internal fun isTrustedMediaOrigin(value: String): Boolean = trustedMediaOrigins.matches(value.trim())
+
+/** Credentials, visitor IDs and caller ranges never reach media hosts. Only exact first-party
+ * YouTube Origin/Referer values are kept for deciphered WEB_REMIX streams. */
 internal fun safeMediaHeaders(headers: Map<String, String>): Map<String, String> =
     headers.filter { (name, value) ->
-        name.lowercase() in setOf("user-agent", "accept", "accept-language") &&
-            value.length <= 1024 && value.none { it.code < 32 || it.code == 127 }
+        val clean = value.length <= 1024 && value.none { it.code < 32 || it.code == 127 }
+        clean && when (name.lowercase(Locale.ROOT)) {
+            "user-agent", "accept", "accept-language" -> true
+            "origin", "referer" -> isTrustedMediaOrigin(value)
+            else -> false
+        }
     }
 
 /** Signed media URLs may carry credentials in both their query and path.
@@ -198,10 +212,13 @@ internal fun redactedStreamUrl(url: String): String {
 /** Explicitly recoverable media transport failure, not a provider playability denial. */
 internal class MediaTransientFailure : IOException("Temporary media transport failure.")
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal fun canReprepareMedia(error: Throwable): Boolean {
     val causes = generateSequence(error) { it.cause }.take(16).toList()
     if (causes.any { it is RemoteAudioUnavailable }) return false
     val status = causes.filterIsInstance<MediaHttpFailure>().firstOrNull()?.status
-    if (status != null) return status == 410 || status in 500..599
+        ?: causes.filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>()
+            .firstOrNull()?.responseCode
+    if (status != null) return status == 403 || status == 410 || status in 500..599
     return causes.any { it is MediaTransientFailure }
 }
