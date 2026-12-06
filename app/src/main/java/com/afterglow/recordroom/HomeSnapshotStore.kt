@@ -51,20 +51,23 @@ internal class HomeSnapshotStore(directory: File, private val currentScope: () -
     }
 
     private companion object {
-        const val MAX_BYTES = 512 * 1024
-        const val RETAIN_MS = 7 * 24 * 60 * 60 * 1000L
+        const val MAX_BYTES = 4 * 1024 * 1024
+        const val RETAIN_MS = 30 * 24 * 60 * 60 * 1000L
     }
 }
 
 internal object HomeSnapshotCodec {
     private const val MAX_RECORDS = 160
+    private const val HOME_RECORDS = 4000
+    private const val HOME_SECTIONS = 300
+    private const val HOME_SHELF_RECORDS = 400
     private fun JSONObject.text(key: String, max: Int = 512): String? =
         optString(key).takeIf { it.isNotBlank() && it.length <= max }
     private fun safeArtwork(value: String?): String? = normalizedArtworkUrl(value)
 
-    fun encodeRecords(records: List<Record>): JSONArray = JSONArray().apply {
+    fun encodeRecords(records: List<Record>, limit: Int = MAX_RECORDS): JSONArray = JSONArray().apply {
         records.asSequence().filter { it.source == Source.YOUTUBE && it.remoteKind != null && !it.isDemo }
-            .distinctBy { it.id }.take(MAX_RECORDS).forEach { record ->
+            .distinctBy { it.id }.take(limit).forEach { record ->
                 put(JSONObject().put("id", record.id).put("title", record.title)
                     .put("artist", record.artist).put("genre", record.genre)
                     .put("kind", record.remoteKind!!.name).put("remoteId", record.remoteId)
@@ -73,8 +76,8 @@ internal object HomeSnapshotCodec {
             }
     }
 
-    fun decodeRecords(array: JSONArray?): List<Record> =
-        (0 until minOf(array?.length() ?: 0, MAX_RECORDS)).mapNotNull { i ->
+    fun decodeRecords(array: JSONArray?, limit: Int = MAX_RECORDS): List<Record> =
+        (0 until minOf(array?.length() ?: 0, limit)).mapNotNull { i ->
             val obj = array?.optJSONObject(i) ?: return@mapNotNull null
             val id = obj.text("id") ?: return@mapNotNull null
             val title = obj.text("title") ?: return@mapNotNull null
@@ -89,36 +92,61 @@ internal object HomeSnapshotCodec {
         }.distinctBy { it.id }
 
     fun encodeHome(page: YouTubePage): JSONObject {
-        val result = JSONObject().put("records", encodeRecords(page.records))
-        val sections = JSONArray()
-        result.put("sections", sections)
-        for (section in page.sections.take(100)) {
-            val obj = JSONObject().put("title", section.title).put("subtitle", section.subtitle)
-                .put("layout", section.layout.name)
-                .put("records", encodeRecords(section.records.take(40)))
-                .put("moreId", section.more?.browseId).put("moreParams", section.more?.params)
-                .put("destinations", encodeExplore(YouTubeExplorePage(emptyList(), section.destinations)).optJSONArray("moods"))
-            sections.put(obj)
-            if (result.toString().toByteArray(Charsets.UTF_8).size > 470 * 1024) {
-                sections.remove(sections.length() - 1)
-                break
-            }
+        // Store records once and refer to them by index from each shelf.
+        val dictionary = JSONArray()
+        val indices = linkedMapOf<String,Int>()
+        var budget = 0
+        fun index(record: Record): Int? {
+            indices[record.id]?.let { return it }
+            if (indices.size >= HOME_RECORDS) return null
+            val obj = encodeRecords(listOf(record),1).optJSONObject(0) ?: return null
+            val bytes = obj.toString().toByteArray(Charsets.UTF_8).size + 8
+            if (budget + bytes > 3_500_000) return null
+            budget += bytes
+            return dictionary.length().also { indices[record.id]=it; dictionary.put(obj) }
         }
-        return result
+        val sections=JSONArray()
+        for (section in page.sections.take(HOME_SECTIONS)) {
+            val refs=JSONArray()
+            section.records.take(HOME_SHELF_RECORDS).forEach { index(it)?.let(refs::put) }
+            val obj=JSONObject().put("title",section.title).put("subtitle",section.subtitle)
+                .put("layout",section.layout.name).put("refs",refs)
+                .put("moreId",section.more?.browseId).put("moreParams",section.more?.params)
+                .put("destinations",encodeExplore(YouTubeExplorePage(emptyList(),section.destinations)).optJSONArray("moods"))
+            val bytes=obj.toString().toByteArray(Charsets.UTF_8).size + 8
+            if(budget+bytes>3_900_000) break
+            budget+=bytes
+            sections.put(obj)
+        }
+        val top=JSONArray()
+        page.records.take(HOME_RECORDS).forEach { index(it)?.let(top::put) }
+        return JSONObject().put("catalog",dictionary).put("recordRefs",top).put("sections",sections)
     }
 
     fun decodeHome(doc: JSONObject): YouTubePage {
+        val dictionary = doc.optJSONArray("catalog")
+        // Preserve the original dictionary indices even if an individual record is invalid.
+        val catalog = (0 until minOf(dictionary?.length() ?: 0, HOME_RECORDS)).map { i ->
+            dictionary?.optJSONObject(i)?.let { decodeRecords(JSONArray().put(it),1).firstOrNull() }
+        }
+        fun refs(array: JSONArray?,limit: Int): List<Record> =
+            (0 until minOf(array?.length() ?: 0,limit)).mapNotNull { i ->
+                catalog.getOrNull(array?.optInt(i,-1) ?: -1)
+            }.distinctBy { it.id }
         val sections = doc.optJSONArray("sections")
-        val restored = (0 until minOf(sections?.length() ?: 0, 100)).mapNotNull { i ->
+        val restored = (0 until minOf(sections?.length() ?: 0, HOME_SECTIONS)).mapNotNull { i ->
             val item = sections?.optJSONObject(i) ?: return@mapNotNull null
             val title = item.text("title") ?: return@mapNotNull null
-            val records = decodeRecords(item.optJSONArray("records"))
+            val records = if(dictionary != null) refs(item.optJSONArray("refs"),HOME_SHELF_RECORDS)
+                else decodeRecords(item.optJSONArray("records"),HOME_SHELF_RECORDS)
             val destinations = decodeExplore(JSONObject().put("moods", item.optJSONArray("destinations"))).moodsAndGenres
             if (records.isEmpty() && destinations.isEmpty()) return@mapNotNull null
             YouTubeSection(title, records, item.text("moreId")?.let { YouTubeEndpoint(it, item.text("moreParams", 4096)) },
                 item.text("subtitle") ?: "", runCatching { HomeLayout.valueOf(item.optString("layout")) }.getOrDefault(HomeLayout.AUTO), destinations)
         }
-        return YouTubePage((decodeRecords(doc.optJSONArray("records")) + restored.flatMap { it.records }).distinctBy { it.id },
+        val top=if(dictionary != null) refs(doc.optJSONArray("recordRefs"),HOME_RECORDS)
+            else decodeRecords(doc.optJSONArray("records"),HOME_RECORDS)
+        return YouTubePage((top + restored.flatMap { it.records }).distinctBy { it.id },
             sections = restored)
     }
 

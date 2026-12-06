@@ -33,6 +33,31 @@ class HomeSnapshotCodecTest {
         assertEquals(0, HomeSnapshotCodec.encodeRecords(listOf(song.copy(source = Source.LOCAL))).length())
     }
 
+    @Test fun snapshotRetainsLargeLoadedShelvesAndAutomaticRefreshKeepsTheirOrder() {
+        val records=(0 until 600).map { song.copy(id="song-$it") }
+        val page=YouTubePage(records,"old-token",listOf(
+            YouTubeSection("First",records.take(300)),YouTubeSection("Second",records.drop(300))))
+        val encoded=HomeSnapshotCodec.encodeHome(page)
+        assertFalse(encoded.toString().contains("old-token"))
+        val restored=HomeSnapshotCodec.decodeHome(encoded)
+        assertEquals(records.map { it.id },restored.records.map { it.id })
+        assertEquals(300,restored.sections[1].records.size)
+        assertNull(restored.continuation)
+        val newSong=song.copy(id="new")
+        val refreshed=refreshLoadedHome(restored,YouTubePage(listOf(newSong),"new-token",
+            listOf(YouTubeSection("First",listOf(newSong)))))
+        assertEquals(listOf("First","Second"),refreshed.sections.map { it.title })
+        assertEquals(301,refreshed.sections.first().records.size)
+        assertEquals(600+1,refreshed.records.size)
+        assertEquals("new-token",refreshed.continuation)
+    }
+
+    @Test fun anchorRestoresExactOffsetAndStableShelfKey() {
+        val anchor=HomeAnchor(12,89,"shelf:quick picks|")
+        assertEquals(anchor,HomeAnchor.decode(anchor.encode()))
+        assertEquals(HomeAnchor(),HomeAnchor.decode(null))
+    }
+
     @Test fun exploreRoundTripRestoresCategoriesAndSafeArtOnly() {
         val page = YouTubeExplorePage(listOf(song.copy(artUri = "https://untrusted.example/cover")),
             listOf(YouTubeMoodGenre("Focus", YouTubeEndpoint("browse-id", "browse-param"), null)))

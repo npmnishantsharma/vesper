@@ -166,6 +166,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     private fun homeScope() = "${youtubeSession.enabled}:${youtubeSession.revision}"
     private val homeSnapshots = HomeSnapshotStore(app.noBackupFilesDir, ::homeScope)
     private var restoredHomeScope: String? = null
+    var homeSnapshotReady by mutableStateOf(false); private set
     private var exploreNeedsRefresh = false
     private var exploreGeneration = 0
     private val homeCache = CatalogCache<Unit, YouTubePage>(viewModelScope, 1, 5 * 60_000L)
@@ -202,6 +203,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         homeGeneration++
         exploreGeneration++
         restoredHomeScope = null
+        homeSnapshotReady = false
         exploreNeedsRefresh = false
         homeSnapshots.clear()
         searchGeneration++
@@ -303,12 +305,14 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
                 remoteExplore = saved.second
                 exploreNeedsRefresh = true
             }
+            homeSnapshotReady = true
         }
         val cached = homeCache.peek(Unit)
         if (cached != null && (cached.value.records.isNotEmpty() || cached.value.sections.isNotEmpty() || (remoteHome.isEmpty() && remoteHomeSections.isEmpty()))) {
-            remoteHome = cached.value.records
-            remoteHomeSections = cached.value.sections
-            homeContinuation = cached.value.continuation
+            val retained=refreshLoadedHome(YouTubePage(remoteHome,homeContinuation,remoteHomeSections),cached.value)
+            remoteHome = retained.records
+            remoteHomeSections = retained.sections
+            homeContinuation = retained.continuation
             rememberRemote(cached.value.records)
             if (cached.fresh && !force) {
                 remoteHomeLoading = false
@@ -325,12 +329,15 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
             val result = homeCache.get(Unit, force || (cached?.value?.records?.isEmpty() == true && remoteHome.isNotEmpty())) { youtube.home() }
             if (generation == homeGeneration && scope == homeScope()) {
                 if (result.records.isNotEmpty() || result.sections.isNotEmpty() || (remoteHome.isEmpty() && remoteHomeSections.isEmpty())) {
-                    remoteHome = result.records
-                    remoteHomeSections = result.sections
-                    homeContinuation = result.continuation
-                    rememberRemote(result.records)
+                    val retained=if(force) result else refreshLoadedHome(
+                        YouTubePage(remoteHome,homeContinuation,remoteHomeSections),result)
+                    remoteHome = retained.records
+                    remoteHomeSections = retained.sections
+                    homeContinuation = retained.continuation
+                    homeCache.put(Unit,retained)
+                    rememberRemote(retained.records)
                     prefetchHome(result.records)
-                    withContext(Dispatchers.IO) { homeSnapshots.saveHome(scope, result) }
+                    withContext(Dispatchers.IO) { homeSnapshots.saveHome(scope, retained) }
                 }
             }
         } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }

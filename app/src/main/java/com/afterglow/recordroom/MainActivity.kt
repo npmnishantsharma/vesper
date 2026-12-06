@@ -96,7 +96,10 @@ fun RecordRoom(m:RoomModel) {
     var message by remember { mutableStateOf<String?>(null) }
     var homeEditing by remember { mutableStateOf(false) }
     LaunchedEffect(m.screen) { if (m.screen != Screen.HOME) homeEditing = false }
-    val homeScroll = rememberLazyListState()
+    val context=androidx.compose.ui.platform.LocalContext.current
+    val homeViewport=remember(m.youtubeAccountRevision) { HomeViewportStore(context,playbackScope(context)) }
+    var homeHeaderCollapsed by remember(homeViewport) { mutableStateOf(homeViewport.headerCollapsed) }
+    val homeScroll = key(m.youtubeAccountRevision) { rememberLazyListState() }
     val searchScroll = rememberLazyListState()
     val libraryScroll = rememberScrollState()
     val browseScroll = rememberLazyListState()
@@ -107,7 +110,6 @@ fun RecordRoom(m:RoomModel) {
     // The viewport itself extends behind the former status-bar area.
     val topClearance = 64.dp + WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
     val feedInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
-    LaunchedEffect(m.source) { homeScroll.scrollToItem(0) }
     LaunchedEffect(m.remoteBrowseTitle) { browseScroll.scrollToItem(0) }
     LaunchedEffect(m.searchInput, m.searchTab, m.source) { searchScroll.scrollToItem(0) }
     LaunchedEffect(m.message) { m.message?.let { message=it; m.message=null } }
@@ -136,9 +138,15 @@ fun RecordRoom(m:RoomModel) {
         }
     } }
     var headerCollapsed by remember(m.screen) { mutableStateOf(false) }
-    LaunchedEffect(atTop) { if(atTop) headerCollapsed = false }
+    LaunchedEffect(atTop,m.screen) { if(atTop && m.screen!=Screen.HOME) headerCollapsed = false }
+    fun collapseHeader(value: Boolean) {
+        if(m.screen==Screen.HOME) {
+            homeHeaderCollapsed=value
+            homeViewport.setHeaderCollapsed(value)
+        } else headerCollapsed=value
+    }
     val threshold = with(LocalDensity.current) { 12.dp.toPx() }
-    val headerScroll = remember(m.screen,threshold) {
+    val headerScroll = remember(m.screen,threshold,homeViewport) {
         object : NestedScrollConnection {
             private var travel = 0f
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
@@ -146,14 +154,14 @@ fun RecordRoom(m:RoomModel) {
                 if (source == NestedScrollSource.UserInput && abs(consumed.y) > abs(consumed.x) && consumed.y != 0f) {
                     if (travel * consumed.y < 0f) travel = 0f
                     travel += consumed.y
-                    if (travel <= -threshold) { headerCollapsed = true; travel = 0f }
-                    else if (travel >= threshold) { headerCollapsed = false; travel = 0f }
+                    if (travel <= -threshold) { collapseHeader(true); travel = 0f }
+                    else if (travel >= threshold) { collapseHeader(false); travel = 0f }
                 }
                 return Offset.Zero
             }
         }
     }
-    val showHeader = showChrome && (atTop || !headerCollapsed || homeEditing)
+    val showHeader = showChrome && (atTop || !(if(m.screen==Screen.HOME)homeHeaderCollapsed else headerCollapsed) || homeEditing)
     val glassHeader = showChrome && !atTop
     val headerVisibility = remember { MutableTransitionState(false) }
     headerVisibility.targetState = showHeader
@@ -240,7 +248,7 @@ fun RecordRoom(m:RoomModel) {
                     Column(Modifier.fillMaxSize().windowInsetsPadding(if (detail) WindowInsets.safeDrawing else feedInsets)) {
                         Box(Modifier.weight(1f).then(if (!detail) Modifier.nestedScroll(headerScroll) else Modifier)) {
                             when(route) {
-                                Screen.HOME -> HomeScreen(m,homeScroll,{ sheet="About" },chromeClearance,topClearance,homeEditing,{ homeEditing=it },{ homeDrag=it })
+                                Screen.HOME -> HomeScreen(m,homeScroll,{ sheet="About" },chromeClearance,topClearance,homeEditing,{ homeEditing=it },{ homeDrag=it },homeViewport)
                                 Screen.SEARCH -> SearchScreen(m,searchScroll,chromeClearance,topClearance)
                                 Screen.LIBRARY -> LibraryScreen(m,libraryScroll,{ audio.launch(arrayOf("audio/*")) },{ sheet="Saved records" },{ sheet="YouTube Music account" },chromeClearance,topClearance)
                                 Screen.BROWSE -> BrowseScreen(m,browseScroll,chromeClearance,topClearance)
@@ -265,10 +273,10 @@ fun RecordRoom(m:RoomModel) {
         }
         // Independent overlay chrome: the feed never shrinks as the header or navigation hides.
         Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-            AnimatedVisibility(headerVisibility, Modifier.align(Alignment.TopCenter),
+            AnimatedVisibility(headerVisibility, Modifier.align(Alignment.TopStart),
                 enter=slideInVertically(tween(300,easing=FastOutSlowInEasing)) { -it } + fadeIn(tween(180)),
                 exit=slideOutVertically(tween(240,easing=FastOutSlowInEasing)) { -it } + fadeOut(tween(170))) {
-                Header(m.screen,Modifier.padding(horizontal=8.dp,vertical=6.dp),
+                Header(Modifier.padding(horizontal=8.dp,vertical=6.dp),
                     glass=glassHeader, backdropBlurred=headerLens && lensEffect != null && headerBounds != null) { headerBounds = it }
             }
             Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
@@ -367,20 +375,20 @@ fun RecordRoom(m:RoomModel) {
 }
 
 @Composable
-private fun Header(route:Screen,modifier:Modifier=Modifier,glass:Boolean,
+private fun Header(modifier:Modifier=Modifier,glass:Boolean,
     backdropBlurred:Boolean,onBounds:(Rect)->Unit) {
-    Box(modifier.fillMaxWidth().height(52.dp)
-        .onGloballyPositioned { onBounds(Rect(it.positionInRoot(), Size(it.size.width.toFloat(),it.size.height.toFloat()))) }) {
-        AnimatedVisibility(glass,Modifier.matchParentSize(),enter=fadeIn(tween(240)),exit=fadeOut(tween(200))) {
-            Box(Modifier.fillMaxSize().shadow(8.dp,RoundedCornerShape(26.dp),clip=false).frostedChrome(26,backdropBlurred))
-        }
-        Row(Modifier.fillMaxSize().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically) {
-            Icon(RecordIcons.Logo,"Afterglow",tint=Accent,modifier=Modifier.size(26.dp))
-            Spacer(Modifier.width(4.dp))
-            Text("afterglow.",color=Ink,fontSize=19.sp,fontWeight=FontWeight.SemiBold)
-            Spacer(Modifier.weight(1f))
-            if(route==Screen.HOME || route==Screen.SEARCH) ProviderIcon(Source.YOUTUBE,Modifier.size(24.dp),Muted)
-            else Eyebrow("RECORD ROOM",Muted)
+    // Measure only the wordmark capsule, excluding outer padding.
+    Box(modifier) {
+        Box(Modifier.height(52.dp).wrapContentWidth()
+            .onGloballyPositioned { onBounds(Rect(it.positionInRoot(), Size(it.size.width.toFloat(),it.size.height.toFloat()))) }) {
+            AnimatedVisibility(glass,Modifier.matchParentSize(),enter=fadeIn(tween(240)),exit=fadeOut(tween(200))) {
+                Box(Modifier.fillMaxSize().shadow(8.dp,RoundedCornerShape(26.dp),clip=false).frostedChrome(26,backdropBlurred))
+            }
+            Row(Modifier.height(52.dp).padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically) {
+                Icon(RecordIcons.Logo,null,tint=Accent,modifier=Modifier.size(26.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("afterglow.",color=Ink,fontSize=19.sp,fontWeight=FontWeight.SemiBold,maxLines=1)
+            }
         }
     }
 }

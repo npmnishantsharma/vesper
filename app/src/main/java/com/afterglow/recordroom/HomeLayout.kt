@@ -24,6 +24,19 @@ internal fun mergeHomeSections(old: List<YouTubeSection>, next: List<YouTubeSect
     return result.values.toList()
 }
 
+/** Automatic refresh keeps the user's loaded shelf positions and updates matching metadata. */
+internal fun refreshLoadedHome(old: YouTubePage, fresh: YouTubePage): YouTubePage {
+    val records = (old.records + fresh.records).associateBy { it.id }
+    val refreshed = fresh.sections.associateBy { it.homeKey() }
+    val merged = mergeHomeSections(old.sections,fresh.sections).map { section ->
+        val next=refreshed[section.homeKey()]
+        section.copy(records=section.records.map { records[it.id] ?: it },
+            subtitle=next?.subtitle?.ifBlank { section.subtitle } ?: section.subtitle,
+            more=next?.more ?: section.more)
+    }
+    return YouTubePage(records.values.toList(),fresh.continuation,merged)
+}
+
 internal data class HomePreferences(
     val order: List<String> = emptyList(),
     val hidden: Set<String> = emptySet(),

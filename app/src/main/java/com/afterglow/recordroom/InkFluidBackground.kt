@@ -14,6 +14,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.withContext
 import kotlin.math.*
 
@@ -147,7 +152,8 @@ internal class InkFluid(private val w: Int = 80, private val h: Int = 144) {
     }
 
     fun changePrepared(pigment: FluidPigment?, seed: FloatArray?) {
-        if (initialized && current === pigment) return
+        if (initialized && (current === pigment || (current != null && pigment != null &&
+                current!!.colors.contentEquals(pigment.colors) && current!!.map.contentEquals(pigment.map)))) return
         val hadPigment = initialized && (current != null || transitioning)
         // Interrupted transitions continue from the exact current mixture.
         if (transitioning) {
@@ -244,20 +250,36 @@ internal class InkFluid(private val w: Int = 80, private val h: Int = 144) {
             0xff000000.toInt() or (channel(0) shl 16) or (channel(1) shl 8) or channel(2)
         }
     }
+    fun checkpoint(): FluidCheckpoint? = current?.let { pigment ->
+        FluidCheckpoint(w,h,pigment,dye.copyOf(),base.copyOf(),incoming.copyOf(),incomingBase.copyOf(),
+            fieldTime,drive,driftX,driftY,fade)
+    }
+
+    fun restore(snapshot: FluidCheckpoint): Boolean {
+        if(!snapshot.valid(w,h)) return false
+        snapshot.dye.copyInto(dye); snapshot.base.copyInto(base)
+        snapshot.incoming.copyInto(incoming); snapshot.incomingBase.copyInto(incomingBase)
+        fieldTime=snapshot.time; drive=snapshot.drive; driftX=snapshot.driftX; driftY=snapshot.driftY
+        fade=snapshot.fade; current=snapshot.pigment; initialized=true
+        return true
+    }
+
     fun frame(): ImageBitmap = Bitmap.createBitmap(pixels(),w,h,Bitmap.Config.ARGB_8888).asImageBitmap()
 }
 
-private class PreparedFluid(val pigment: FluidPigment, val seed: FloatArray)
+private class PreparedFluid(val key: String,val scope: String,val pigment: FluidPigment, val seed: FloatArray)
+private data class FluidSave(val key: String,val state: FluidCheckpoint)
 
 /** Mounted once above the navigation state machine. */
 @Composable
 internal fun InkFluidBackground(record: Record?, active: Boolean, revision: Long, modifier: Modifier = Modifier) {
     val context = LocalContext.current.applicationContext
     val store = remember(context) { LastPlaybackStore(context) }
+    val scope=remember(revision) { playbackScope(context) }
     val key = record?.let { "${if(it.remoteKind!=null) revision else "local"}:${it.art}:${it.artUri.orEmpty()}" }
     val pigmentCache = remember(revision) { android.util.LruCache<String, PreparedFluid>(16) }
     val cached = remember(key) { key?.let { pigmentCache.get(it) } }
-    val prepared by produceState(cached, key) {
+    val prepared by produceState(cached, key, scope) {
         if (record == null || key == null) { value=null; return@produceState }
         if (cached != null) {
             value=cached
@@ -274,16 +296,17 @@ internal fun InkFluidBackground(record: Record?, active: Boolean, revision: Long
             FluidPigment(colors,IntArray(144) { colors[it * colors.size / 144] })
         } else null
         if (chosen != null) {
-            val ready = withContext(Dispatchers.Default) { PreparedFluid(chosen, InkFluid.prepareField(chosen)) }
+            val ready = withContext(Dispatchers.Default) { PreparedFluid(key,scope,chosen, InkFluid.prepareField(chosen)) }
             pigmentCache.put(key,ready)
             value=ready
             if(next!=null && saved==null && !record.isDemo && (record.remoteKind==null || YouTubeSession(context).revision==revision))
                 store.savePigment(key,next)
         }
     }
-    val currentPigment by rememberUpdatedState(prepared)
+    val currentPigment by rememberUpdatedState(prepared?.takeIf { it.scope==scope })
+    val requestedKey by rememberUpdatedState(key)
     val playing by rememberUpdatedState(active)
-    var frame by remember { mutableStateOf<ImageBitmap?>(null) }
+    var frame by remember(scope) { mutableStateOf<ImageBitmap?>(null) }
     val motionScale = androidx.compose.ui.platform.LocalContext.current.resources.configuration
     // Respect the system animator duration setting. At zero use a stationary image.
     val reduced = remember(motionScale) {
@@ -291,25 +314,95 @@ internal fun InkFluidBackground(record: Record?, active: Boolean, revision: Long
             android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,1f)==0f }.getOrDefault(false)
     }
     val deviceMotion = rememberFluidMotion(!reduced && record != null)
-    LaunchedEffect(reduced) {
-        val engine=InkFluid()
+    val checkpointStore=remember(context) { FluidCheckpointStore(context) }
+    val lifecycle=LocalLifecycleOwner.current.lifecycle
+    val saves=remember(scope) { Channel<FluidSave>(Channel.CONFLATED) }
+    val latestSave=remember(scope) { java.util.concurrent.atomic.AtomicReference<FluidSave?>(null) }
+    val engine=remember(reduced,scope) { InkFluid() }
+    val liveKey=remember(engine) { java.util.concurrent.atomic.AtomicReference<String?>(null) }
+    val lifecycleSaveScope=rememberCoroutineScope()
+    var resumed by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
+    DisposableEffect(lifecycle,scope,engine) {
+        val observer=LifecycleEventObserver { _,event ->
+            when(event) {
+                Lifecycle.Event.ON_RESUME -> resumed=true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    resumed=false
+                    lifecycleSaveScope.launch(Dispatchers.Default) {
+                        val exact = synchronized(engine) {
+                            val identity=liveKey.get()
+                            if(identity!=null) engine.checkpoint()?.let { FluidSave(identity,it) } else null
+                        }
+                        if(exact!=null) {
+                            latestSave.set(exact)
+                            saves.trySend(exact)
+                        }
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer); latestSave.get()?.let { saves.trySend(it) } }
+    }
+    LaunchedEffect(saves) {
+        for(save in saves) withContext(Dispatchers.IO) { checkpointStore.save(scope,save.key,save.state) }
+    }
+    LaunchedEffect(reduced,scope) {
         var last=0L
+        var lastSaved=0L
         var transitioning=false
         var previous: PreparedFluid? = null
+        var appliedKey: String?=null
+        val initialKey=requestedKey
+        val restored=initialKey?.let { withContext(Dispatchers.IO) { checkpointStore.read(scope,it) } }
+        if(restored!=null && initialKey==requestedKey) {
+            frame=withContext(Dispatchers.Default) {
+                synchronized(engine) {
+                    engine.restore(restored)
+                    liveKey.set(initialKey)
+                    if(reduced) engine.finishTransition()
+                    engine.frame()
+                }
+            }
+            transitioning=engine.transitioning
+            appliedKey=initialKey
+        }
         while(true) {
             val now=withFrameNanos { it }
+            if(!resumed) { last=0L; continue }
             val next=currentPigment
             if(last!=0L && now-last<40_000_000L) continue
-            if(previous===next && (reduced || (next==null && !transitioning)) && last!=0L) continue
+            // A restored field stays visible while the matching artwork palette is being read.
+            if(previous===next && (reduced || (next==null && appliedKey==null && !transitioning)) && last!=0L) continue
             val dt=if(last==0L) .04f else ((now-last)/1e9f).coerceIn(.001f,.075f)
             last=now
             val beat=if(playing) max(AudioPulse.beat,AudioPulse.bass*.35f) else 0f
             val tiltX = deviceMotion.x
             val tiltY = deviceMotion.y
+            val targetKey=requestedKey
+            val shouldSave=now-lastSaved>=2_000_000_000L
             frame=withContext(Dispatchers.Default) {
-                engine.changePrepared(next?.pigment,next?.seed)
+                synchronized(engine) {
+                if(next!=null) {
+                    engine.changePrepared(next.pigment,next.seed)
+                    appliedKey=next.key
+                } else if(targetKey==null) {
+                    engine.changePrepared(null,null)
+                    appliedKey=null
+                }
                 if(reduced) engine.finishTransition() else engine.advance(dt,beat,tiltX,tiltY)
+                liveKey.set(appliedKey)
+                if(shouldSave && appliedKey!=null && appliedKey==targetKey) {
+                    engine.checkpoint()?.let {
+                        val save=FluidSave(appliedKey!!,it)
+                        latestSave.set(save)
+                        saves.trySend(save)
+                    }
+                    lastSaved=now
+                }
                 engine.frame().also { transitioning=engine.transitioning }
+                }
             }
             previous=next
         }

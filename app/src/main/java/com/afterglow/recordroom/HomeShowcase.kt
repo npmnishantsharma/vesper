@@ -46,6 +46,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -62,7 +67,7 @@ private fun Record.kindLabel() = when(remoteKind) {
 @Composable
 internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, bottomClearance: Dp, topClearance: Dp,
     editing: Boolean, onEditingChange: (Boolean) -> Unit,
-    onDragOverlay: (HomeDragOverlay?) -> Unit) {
+    onDragOverlay: (HomeDragOverlay?) -> Unit, viewport: HomeViewportStore) {
     var retry by remember { mutableIntStateOf(0) }
     var handledRetry by remember { mutableIntStateOf(0) }
     var refreshing by remember { mutableStateOf(false) }
@@ -140,13 +145,43 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
     val keys = sections.map { it.homeKey() }
     val ordered = options.ordered(keys)
     val visible = ordered.filterNot { it in options.hidden }.mapNotNull(byKey::get)
+    val lifecycle=LocalLifecycleOwner.current.lifecycle
+    var restored by remember(viewport) { mutableStateOf(false) }
+    LaunchedEffect(viewport, m.homeSnapshotReady, visible.isNotEmpty()) {
+        if(restored || !m.homeSnapshotReady || visible.isEmpty()) return@LaunchedEffect
+        val anchor=viewport.vertical
+        snapshotFlow { state.layoutInfo.totalItemsCount }.first { it>0 }
+        val prefix=(if(m.remoteHomeLoading && !refreshing) 1 else 0)+(if(m.remoteHomeError!=null) 1 else 0)
+        val index=visible.indexOfFirst { "shelf:"+it.homeKey()==anchor.key }
+        val target=if(index>=0) index+prefix else anchor.index.coerceAtMost(state.layoutInfo.totalItemsCount-1)
+        state.scrollToItem(target.coerceAtLeast(0),anchor.offset)
+        restored=true
+    }
+    fun captureViewport() {
+        if(!restored || !m.homeSnapshotReady || state.layoutInfo.totalItemsCount==0) return
+        val index=state.firstVisibleItemIndex
+        val key=state.layoutInfo.visibleItemsInfo.firstOrNull { it.index==index }?.key as? String ?: ""
+        viewport.setVertical(HomeAnchor(index,state.firstVisibleItemScrollOffset,key))
+    }
+    val capture by rememberUpdatedState({ captureViewport() })
+    LaunchedEffect(viewport,restored) {
+        if(!restored) return@LaunchedEffect
+        while(true) { delay(1000); capture(); viewport.flush() }
+    }
+    DisposableEffect(viewport,lifecycle) {
+        val observer=LifecycleEventObserver { _,event ->
+            if(event==Lifecycle.Event.ON_PAUSE || event==Lifecycle.Event.ON_STOP) { capture(); viewport.flush() }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { capture(); viewport.flush(); lifecycle.removeObserver(observer) }
+    }
     val nearEnd by remember(state) { derivedStateOf {
         val info = state.layoutInfo
         (state.firstVisibleItemIndex > 0 || state.firstVisibleItemScrollOffset > 0) &&
             (info.visibleItemsInfo.lastOrNull()?.index ?: -1) >= info.totalItemsCount - 3
     } }
-    LaunchedEffect(nearEnd, m.homeContinuation, m.homeMoreLoading, m.remoteHomeError, editing, refreshing) {
-        if (nearEnd && !refreshing && !editing && m.includesYouTube && m.homeContinuation != null &&
+    LaunchedEffect(nearEnd, m.homeContinuation, m.homeMoreLoading, m.remoteHomeError, editing, refreshing,restored) {
+        if (restored && nearEnd && !refreshing && !editing && m.includesYouTube && m.homeContinuation != null &&
             !m.homeMoreLoading && m.remoteHomeError == null) m.loadMoreHome()
     }
     // Coordinates are relative to the same list viewport throughout the gesture.
@@ -299,7 +334,7 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
                 } }) {
                 Box(Modifier.fillMaxWidth().animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))) {
                     HomeShelf(section, if (chosen == HomeLayout.AUTO) section.layout else chosen, options.compact, m, about,
-                        options.showSubtitles, options.showPlayButtons)
+                        options.showSubtitles, options.showPlayButtons,viewport)
                 }
                 // Draw-only outline, so entering customization never resizes the original shelf.
                 if (outline > 0f) Box(Modifier.matchParentSize().padding(horizontal=8.dp)
@@ -540,10 +575,30 @@ internal fun LiftedHomeShelf(item: HomeDragOverlay, m: RoomModel, backdropBlurre
 }
 
 @Composable
-private fun HomeShelf(section: YouTubeSection, layout: HomeLayout, compact: Boolean, m: RoomModel, about: () -> Unit, showSubtitles: Boolean, showPlayButtons: Boolean) {
+private fun rememberHomeRow(viewport: HomeViewportStore?, key: String, count: Int): LazyListState {
+    val saved=remember(viewport,key) { viewport?.row(key) ?: HomeAnchor() }
+    val state=androidx.compose.runtime.key(key) { rememberLazyListState(saved.index.coerceIn(0,(count-1).coerceAtLeast(0)),saved.offset) }
+    LaunchedEffect(viewport,state,key) {
+        if(viewport==null) return@LaunchedEffect
+        snapshotFlow { HomeAnchor(state.firstVisibleItemIndex,state.firstVisibleItemScrollOffset) }
+            .collect { viewport.setRow(key,it) }
+    }
+    return state
+}
+
+@Composable
+private fun HomeShelf(section: YouTubeSection, layout: HomeLayout, compact: Boolean, m: RoomModel, about: () -> Unit, showSubtitles: Boolean, showPlayButtons: Boolean, viewport: HomeViewportStore? = null) {
     val records = section.records
     val actual = if (layout == HomeLayout.AUTO) HomeLayout.CAROUSEL else layout
     val cardWidth = if (compact) 112.dp else 154.dp
+    val rowKey=section.homeKey()+"|"+actual.name+"|"+compact
+    val count=when(actual) {
+        HomeLayout.LIST -> (records.size+(if(compact) 4 else 3))/(if(compact) 5 else 4)
+        HomeLayout.FEATURE -> (records.size-1).coerceAtLeast(0)
+        else -> records.size
+    }
+    val recordScroll=rememberHomeRow(viewport,rowKey+"|records",count)
+    val destinationScroll=rememberHomeRow(viewport,rowKey+"|destinations",section.destinations.size)
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(Modifier.padding(horizontal = gutter).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -556,7 +611,7 @@ private fun HomeShelf(section: YouTubeSection, layout: HomeLayout, compact: Bool
             }
         }
         if (records.isNotEmpty()) when (actual) {
-            HomeLayout.LIST -> LazyRow(contentPadding = PaddingValues(horizontal = gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            HomeLayout.LIST -> LazyRow(state=recordScroll,contentPadding = PaddingValues(horizontal = gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(records.chunked(if (compact) 5 else 4)) { group ->
                     Column(Modifier.width(if (compact) 260.dp else 302.dp).glass(18).padding(8.dp)) {
                         group.forEach { HomeShelfRow(it, compact, m, showSubtitles, showPlayButtons) }
@@ -575,19 +630,19 @@ private fun HomeShelf(section: YouTubeSection, layout: HomeLayout, compact: Bool
             HomeLayout.VERTICAL -> Column(Modifier.padding(horizontal = gutter).fillMaxWidth().glass(18).padding(8.dp)) {
                 records.forEach { HomeShelfRow(it, compact, m, showSubtitles, showPlayButtons) }
             }
-            HomeLayout.WIDE -> LazyRow(contentPadding = PaddingValues(horizontal = gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            HomeLayout.WIDE -> LazyRow(state=recordScroll,contentPadding = PaddingValues(horizontal = gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(records, key = { it.id }) {
                     HomeShelfCard(it, m, Modifier.width(if (compact) 190.dp else 258.dp), compact, showSubtitles, showPlayButtons, wide = true)
                 }
             }
             HomeLayout.FEATURE -> {
                 Spotlight(records.first(), m, about)
-                if (records.size > 1) LazyRow(contentPadding = PaddingValues(horizontal = gutter),
+                if (records.size > 1) LazyRow(state=recordScroll,contentPadding = PaddingValues(horizontal = gutter),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(records.drop(1), key = { it.id }) { HomeShelfCard(it, m, Modifier.width(cardWidth), compact, showSubtitles, showPlayButtons) }
                 }
             }
-            else -> LazyRow(contentPadding = PaddingValues(horizontal = gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            else -> LazyRow(state=recordScroll,contentPadding = PaddingValues(horizontal = gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(records, key = { it.id }) { HomeShelfCard(it, m, Modifier.width(cardWidth), compact, showSubtitles, showPlayButtons) }
             }
         }
@@ -602,7 +657,7 @@ private fun HomeShelf(section: YouTubeSection, layout: HomeLayout, compact: Bool
                         }
                     }
                 }
-            } else LazyRow(contentPadding = PaddingValues(horizontal = gutter), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+            } else LazyRow(state=destinationScroll,contentPadding = PaddingValues(horizontal = gutter), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                 items(section.destinations, key = { it.endpoint.browseId + "|" + it.title }) { mood ->
                     HomeDestination(mood, m, Modifier.width(172.dp))
                 }
