@@ -103,9 +103,7 @@ class MainActivity : ComponentActivity() {
 fun RecordRoom(m:RoomModel) {
     val playingRecord=m.currentRecord
     val playingTrack=playingRecord?.tracks?.getOrNull(m.trackIndex)
-    val themeRecord=playingRecord?.let { r ->
-        playingTrack?.artUri?.takeIf { it != r.artUri }?.let { r.copy(art=0,artUri=it) } ?: r
-    }
+    val themeRecord=playingRecord?.let { r -> playingTrack?.let(r::forQueueTrack) ?: r }
     val prepared=rememberPreparedFluid(themeRecord,m.youtubeAccountRevision)
     val target=remember(prepared) { artworkAccent(prepared?.takeIf { it.fromArtwork }?.pigment) }
     val accent by androidx.compose.animation.animateColorAsState(target,
@@ -470,7 +468,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                 }
                 else -> if(shownPopup?.startsWith("sheet:")==true) {
                     val name=shownPopup.removePrefix("sheet:")
-                    val r=if(m.screen==Screen.PLAYER)m.currentRecord ?:m.selected else m.selected
+                    val r=if(m.screen==Screen.PLAYER)m.currentRecord?.let { q -> q.tracks.getOrNull(m.trackIndex)?.let { t -> q.forQueueTrack(t) } } ?:m.selected else m.selected
                     GlassBottomSheet(name,blurred,bounds,{sheet=null},bottomAnimation) {
                         key(name) {
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=22.dp).padding(bottom=28.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {

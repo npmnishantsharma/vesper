@@ -71,8 +71,7 @@ internal fun PlayerScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->
     var lyricsMode by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val record=m.currentRecord ?: return
     val track=record.tracks.getOrNull(m.trackIndex) ?: return
-    val r=record.copy(art=if(track.artUri!=null) 0 else record.art,
-        artUri=track.artUri ?: record.artUri,artist=track.artist ?: record.artist)
+    val r=record.forQueueTrack(track)
     LaunchedEffect(track.id,m.youtubeAccountRevision,lyricsMode) {
         if(r.remoteKind!=null) {
             m.loadRemotePlaybackContext()
@@ -84,6 +83,11 @@ internal fun PlayerScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->
     LaunchedEffect(lyricsMode,track.id,m.youtubeAccountRevision,nativeLoading,durationReady) {
         if(lyricsMode && !nativeLoading && durationReady) m.loadSyncedLyrics()
     }
+    LaunchedEffect(lyricsMode,track.id,m.youtubeAccountRevision,m.preferWordLyrics,durationReady) {
+        if(lyricsMode && m.preferWordLyrics && durationReady)m.loadWordLyrics()
+        else m.cancelWordLyricsLookup()
+    }
+    DisposableEffect(Unit) { onDispose { m.cancelWordLyricsLookup() } }
     BackHandler(lyricsMode && m.screen==Screen.PLAYER) { lyricsMode=false }
     val transition=updateTransition(lyricsMode,label="vinyl to lyrics")
     val progress by transition.animateFloat(transitionSpec={tween(460,easing=FastOutSlowInEasing)},label="player layout") { if(it)1f else 0f }
@@ -117,7 +121,7 @@ internal fun PlayerScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->
             transition.AnimatedVisibility(visible={it},modifier=Modifier.fillMaxSize().padding(top=smallRow+8.dp),
                 enter=slideInVertically(tween(460,easing=FastOutSlowInEasing)){it}+fadeIn(tween(300,delayMillis=90)),
                 exit=slideOutVertically(tween(380,easing=FastOutSlowInEasing)){it}+fadeOut(tween(220))) {
-                PlayerLyrics(m,Modifier.fillMaxSize())
+                PlayerLyrics(m,Modifier.fillMaxSize(),visible=lyricsMode)
             }
             // Keep this node mounted (and its rotation state intact) throughout the transition.
             Box(Modifier.offset(x=discX,y=discY).size(discSize),contentAlignment=Alignment.Center) {

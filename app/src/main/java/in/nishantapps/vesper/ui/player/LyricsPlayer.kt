@@ -1,8 +1,11 @@
 package `in`.nishantapps.vesper.ui.player
 
+import `in`.nishantapps.vesper.core.model.isRemoteTrack
+
 import `in`.nishantapps.vesper.core.state.*
 import `in`.nishantapps.vesper.data.catalog.*
 import `in`.nishantapps.vesper.ui.components.*
+import `in`.nishantapps.vesper.playback.lyrics.*
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -26,6 +29,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.style.ResolvedTextDirection
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -51,19 +60,39 @@ internal fun activePlaybackCue(cues: List<YouTubeTranscriptCue>,position: Long):
 }
 
 @Composable
-internal fun PlayerLyrics(m:RoomModel, modifier:Modifier=Modifier) {
+internal fun PlayerLyrics(m:RoomModel, modifier:Modifier=Modifier,visible:Boolean=true) {
     val record=m.currentRecord ?: return
     val track=record.tracks.getOrNull(m.trackIndex) ?: return
     val text=m.lyricsFor(track.id).orEmpty()
-    val cues=m.captionsFor(track.id)
+    val fallback=m.captionsFor(track.id)
+    val candidate=m.wordLyricsFor(track.id)
+    val rich=candidate?.takeIf { it.hasWordTiming || fallback.isEmpty() }
+    val cues=remember(rich,fallback) { rich?.cues ?: fallback }
     var preferTimed by rememberSaveable { mutableStateOf(true) }
-    var settings by rememberSaveable { mutableStateOf(false) }
     val timed=cues.isNotEmpty() && (preferTimed || text.isBlank())
-    val loading=m.lyricsLoadingFor(track.id) || m.captionsLoadingFor(track.id) || m.syncedLoadingFor(track.id)
-    val source=m.timingSource(track.id)
+    val clock=remember(track.id) { mutableLongStateOf(m.lyricClock(track.id)+m.lyricsOffsetMs) }
+    LaunchedEffect(track.id,visible,timed,m.playing,m.buffering,m.lyricsOffsetMs,rich?.hasWordTiming) {
+        if(visible && timed && rich?.hasWordTiming==true && m.playing && !m.buffering) {
+            while(true) {
+                withFrameNanos { }
+                clock.longValue=m.lyricClock(track.id)+m.lyricsOffsetMs
+            }
+        } else clock.longValue=m.lyricClock(track.id)+m.lyricsOffsetMs
+    }
+    LaunchedEffect(m.position,m.lyricsOffsetMs,visible) {
+        if(visible)clock.longValue=m.lyricClock(track.id)+m.lyricsOffsetMs
+    }
+    var settings by rememberSaveable { mutableStateOf(false) }
+    val loading=m.lyricsLoadingFor(track.id) || m.captionsLoadingFor(track.id) || m.syncedLoadingFor(track.id) || m.wordLyricsLoadingFor(track.id)
+    val source=if(rich!=null)"Unison" else m.timingSource(track.id)
     Column(modifier) {
         Row(Modifier.fillMaxWidth().height(36.dp),verticalAlignment=Alignment.CenterVertically) {
-            Eyebrow(if(timed && source=="YouTube captions") "CAPTIONS" else "LYRICS",Muted)
+            Eyebrow(when {
+                timed && rich?.hasWordTiming==true -> "WORD SYNC"
+                timed && source=="YouTube captions" -> "CAPTIONS"
+                timed -> "LINE SYNC"
+                else -> "LYRICS"
+            },Muted)
             Spacer(Modifier.weight(1f))
             if(text.isNotBlank() && cues.isNotEmpty()) {
                 TextButton(onClick={preferTimed=!timed}) { Text(if(timed)"Read lyrics" else "Synced lyrics",color=Ink,fontSize=12.sp) }
@@ -77,7 +106,7 @@ internal fun PlayerLyrics(m:RoomModel, modifier:Modifier=Modifier) {
             }
         }
         AnimatedVisibility(settings) {
-            Column(Modifier.fillMaxWidth().glass(18).padding(10.dp)) {
+            Column(Modifier.fillMaxWidth().heightIn(max=280.dp).glass(18).verticalScroll(rememberScrollState()).padding(10.dp)) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                     Text("Text size",Modifier.weight(1f),color=Ink,fontSize=12.sp)
                     TextButton(onClick={m.changeLyricsFont(m.lyricsFontSize-2)}) { Text("A−") }
@@ -87,6 +116,21 @@ internal fun PlayerLyrics(m:RoomModel, modifier:Modifier=Modifier) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                     Text("Focus current line",Modifier.weight(1f),color=Ink,fontSize=12.sp)
                     Switch(checked=m.lyricsFocus,onCheckedChange=m::changeLyricsFocus)
+                }
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Prefer word sync",color=Ink,fontSize=12.sp)
+                        Text("Community lyrics from Unison",color=Muted,fontSize=10.sp)
+                    }
+                    Switch(checked=m.preferWordLyrics,onCheckedChange=m::changeWordLyrics)
+                }
+                if(rich?.lines?.any { it.translation!=null }==true) Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                    Text("Translation",Modifier.weight(1f),color=Ink,fontSize=12.sp)
+                    Switch(checked=m.showLyricTranslation,onCheckedChange=m::changeLyricTranslation)
+                }
+                if(rich?.lines?.any { it.romanization!=null }==true) Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                    Text("Romanization",Modifier.weight(1f),color=Ink,fontSize=12.sp)
+                    Switch(checked=m.showLyricRomanization,onCheckedChange=m::changeLyricRomanization)
                 }
                 if(timed) Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                     Text("Timing",Modifier.weight(1f),color=Ink,fontSize=12.sp)
@@ -100,7 +144,8 @@ internal fun PlayerLyrics(m:RoomModel, modifier:Modifier=Modifier) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
             key(track.id,timed,if(timed) source else "") {
                 when {
-                    timed -> TimedLyricViewport(cues,m.position+m.lyricsOffsetMs,Modifier.fillMaxSize(),m.lyricsFontSize,m.lyricsFocus) { cue ->
+                    timed -> TimedLyricViewport(cues,clock,Modifier.fillMaxSize(),m.lyricsFontSize,m.lyricsFocus,
+                        rich,m.showLyricTranslation,m.showLyricRomanization) { cue ->
                         if(m.duration>0) m.seek(((cue.startOffsetMs-m.lyricsOffsetMs).toFloat()/m.duration).coerceIn(0f,1f))
                     }
                     text.isNotBlank() -> {
@@ -120,7 +165,7 @@ internal fun PlayerLyrics(m:RoomModel, modifier:Modifier=Modifier) {
                         } else {
                             Icon(RecordIcons.Lyrics,null,Modifier.size(38.dp),tint=Muted)
                             Text("Lyrics unavailable",color=Ink,fontWeight=FontWeight.Medium)
-                            TextButton(onClick={if(record.remoteKind!=null) { m.loadRemotePlaybackContext(force=true);m.loadTranscript(force=true) } else m.loadSyncedLyrics(force=true)}) {
+                            TextButton(onClick={m.loadWordLyrics(force=true);if(track.isRemoteTrack) { m.loadRemotePlaybackContext(force=true);m.loadTranscript(force=true) } else m.loadSyncedLyrics(force=true)}) {
                                 Text("Try again")
                             }
                         }
@@ -132,10 +177,11 @@ internal fun PlayerLyrics(m:RoomModel, modifier:Modifier=Modifier) {
 }
 
 @Composable
-private fun TimedLyricViewport(cues:List<YouTubeTranscriptCue>,position:Long,modifier:Modifier,fontSize:Int,focus:Boolean,onSeek:(YouTubeTranscriptCue)->Unit) {
+private fun TimedLyricViewport(cues:List<YouTubeTranscriptCue>,position:State<Long>,modifier:Modifier,fontSize:Int,focus:Boolean,
+    rich:RichLyrics?,translation:Boolean,romanization:Boolean,onSeek:(YouTubeTranscriptCue)->Unit) {
     val state=rememberLazyListState()
     var following by remember { mutableStateOf(true) }
-    val active=activePlaybackCue(cues,position)
+    val active by remember(cues,position) { derivedStateOf { activePlaybackCue(cues,position.value) } }
     val gesture=remember {
         object:NestedScrollConnection {
             override fun onPreScroll(available:Offset,source:NestedScrollSource):Offset {
@@ -157,14 +203,85 @@ private fun TimedLyricViewport(cues:List<YouTubeTranscriptCue>,position:Long,mod
                 val color by animateColorAsState(if(selected || !following || !focus)Ink else Ink.copy(alpha=if(i<active).30f else .42f),
                     tween(340),label="lyric emphasis")
                 val blur by animateDpAsState(if(selected || !following || !focus)0.dp else 1.6.dp,tween(340),label="lyric focus")
-                Text(cue.text,Modifier.fillMaxWidth().clickable { onSeek(cue);following=true }.blur(blur),
-                    color=color,fontSize=fontSize.sp,lineHeight=(fontSize+6).sp,fontWeight=FontWeight.Bold)
+                val line=rich?.lines?.getOrNull(i)
+                Column(Modifier.fillMaxWidth().clickable { onSeek(cue);following=true }.blur(blur)) {
+                    if(i==active && line!=null && line.words.isNotEmpty()) {
+                        KaraokeLine(line,position,fontSize)
+                    } else Text(cue.text,color=color,fontSize=fontSize.sp,lineHeight=(fontSize+6).sp,fontWeight=FontWeight.Bold)
+                    if(romanization)line?.romanization?.let { Text(it,color=color.copy(alpha=if(selected).80f else .48f),
+                        fontSize=(fontSize*.58f).sp,lineHeight=(fontSize*.70f).sp,modifier=Modifier.padding(top=4.dp)) }
+                    if(translation)line?.translation?.let { Text(it,color=color.copy(alpha=if(selected).75f else .42f),
+                        fontSize=(fontSize*.55f).sp,lineHeight=(fontSize*.68f).sp,modifier=Modifier.padding(top=4.dp)) }
+                }
+            }
+            if(rich!=null) item("unison-credit") {
+                val uri=LocalUriHandler.current
+                Column(Modifier.fillMaxWidth().padding(vertical=8.dp)) {
+                    Text("Lyrics from Unison",color=Muted,fontSize=12.sp,
+                        modifier=Modifier.clickable { uri.openUri("https://unison.betterlyrics.org/song/"+rich.videoId) })
+                    Text("Submitted by "+rich.contributor,color=Muted,fontSize=12.sp,
+                        modifier=Modifier.clickable { uri.openUri("https://unison.betterlyrics.org/curator/"+rich.contributorId) })
+                }
             }
         }
         AnimatedVisibility(!following,Modifier.align(Alignment.BottomCenter).padding(bottom=8.dp),enter=fadeIn(),exit=fadeOut()) {
             TextButton(onClick={following=true},modifier=Modifier.frostedChrome(24,false)) { Text("Resume following",color=Ink) }
         }
     }
+}
+
+/** The actual text layout supplies glyph bounds, so wrapping and RTL runs keep their shape.
+ *  Only the active row reads the frame clock in its draw phase.
+ */
+@Composable
+private fun KaraokeLine(line:WordLyricLine,position:State<Long>,fontSize:Int) {
+    var layout by remember(line.cue.text,fontSize) { mutableStateOf<TextLayoutResult?>(null) }
+    val lit=Ink
+    Text(line.cue.text,modifier=Modifier.fillMaxWidth().drawWithContent {
+        drawContent()
+        val result=layout ?: return@drawWithContent
+        val now=position.value
+        val completed=Path()
+        for(word in line.words) {
+            val progress=word.progress(now)
+            if(progress<=0f)continue
+            val from=word.from.coerceIn(0,line.cue.text.length)
+            val to=word.to.coerceIn(from,line.cue.text.length)
+            if(from==to)continue
+            if(progress>=1f) {
+                completed.addPath(result.getPathForRange(from,to))
+                continue
+            }
+            val segments=mutableListOf<Pair<IntRange,Float>>()
+            var cursor=from
+            while(cursor<to) {
+                val row=result.getLineForOffset(cursor)
+                val end=minOf(to,result.getLineEnd(row)).coerceAtLeast(cursor+1)
+                val path=result.getPathForRange(cursor,end)
+                segments+=(cursor until end) to path.getBounds().width.coerceAtLeast(0f)
+                cursor=end
+            }
+            var remaining=segments.sumOf { it.second.toDouble() }.toFloat()*progress
+            for((range,width) in segments) {
+                if(width<=0f)continue
+                val path=result.getPathForRange(range.first,range.last+1)
+                if(remaining>=width)completed.addPath(path)
+                else if(remaining>0f) {
+                    val bounds=path.getBounds()
+                    val rtl=result.getBidiRunDirection(range.first)==ResolvedTextDirection.Rtl
+                    clipPath(path) {
+                        clipRect(left=if(rtl)bounds.right-remaining else bounds.left,top=bounds.top,
+                            right=if(rtl)bounds.right else bounds.left+remaining,bottom=bounds.bottom) {
+                            drawText(result,color=lit)
+                        }
+                    }
+                }
+                remaining-=width
+            }
+        }
+        clipPath(completed) { drawText(result,color=lit) }
+    },color=Ink.copy(alpha=.35f),fontSize=fontSize.sp,lineHeight=(fontSize+6).sp,fontWeight=FontWeight.Bold,
+        onTextLayout={layout=it})
 }
 
 private fun Modifier.lyricEdges():Modifier = graphicsLayer { compositingStrategy=CompositingStrategy.Offscreen }

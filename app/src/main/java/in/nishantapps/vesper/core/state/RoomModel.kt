@@ -84,7 +84,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
                 // Restoring the same saved account must not discard its cached Home.
                 if (candidate != null || youtubeAccountRevision != youtubeSession.revision) {
                     lastPlayback.clearRemote()
-                    if (currentRecord?.remoteKind != null) {
+                    if (currentRecord?.hasRemoteTracks == true) {
                         controller?.stop()
                         controller?.clearMediaItems()
                         if (screen == Screen.PLAYER) back()
@@ -125,7 +125,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
                 message = "YouTube Music disconnected."
             }
         }
-        if (currentRecord?.remoteKind != null) {
+        if (currentRecord?.hasRemoteTracks == true) {
             remotePlaybackError=null
             pendingPlay?.cancel()
             controller?.stop()
@@ -182,6 +182,64 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     internal var lyricsFontSize by mutableIntStateOf(prefs.getInt("lyrics_font",29).coerceIn(20,36)); private set
     internal var lyricsOffsetMs by mutableLongStateOf(0L); private set
     internal var lyricsFocus by mutableStateOf(prefs.getBoolean("lyrics_focus",true)); private set
+    internal var preferWordLyrics by mutableStateOf(prefs.getBoolean("lyrics_word_sync",true)); private set
+    internal var showLyricTranslation by mutableStateOf(prefs.getBoolean("lyrics_translation",false)); private set
+    internal var showLyricRomanization by mutableStateOf(prefs.getBoolean("lyrics_romanization",false)); private set
+    internal fun changeWordLyrics(value:Boolean) {
+        preferWordLyrics=value
+        prefs.edit().putBoolean("lyrics_word_sync",value).apply()
+        if(!value) { cancelWordLyricsLookup() }
+    }
+    internal fun changeLyricTranslation(value:Boolean) {
+        showLyricTranslation=value
+        prefs.edit().putBoolean("lyrics_translation",value).apply()
+    }
+    internal fun changeLyricRomanization(value:Boolean) {
+        showLyricRomanization=value
+        prefs.edit().putBoolean("lyrics_romanization",value).apply()
+    }
+    private val unisonLyrics=UnisonLyrics()
+    private var richLyrics by mutableStateOf<RichLyrics?>(null)
+    private var richLyricsTrackId by mutableStateOf<String?>(null)
+    private var richLyricsLoading by mutableStateOf(false)
+    private var richLyricsJob:Job?=null
+    internal fun wordLyricsFor(trackId:String)=richLyrics.takeIf { richLyricsTrackId==trackId && preferWordLyrics }
+    internal fun wordLyricsLoadingFor(trackId:String)=richLyricsTrackId==trackId && richLyricsLoading
+    internal fun lyricClock(trackId:String):Long {
+        val c=controller
+        return if(c?.currentMediaItem?.mediaId==trackId)c.currentPosition.coerceAtLeast(0L) else position
+    }
+    internal fun loadWordLyrics(force:Boolean=false) {
+        if(!preferWordLyrics)return
+        val record=currentRecord ?: return
+        val track=record.tracks.getOrNull(trackIndex) ?: return
+        if(richLyricsTrackId==track.id && (!force || richLyricsLoading))return
+        val seconds=if(duration in 1000L..3600000L)((duration+500)/1000).toInt() else track.seconds
+        if(seconds !in 1..3600)return
+        richLyricsJob?.cancel()
+        richLyricsTrackId=track.id
+        richLyrics=null
+        richLyricsLoading=true
+        val revision=youtubeAccountRevision
+        fun stillCurrent()=revision==youtubeAccountRevision && richLyricsTrackId==track.id &&
+            currentRecord?.tracks?.getOrNull(trackIndex)?.id==track.id
+        richLyricsJob=viewModelScope.launch {
+            try {
+                val result=unisonLyrics.lookup(track.id.removePrefix("yt-track-").takeIf { track.isRemoteTrack },
+                    track.title,track.artist ?: track.queueOrigin(record).artist,seconds)
+                if(stillCurrent() && preferWordLyrics)richLyrics=result
+            } catch(cancel:kotlinx.coroutines.CancellationException) { throw cancel }
+            catch(error:Exception) { ErrorReporter.report("playback","word_lyrics",error) }
+            finally { if(stillCurrent())richLyricsLoading=false }
+        }
+    }
+    internal fun cancelWordLyricsLookup() {
+        if(richLyricsLoading) {
+            richLyricsJob?.cancel()
+            richLyricsTrackId=null
+            richLyricsLoading=false
+        }
+    }
     internal fun changeLyricsFont(value:Int) {
         lyricsFontSize=value.coerceIn(20,36)
         prefs.edit().putInt("lyrics_font",lyricsFontSize).apply()
@@ -195,7 +253,10 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     var remoteQueueContinuation by mutableStateOf<String?>(null); private set
     var remoteQueueLoading by mutableStateOf(false); private set
     internal var remoteQueueError by mutableStateOf<String?>(null); private set
-    internal val canLoadRecommendations get()=currentRecord?.remoteKind==YouTubeKind.SONG
+    internal val activeTrackIsRemote get()=currentRecord?.tracks?.getOrNull(trackIndex)?.isRemoteTrack==true
+    internal val canLoadRecommendations get()=currentRecord?.let { r ->
+        r.tracks.getOrNull(trackIndex)?.let { it.isRemoteTrack && it.queueOrigin(r).kind==YouTubeKind.SONG }
+    }==true
     private var queueEndpoint:YouTubeWatchEndpoint?=null
     internal fun retryQueueRecommendations() {
         if(!canLoadRecommendations || remoteQueueLoading) return
@@ -317,6 +378,10 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         queueVideoId = null
         remoteLyrics = null
         nativeTimedLyrics = emptyList()
+        richLyricsJob?.cancel()
+        richLyricsTrackId=null
+        richLyrics=null
+        richLyricsLoading=false
         syncedJob?.cancel()
         syncedTrackId = null
         syncedLyrics = emptyList()
@@ -578,7 +643,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
             currentRecord?.tracks?.getOrNull(trackIndex)?.id==track.id
         syncedJob=viewModelScope.launch {
             try {
-                val result=lookupSyncedLyrics(track.title,track.artist ?: record.artist,seconds)
+                val result=lookupSyncedLyrics(track.title,track.artist ?: track.queueOrigin(record).artist,seconds)
                 if(stillCurrent()) syncedLyrics=result
             } catch(cancel:kotlinx.coroutines.CancellationException) { throw cancel }
             catch(error:Exception) { ErrorReporter.report("playback","synced_lyrics",error) }
@@ -589,8 +654,8 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     fun captionsLoadingFor(trackId: String): Boolean = transcriptTrackId == trackId && remoteTranscriptLoading
 
     fun loadRemotePlaybackContext(force: Boolean = false) {
-        val record = currentRecord?.takeIf { it.remoteKind != null && !it.isDemo } ?: return
-        val track = record.tracks.getOrNull(trackIndex) ?: return
+        val record = currentRecord?.takeUnless { it.isDemo } ?: return
+        val track = record.tracks.getOrNull(trackIndex)?.takeIf { it.isRemoteTrack } ?: return
         if (!force && playbackExtrasTrackId == track.id) return
         playbackExtrasTrackId = track.id
         remoteLyrics = null
@@ -611,7 +676,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         fun stillCurrent() = generation == playbackExtrasGeneration && revision == youtubeAccountRevision &&
             playbackExtrasTrackId == track.id && currentRecord?.tracks?.getOrNull(trackIndex)?.id == track.id
         remoteQueueTracks = record.tracks
-        val fillQueue=record.remoteKind==YouTubeKind.SONG && !suppressAutomaticQueue
+        val fillQueue=track.queueOrigin(record).kind==YouTubeKind.SONG && !suppressAutomaticQueue
         val queueRequest=queueGeneration
         if(fillQueue) {
             remoteQueueContinuation=null
@@ -705,7 +770,11 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         if (!queueMatches(c,current)) return
         val known = current.tracks.mapTo(mutableSetOf()) { it.id }
         val additions = tracks.asSequence().filter { it.id.startsWith("yt-track-") && it.id !in removedQueueIds && known.add(it.id) }
-            .mapNotNull { t -> playbackItem(app,SongMenuTarget(record,t).song,t)?.let { t to it } }
+            .mapNotNull { t ->
+                val song=SongMenuTarget(record,t).song
+                val entry=song.tracks.single().withQueueOrigin(song)
+                playbackItem(app,song,entry)?.let { entry to it }
+            }
             .take((150-current.tracks.size).coerceAtLeast(0)).toList()
         if (additions.isEmpty()) return
         updateQueue(current,current.tracks + additions.map { it.first }) { c.addMediaItems(additions.map { it.second }) }
@@ -796,10 +865,9 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
 
     private var suppressAutomaticQueue=false
     /** Queue picker searches independently of the main Search screen. */
-    internal suspend fun searchQueueSongs(query:String):List<Record> {
+    internal suspend fun searchQueueSongs(query:String,online:Boolean):List<Record> {
         val term=query.trim().take(200)
-        val active=currentRecord ?: return emptyList()
-        val online=active.remoteKind!=null
+        if(currentRecord==null) return emptyList()
         if(!online) return localRecords.filter { it.tracks.size==1 &&
             (term.isBlank() || it.title.contains(term,true) || it.artist.contains(term,true)) }.take(40)
         val revision=youtubeAccountRevision
@@ -809,7 +877,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         }.distinctBy { it.id }
         if(term.isBlank()) return cached.take(40)
         val page=youtube.search(term,YouTubeKind.SONG)
-        if(revision!=youtubeAccountRevision || currentRecord?.remoteKind==null) return emptyList()
+        if(revision!=youtubeAccountRevision || currentRecord==null) return emptyList()
         return (page.records + cached).filter { it.remoteKind==YouTubeKind.SONG && it.tracks.size==1 }
             .distinctBy { it.id }.take(40)
     }
@@ -817,14 +885,10 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     internal fun enqueueSong(target:SongMenuTarget,next:Boolean) {
         val c=controller ?: run { message="Playback is starting. Try again."; return }
         val song=target.song
-        val track=song.tracks.single()
+        val track=song.tracks.single().withQueueOrigin(song)
         val r=currentRecord
         if(r==null || c.mediaItemCount==0) { play(song); return }
         if(!queueMatches(c,r)) { message="Queue is updating. Try again."; return }
-        if((r.remoteKind!=null)!=(song.remoteKind!=null)) {
-            message="Local and online tracks currently use separate queues."
-            return
-        }
         val existing=r.tracks.indexOfFirst { it.id==track.id }
         if(existing>=0) {
             if(next && existing>c.currentMediaItemIndex+1) {
@@ -1083,11 +1147,16 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
                 ready = true
                 c.setPlaybackParameters(androidx.media3.common.PlaybackParameters(playbackSpeed,playbackPitch))
                 c.addListener(object : Player.Listener {
-                    override fun onEvents(player: Player, events: Player.Events) { sync() }
+                    override fun onEvents(player: Player, events: Player.Events) {
+                        sync()
+                        if(events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION) && activeTrackIsRemote && canLoadRecommendations &&
+                            currentRecord?.tracks?.size?.let { it<=trackIndex+1 }==true)
+                            loadRemotePlaybackContext()
+                    }
                     override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                         buffering = false
                         playing = false
-                        if (currentRecord?.remoteKind != null) {
+                        if (activeTrackIsRemote) {
                             val causes = generateSequence<Throwable>(error) { it.cause }.toList()
                             val unavailable = causes.filterIsInstance<RemoteAudioUnavailable>().firstOrNull()
                             val responseCode = causes.filterIsInstance<MediaHttpFailure>().firstOrNull()?.status
@@ -1127,7 +1196,18 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
             val i = c.currentMediaItemIndex.takeIf { r.tracks.getOrNull(it)?.id==id }
                 ?: r.tracks.indexOfFirst { it.id==id }
             if(i >= 0) {
-                if(i!=trackIndex) lyricsOffsetMs=0L
+                if(i!=trackIndex) {
+                    lyricsOffsetMs=0L
+                    remotePlaybackError=null
+                    if(!r.tracks[i].isRemoteTrack) {
+                        playbackExtrasJob?.cancel()
+                        playbackExtrasGeneration++
+                        playbackExtrasTrackId=null
+                        remoteQueueLoading=false
+                        remoteLyricsLoading=false
+                        remoteRelatedRecords=emptyList()
+                    }
+                }
                 trackIndex=i
             }
         }
@@ -1230,7 +1310,8 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         startPlayback(playable, index, shuffled)
     }
 
-    private fun startPlayback(record: Record, index:Int, shuffled:Boolean) {
+    private fun startPlayback(sourceRecord: Record, index:Int, shuffled:Boolean) {
+        val record=sourceRecord.copy(tracks=sourceRecord.tracks.map { it.withQueueOrigin(sourceRecord) })
         playbackExtrasJob?.cancel()
         queueGeneration++
         removedQueueIds.clear()
@@ -1245,6 +1326,10 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         remoteQueueTracks = record.tracks
         remoteLyrics = null
         nativeTimedLyrics = emptyList()
+        richLyricsJob?.cancel()
+        richLyricsTrackId=null
+        richLyrics=null
+        richLyricsLoading=false
         syncedJob?.cancel()
         syncedTrackId = null
         syncedLyrics = emptyList()
@@ -1264,8 +1349,8 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
                 return
             }
         }
-        if (record.remoteKind != null) {
-            rememberRemote(listOf(record))
+        if (record.remoteKind != null && !record.isMixedQueue) {
+            rememberRemote(listOf(sourceRecord))
             val revision = youtubeAccountRevision
             viewModelScope.launch {
                 if (record.artUri != null) {
@@ -1290,12 +1375,15 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         sync()
         // Keep navigation independent of playback. The mini-player observes currentRecord.
         playbackExtrasTrackId = null
-        if (record.remoteKind == YouTubeKind.SONG) loadRemotePlaybackContext()
+        if (activeTrackIsRemote && canLoadRecommendations) loadRemotePlaybackContext()
     }
     fun retryNativePlayback() {
-        val record = currentRecord ?: return
-        val index = trackIndex
-        play(record, index, shuffle)
+        val c=controller ?: return
+        if(currentRecord==null || c.currentMediaItem==null) return
+        remotePlaybackError=null
+        c.prepare()
+        c.play()
+        sync()
     }
 
     fun setAudioSettings(speed:Float,pitch:Float) {
@@ -1394,12 +1482,19 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
             if(updated==null) {message="Couldn't load artwork.";return@launch}
             localRecords=localRecords.map { if(it.id==updated.id)updated else it }
             if(selected?.id==updated.id) selected=updated
-            if(currentRecord?.id==updated.id) {
-                currentRecord=updated
-                controller?.let { c ->
-                    val index=c.currentMediaItemIndex
-                    if(index in 0 until c.mediaItemCount && c.currentMediaItem?.mediaId==updated.tracks.firstOrNull()?.id) {
-                        playbackItem(app,updated,updated.tracks.first())?.let { c.replaceMediaItem(index,it) }
+            currentRecord?.let { queue ->
+                val ids=updated.tracks.mapTo(mutableSetOf()) { it.id }
+                if(queue.tracks.any { !it.isRemoteTrack && it.id in ids }) {
+                    val changed=queue.tracks.map { t ->
+                        if(!t.isRemoteTrack && t.id in ids) t.copy(artUri=updated.artUri,origin=null).withQueueOrigin(updated) else t
+                    }
+                    currentRecord=queue.copy(tracks=changed,artUri=if(queue.id==updated.id)updated.artUri else queue.artUri,
+                        colors=if(queue.id==updated.id)updated.colors else queue.colors)
+                    controller?.let { c ->
+                        changed.forEachIndexed { index,t ->
+                            if(!t.isRemoteTrack && t.id in ids && c.mediaItemCount>index && c.getMediaItemAt(index).mediaId==t.id)
+                                playbackItem(app,updated,t)?.let { c.replaceMediaItem(index,it) }
+                        }
                     }
                 }
             }

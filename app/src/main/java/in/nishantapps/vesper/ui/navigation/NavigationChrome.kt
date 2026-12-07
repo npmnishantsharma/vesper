@@ -150,10 +150,10 @@ internal fun MiniPlayer(m:RoomModel,r:Record,backdropBlurred:Boolean,onBounds:(R
             .onGloballyPositioned { onBounds(Rect(it.positionInRoot(), Size(it.size.width.toFloat(), it.size.height.toFloat()))) }
             .shadow(8.dp,RoundedCornerShape(32.dp),clip=false).frostedChrome(32,backdropBlurred).clickable{m.showPlayer()}.padding(horizontal=10.dp),
             verticalAlignment=Alignment.CenterVertically) {
-            Cover(if(t.artUri!=null) r.copy(art=0,artUri=t.artUri) else r,Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)))
+            Cover(r.forQueueTrack(t),Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)))
             Column(Modifier.weight(1f).padding(horizontal=10.dp)){
                 Text(t.title,fontWeight=FontWeight.Medium,color=Ink,maxLines=1,overflow=TextOverflow.Ellipsis)
-                Text(t.artist ?: r.artist,fontSize=11.sp,color=Ink.copy(alpha=.84f),maxLines=1,overflow=TextOverflow.Ellipsis)
+                Text(t.artist ?: t.queueOrigin(r).artist,fontSize=11.sp,color=Ink.copy(alpha=.84f),maxLines=1,overflow=TextOverflow.Ellipsis)
             }
             GlassIcon(if(m.playing || m.buffering)RecordIcons.Pause else RecordIcons.Play,"Play or pause",size=42,onClick=m::toggle)
             Spacer(Modifier.width(6.dp));GlassIcon(RecordIcons.Next,"Next",size=42,onClick=m::next)

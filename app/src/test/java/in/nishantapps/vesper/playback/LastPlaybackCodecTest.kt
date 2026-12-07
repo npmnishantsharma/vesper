@@ -33,6 +33,59 @@ class LastPlaybackCodecTest {
         encoded.put("index", 3)
         assertNull(LastPlaybackCodec.decode(encoded,"false:8"))
     }
+    @Test fun mixedQueueRestoresBothSourcesInOrderWithLocalTrackActive() {
+        val local=Record("local-1","Local","Local artist",Source.LOCAL,"Local",
+            tracks=listOf(Track("Local",150,"content://media/audio/1","local-1")))
+        val online=track.withQueueOrigin(record)
+        val mixed=local.copy(tracks=listOf(local.tracks.single().withQueueOrigin(local),online))
+        val encoded=LastPlaybackCodec.encode(LastPlayback(mixed,0,5000,false,0,"true:7"))
+        assertTrue(encoded.getBoolean("remote"))
+        assertFalse(encoded.getBoolean("rootRemote"))
+        assertFalse(encoded.toString().contains("token=secret"))
+        val restored=LastPlaybackCodec.decode(encoded,"true:7")!!
+        assertTrue(restored.record.isMixedQueue)
+        assertEquals(listOf("local-1","yt-track-abcdefghijk"),restored.record.tracks.map { it.id })
+        assertEquals("content://media/audio/1",restored.record.tracks[0].uri)
+        assertEquals("https://music.youtube.com/watch?v=abcdefghijk",restored.record.tracks[1].uri)
+        assertEquals("album-id",restored.record.tracks[1].origin?.remoteId)
+        assertEquals(0,restored.index)
+        assertEquals(5000L,restored.position)
+        assertNull(LastPlaybackCodec.decode(encoded,"false:8"))
+        // Scope protection must hold even if the root flag is false.
+        encoded.put("remote",false)
+        assertNull(LastPlaybackCodec.decode(encoded,"true:8"))
+    }
+
+    @Test fun remoteRootWithLocalTrackDoesNotBorrowRemoteArtworkOrArtist() {
+        val local=Record("local-2","Local","Local artist",Source.LOCAL,"Local",
+            tracks=listOf(Track("Local",100,"content://media/audio/2","local-2")))
+        val mixed=record.copy(artUri="https://i.ytimg.com/album.jpg",
+            tracks=listOf(track.withQueueOrigin(record),local.tracks.single().withQueueOrigin(local)))
+        val encoded=LastPlaybackCodec.encode(LastPlayback(mixed,1,2000,false,0,"true:7"))
+        val restored=LastPlaybackCodec.decode(encoded,"true:7")!!
+        val entry=restored.record.tracks[restored.index]
+        val song=SongMenuTarget(restored.record,entry).song
+        assertEquals(Source.LOCAL,song.source)
+        assertEquals("Local artist",song.artist)
+        assertNull(song.artUri)
+        assertNull(song.remoteKind)
+        assertEquals("content://media/audio/2",song.tracks.single().uri)
+        val online=SongMenuTarget(restored.record,restored.record.tracks[0]).song
+        assertEquals(Source.YOUTUBE,online.source)
+        assertEquals("yt-song-abcdefghijk",online.id)
+        assertEquals(track.artUri,online.artUri)
+        assertNull(LastPlaybackCodec.decode(encoded,"true:9"))
+    }
+
+    @Test fun legacySnapshotsStillDecodeWithoutTrackOrigins() {
+        val encoded=LastPlaybackCodec.encode(LastPlayback(record,0,100,false,0,"true:7"))
+        encoded.remove("rootRemote")
+        encoded.getJSONArray("tracks").getJSONObject(0).remove("origin")
+        val restored=LastPlaybackCodec.decode(encoded,"true:7")!!
+        assertEquals("album-id",restored.record.remoteId)
+        assertEquals(YouTubeKind.ALBUM,restored.record.tracks.single().queueOrigin(restored.record).kind)
+    }
+
     @Test fun beatsMoveExistingPigmentWithoutInjectingNewHue() {
         val red=0xffff0000.toInt()
         val pigment=FluidPigment(intArrayOf(red),IntArray(144){red})

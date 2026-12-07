@@ -61,7 +61,7 @@ internal fun EditableQueue(m:RoomModel) {
     var adding by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf(false) }
     if(adding) {
-        QueueSongPicker(m,record.remoteKind!=null,onBack={adding=false})
+        QueueSongPicker(m,tracks.getOrNull(current)?.isRemoteTrack==true,onBack={adding=false})
         return
     }
     Column(Modifier.fillMaxSize()) {
@@ -262,7 +262,10 @@ private fun QueueTrackLine(record:Record,track:Track,modifier:Modifier=Modifier,
             Cover(song,Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)))
             Column(Modifier.weight(1f).padding(horizontal=10.dp)) {
                 Text(track.title,color=if(selected)Accent else Ink,fontSize=15.sp,fontWeight=FontWeight.Medium,maxLines=1,overflow=TextOverflow.Ellipsis)
-                Text(track.artist ?: record.artist,color=Muted,fontSize=12.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)) {
+                    if(record.isMixedQueue) ProviderIcon(song.source,Modifier.size(13.dp),Muted)
+                    Text(song.artist,color=Muted,fontSize=12.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                }
             }
         }
         actions()
@@ -270,7 +273,8 @@ private fun QueueTrackLine(record:Record,track:Track,modifier:Modifier=Modifier,
 }
 
 @Composable
-private fun QueueSongPicker(m:RoomModel,online:Boolean,onBack:()->Unit) {
+private fun QueueSongPicker(m:RoomModel,initialOnline:Boolean,onBack:()->Unit) {
+    var online by remember { mutableStateOf(initialOnline) }
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf(emptyList<Record>()) }
     var loading by remember { mutableStateOf(true) }
@@ -280,7 +284,7 @@ private fun QueueSongPicker(m:RoomModel,online:Boolean,onBack:()->Unit) {
         loading=true;failed=false;results=emptyList()
         try {
             if(query.isNotBlank())delay(300)
-            results=m.searchQueueSongs(query)
+            results=m.searchQueueSongs(query,online)
         } catch(cancel:kotlinx.coroutines.CancellationException) { throw cancel }
         catch(_:Exception) { failed=true }
         finally { loading=false }
@@ -293,6 +297,12 @@ private fun QueueSongPicker(m:RoomModel,online:Boolean,onBack:()->Unit) {
                 Text(if(online)"Search YouTube Music" else "Search on-device music",color=Muted,fontSize=12.sp)
             }
             TextButton(onClick=onBack) { Text("Done",color=Accent) }
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected=online,onClick={online=true},label={Text("YouTube Music")},
+                leadingIcon={ProviderIcon(Source.YOUTUBE,Modifier.size(16.dp),Ink)})
+            FilterChip(selected=!online,onClick={online=false},label={Text("On device")},
+                leadingIcon={ProviderIcon(Source.LOCAL,Modifier.size(16.dp),Ink)})
         }
         OutlinedTextField(query,{query=it},Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp),
             singleLine=true,placeholder={Text("Search songs")},leadingIcon={Icon(RecordIcons.Search,null)})

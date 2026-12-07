@@ -95,6 +95,8 @@ private class RemoteMediaSource(
         scope = worker
         worker.launch {
             val result = runCatching {
+                if(item.mediaMetadata.extras?.getString("vesper.scope") != playbackScope(context))
+                    throw RemoteAudioUnavailable("The music account changed. Select the song again.")
                 val id = item.localConfiguration?.uri?.lastPathSegment
                     ?: throw RemoteAudioUnavailable("Invalid track ID.")
                 runInterruptible { cache.resolve(id) }
@@ -103,6 +105,8 @@ private class RemoteMediaSource(
                 if (token != generation) return@post
                 try {
                     val stream = result.getOrThrow()
+                    if(item.mediaMetadata.extras?.getString("vesper.scope") != playbackScope(context))
+                        throw RemoteAudioUnavailable("The music account changed. Select the song again.")
                     val source = buildChild(stream)
                     child = source
                     prepareChildSource(0, source)
