@@ -375,6 +375,9 @@ fun RecordRoom(m:RoomModel) {
                         }
                         else -> if(r != null) {
                             Text(r.title+" · "+r.artist,color=Muted)
+                            if(name=="Album options") r.remoteRadioEndpoint?.let { endpoint ->
+                                TextButton(onClick={sheet=null;m.playRemoteEndpoint(endpoint)}) { Text("Start radio") }
+                            }
                             TextButton(onClick={m.toggleLike(r);sheet=null}){Text(if(r.id in m.liked)"Remove from your shelf" else "Save to your shelf")}
                             if(r.source==Source.LOCAL)TextButton(onClick={chooseCover(r);sheet=null}){Text("Change cover artwork")}
                         }
@@ -706,7 +709,20 @@ private fun AlbumScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->Un
     val r=m.selected ?: return
     val scroll=key(r.id) { rememberLazyListState() }
     Column(Modifier.fillMaxSize().padding(horizontal=20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
-        DetailHeader(m,r){more("Album options")}
+        Row(Modifier.fillMaxWidth().height(53.dp),verticalAlignment=Alignment.CenterVertically) {
+            GlassIcon(RecordIcons.Down,"Go back",onClick=m::back)
+            Box(Modifier.weight(1f),contentAlignment=Alignment.Center) {
+                SourceBadge(r.source)
+            }
+            Row(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
+                GlassIcon(RecordIcons.Heart,"Save record",selected=r.id in m.liked){m.toggleLike(r)}
+                GlassIcon(RecordIcons.Shuffle,"Shuffle album"){
+                    r.remoteShuffleEndpoint?.let(m::playRemoteEndpoint)
+                        ?: m.play(r,if(r.tracks.size>1)r.tracks.indices.random() else 0,true)
+                }
+                GlassIcon(RecordIcons.More,"More options"){more("Album options")}
+            }
+        }
         Spacer(Modifier.height(100.dp))
         Column(verticalArrangement=Arrangement.spacedBy(5.dp)) {
             Headline(r.title,43)
@@ -714,14 +730,6 @@ private fun AlbumScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->Un
         }
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(9.dp),verticalAlignment=Alignment.CenterVertically) {
             GlassIcon(RecordIcons.Play,"Play album",size=54,selected=true){m.play(r)}
-            GlassIcon(RecordIcons.Heart,"Save record",size=54,selected=r.id in m.liked){m.toggleLike(r)}
-            GlassIcon(RecordIcons.Shuffle,"Shuffle album",size=54){
-                r.remoteShuffleEndpoint?.let(m::playRemoteEndpoint)
-                    ?: m.play(r,if(r.tracks.size>1)r.tracks.indices.random() else 0,true)
-            }
-            r.remoteRadioEndpoint?.let { endpoint ->
-                GlassIcon(RecordIcons.Play,"Start radio",size=54){m.playRemoteEndpoint(endpoint)}
-            }
         }
         // Only the track viewport scrolls and fades. Header and album controls stay pinned.
         LazyColumn(
