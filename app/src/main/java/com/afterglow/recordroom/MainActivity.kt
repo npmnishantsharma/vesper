@@ -433,7 +433,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                     LayoutChoiceContent(libraryLayoutTarget.label,m.libraryViews.choice(libraryLayoutTarget),
                         onChoose={choice->m.updateLibraryLayout(libraryLayoutTarget,choice);sheet=null},
                         description=if(libraryLayoutTarget==LibraryLayoutTarget.ALL)
-                            "Choose a layout for all Library sections" else "Choose a layout for this section")
+                            "Choose a layout for all sections except dated History" else "Choose a layout for this section")
                 }
                 else -> if(shownPopup?.startsWith("sheet:")==true) {
                     val name=shownPopup.removePrefix("sheet:")
@@ -692,7 +692,7 @@ private fun AlbumScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->Un
             Row(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
                 GlassIcon(RecordIcons.Heart,"Save record",selected=r.id in m.liked){m.toggleLike(r)}
                 GlassIcon(RecordIcons.Shuffle,"Shuffle album"){
-                    r.remoteShuffleEndpoint?.let(m::playRemoteEndpoint)
+                    r.remoteShuffleEndpoint?.let { m.playRemoteEndpoint(it,r) }
                         ?: m.play(r,if(r.tracks.size>1)r.tracks.indices.random() else 0,true)
                 }
                 GlassIcon(RecordIcons.More,"More options"){more("Album options")}

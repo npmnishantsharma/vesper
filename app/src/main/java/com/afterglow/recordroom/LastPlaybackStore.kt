@@ -76,6 +76,7 @@ internal fun playbackItem(context: Context, record: Record, track: Track): Media
         putString("afterglow.record", record.id)
         putString("afterglow.kind", record.remoteKind?.name)
         putString("afterglow.remoteId", record.remoteId)
+        putString("afterglow.remoteParams", record.remoteParams)
         putString("afterglow.scope", playbackScope(context))
         putInt("afterglow.seconds", track.seconds)
         putString("afterglow.albumArt", record.artworkUri(context)?.toString())
@@ -119,7 +120,8 @@ internal fun playbackFromItems(items: List<MediaItem>, activeId: String, positio
         extra?.getString("afterglow.albumArtist") ?: tracks[index].artist.orEmpty(),
         if (remote) Source.YOUTUBE else Source.LOCAL, "Last played",
         artUri = extra?.getString("afterglow.albumArt") ?: tracks[index].artUri, tracks = tracks,
-        remoteKind = kind, remoteId = extra?.getString("afterglow.remoteId") ?: if (remote) activeId.removePrefix("yt-track-") else null)
+        remoteKind = kind, remoteId = extra?.getString("afterglow.remoteId") ?: if (remote) activeId.removePrefix("yt-track-") else null,
+        remoteParams=extra?.getString("afterglow.remoteParams"))
     return LastPlayback(record, index, position.coerceAtLeast(0), shuffled, repeatMode, scope)
 }
 
@@ -128,7 +130,7 @@ internal object LastPlaybackCodec {
         val r = value.record
         return JSONObject().put("scope", value.scope).put("remote", r.remoteKind != null)
             .put("id", r.id).put("title", r.title).put("artist", r.artist).put("art", r.artUri)
-            .put("kind", r.remoteKind?.name).put("remoteId", r.remoteId)
+            .put("kind", r.remoteKind?.name).put("remoteId", r.remoteId).put("params",r.remoteParams)
             .put("index", value.index).put("position", value.position).put("shuffle", value.shuffled)
             .put("repeat", value.repeatMode).put("tracks", JSONArray().apply {
                 r.tracks.forEach { t ->
@@ -159,7 +161,7 @@ internal object LastPlaybackCodec {
         val kind = if (remote) runCatching { YouTubeKind.valueOf(obj.optString("kind")) }.getOrDefault(YouTubeKind.SONG) else null
         return LastPlayback(Record(obj.getString("id"), obj.getString("title"), obj.getString("artist"),
             if (remote) Source.YOUTUBE else Source.LOCAL, "Last played", artUri = obj.optional("art"),
-            tracks = tracks, remoteKind = kind, remoteId = obj.optional("remoteId")), index,
+            tracks = tracks, remoteKind = kind, remoteId = obj.optional("remoteId"),remoteParams=obj.optional("params")), index,
             obj.optLong("position").coerceAtLeast(0), obj.optBoolean("shuffle"), obj.optInt("repeat").coerceIn(0,2), scope)
     }
 }

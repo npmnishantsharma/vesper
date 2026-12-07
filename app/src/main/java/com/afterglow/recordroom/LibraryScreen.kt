@@ -12,6 +12,9 @@ import androidx.compose.material3.pulltorefresh.pullToRefresh
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import java.time.LocalDate
+import java.time.ZoneId
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,6 +61,27 @@ internal data class LibraryViewPreferences(
     }
 }
 
+internal const val LIBRARY_PREVIEW_LIMIT=6
+internal const val LIBRARY_PAGE_LIMIT=24
+internal fun <T> libraryPage(items:List<T>,preview:Boolean,page:Int=0):List<T> {
+    val limit=if(preview)LIBRARY_PREVIEW_LIMIT else LIBRARY_PAGE_LIMIT
+    val start=if(preview)0 else page.coerceIn(0,((items.size-1).coerceAtLeast(0))/limit)*limit
+    return items.drop(start).take(limit)
+}
+/** The overview is one recent-items rail, not a miniature dated history page. */
+internal fun libraryHistoryPreview(entries:List<ListeningEntry>):List<Record> =
+    entries.sortedByDescending { it.playedAt ?: Long.MIN_VALUE }
+        .distinctBy { it.record.id }.take(LIBRARY_PREVIEW_LIMIT).map { it.displayRecord() }
+
+private fun LibraryLayoutTarget.filter():LibraryFilter=when(this) {
+    LibraryLayoutTarget.HISTORY->LibraryFilter.HISTORY
+    LibraryLayoutTarget.DOWNLOADS->LibraryFilter.DOWNLOADS
+    LibraryLayoutTarget.PLAYLISTS->LibraryFilter.PLAYLISTS
+    LibraryLayoutTarget.SAVED->LibraryFilter.SAVED
+    LibraryLayoutTarget.DEVICE->LibraryFilter.DEVICE
+    LibraryLayoutTarget.ALL->LibraryFilter.ALL
+}
+
 /** Keep source order, prefer imported/playlist metadata and avoid duplicates across groups in All. */
 internal fun libraryGroups(
     playlists:List<Record>, saved:List<Record>, local:List<Record>, filter:LibraryFilter
@@ -90,6 +114,24 @@ internal fun LibraryScreen(m:RoomModel,scroll:LazyListState,importAudio:()->Unit
         if(filter==LibraryFilter.ALL)m.localRecords.filterNot { it.id in m.downloadedIds } else m.localRecords,filter)
     val history=m.listeningHistory
     val downloads=m.downloadedRecords
+    val preview=filter==LibraryFilter.ALL
+    var page by remember(filter) { mutableIntStateOf(0) }
+    val total=when(filter) {
+        LibraryFilter.HISTORY->history.size
+        LibraryFilter.DOWNLOADS->downloads.size
+        else->groups.sumOf{it.records.size}
+    }
+    val lastPage=((total-1).coerceAtLeast(0))/LIBRARY_PAGE_LIMIT
+    LaunchedEffect(lastPage) { if(page>lastPage)page=lastPage }
+    val zone=ZoneId.systemDefault()
+    var today by remember(zone) { mutableStateOf(LocalDate.now(zone)) }
+    LaunchedEffect(zone) {
+        while(true) { today=LocalDate.now(zone);delay(30_000) }
+    }
+    val recent=if(preview)libraryHistoryPreview(history) else emptyList()
+    val days=if(filter==LibraryFilter.HISTORY)
+        historyDays(libraryPage(history.sortedByDescending{it.playedAt ?: Long.MIN_VALUE},false,page),zone)
+        else emptyList()
     val showHistory=filter==LibraryFilter.ALL || filter==LibraryFilter.HISTORY
     val showDownloads=filter==LibraryFilter.ALL || filter==LibraryFilter.DOWNLOADS
     val scope=rememberCoroutineScope()
@@ -108,18 +150,24 @@ internal fun LibraryScreen(m:RoomModel,scroll:LazyListState,importAudio:()->Unit
             finally { refreshing=false }
         }
     }
-    LaunchedEffect(filter) { scroll.scrollToItem(0) }
+    LaunchedEffect(filter,page) { scroll.scrollToItem(0) }
     val canShowPlaylists=filter==LibraryFilter.ALL || filter==LibraryFilter.PLAYLISTS
     val waiting=canShowPlaylists && m.youtubeAccountConnected &&
         (!requested || m.remoteLikedPlaylistsLoading) && m.remoteLikedPlaylists.isEmpty()
     Column(Modifier.fillMaxSize().padding(top=(topClearance-64.dp).coerceAtLeast(0.dp))) {
         Row(Modifier.fillMaxWidth().padding(start=20.dp,end=16.dp,top=12.dp,bottom=10.dp),
             verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-            Text("Library",Modifier.weight(1f),color=Ink,fontSize=24.sp,fontWeight=FontWeight.Medium)
-            GlassIcon(RecordIcons.GridView,"Choose library layout",size=42) { onLayout(LibraryLayoutTarget.ALL) }
-            GlassIcon(RecordIcons.AddWidget,"Import audio",size=42,onClick=importAudio)
+            if(filter==LibraryFilter.HISTORY) {
+                GlassIcon(RecordIcons.Back,"Back to Library",size=42) { m.libraryFilter=LibraryFilter.ALL }
+                Text("History",Modifier.weight(1f),color=Ink,fontSize=24.sp,fontWeight=FontWeight.Medium)
+                if(history.isNotEmpty())TextButton(onClick=clearHistory){Text("Clear history",color=Accent)}
+            } else {
+                Text("Library",Modifier.weight(1f),color=Ink,fontSize=24.sp,fontWeight=FontWeight.Medium)
+                GlassIcon(RecordIcons.GridView,"Choose library layout",size=42) { onLayout(LibraryLayoutTarget.ALL) }
+                GlassIcon(RecordIcons.AddWidget,"Import audio",size=42,onClick=importAudio)
+            }
         }
-        LazyRow(contentPadding=PaddingValues(horizontal=16.dp,vertical=8.dp),
+        if(filter!=LibraryFilter.HISTORY)LazyRow(contentPadding=PaddingValues(horizontal=16.dp,vertical=8.dp),
             horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             items(LibraryFilter.entries,key={it.name}) { item ->
                 SearchFilterChip(item.label,filter==item){m.libraryFilter=item}
@@ -131,36 +179,45 @@ internal fun LibraryScreen(m:RoomModel,scroll:LazyListState,importAudio:()->Unit
                 contentPadding=PaddingValues(start=16.dp,end=16.dp,top=6.dp,bottom=bottomClearance+16.dp),
                 verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 if(showHistory) {
-                    item("history-heading") {
-                        LibraryHeading("History",history.size,{onLayout(LibraryLayoutTarget.HISTORY)})
+                    if(preview)item("history-heading") {
+                        LibraryHeading("History",null,onViewAll={m.libraryFilter=LibraryFilter.HISTORY})
                     }
                     if(history.isEmpty())item("history-empty") {
                         LibraryShortcut(RecordIcons.History,"No listening history yet","Songs you play will appear here.",null)
+                    } else if(preview) {
+                        item("history-preview") {
+                            LibraryArtworkRail(recent,112.dp,1f,m,compact=true)
+                        }
                     } else {
-                        libraryLayoutItems(LibraryGroup(LibraryLayoutTarget.HISTORY,
-                            if(filter==LibraryFilter.ALL)history.take(4) else history),
-                            layouts.layout(LibraryLayoutTarget.HISTORY),m)
-                        item("history-actions") {
-                            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End) {
-                                if(filter==LibraryFilter.ALL)TextButton(onClick={m.libraryFilter=LibraryFilter.HISTORY}){Text("See all")}
-                                else TextButton(onClick=clearHistory){Text("Clear history")}
+                        for(day in days) {
+                            val dateKey="history:"+day.date.toString()
+                            item("$dateKey:heading") {
+                                Text(day.label(today),Modifier.padding(start=4.dp,top=10.dp,bottom=4.dp),
+                                    color=Ink,fontSize=19.sp,fontWeight=FontWeight.Medium)
                             }
+                            if(day.playlists.isNotEmpty())item("$dateKey:playlists") {
+                                LibraryArtworkRail(day.playlists,112.dp,1f,m,compact=true)
+                            }
+                            if(day.songs.isNotEmpty())libraryLayoutItems(
+                                LibraryGroup(LibraryLayoutTarget.HISTORY,day.songs),HomeLayout.VERTICAL,m,
+                                "$dateKey:songs")
                         }
                     }
                 }
                 if(showDownloads) {
                     item("downloads-heading") {
-                        LibraryHeading("Downloads",downloads.size,{onLayout(LibraryLayoutTarget.DOWNLOADS)})
+                        LibraryHeading("Downloads",downloads.size,
+                            onLayout={onLayout(LibraryLayoutTarget.DOWNLOADS)},
+                            onViewAll=if(preview && downloads.isNotEmpty()) {{m.libraryFilter=LibraryFilter.DOWNLOADS}} else null)
                     }
                     if(downloads.isNotEmpty())libraryLayoutItems(LibraryGroup(LibraryLayoutTarget.DOWNLOADS,
-                        if(filter==LibraryFilter.ALL)downloads.take(4) else downloads),
+                        libraryPage(downloads,preview,page)),
                         layouts.layout(LibraryLayoutTarget.DOWNLOADS),m)
                     item("downloads-actions") {
                         if(downloads.isEmpty())LibraryShortcut(RecordIcons.File,"Add downloaded audio",
                             "Choose an audio file you already have.",importDownload)
                         else Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End) {
                             TextButton(onClick=importDownload){Text("Add audio")}
-                            if(filter==LibraryFilter.ALL)TextButton(onClick={m.libraryFilter=LibraryFilter.DOWNLOADS}){Text("See all")}
                         }
                     }
                 }
@@ -179,9 +236,20 @@ internal fun LibraryScreen(m:RoomModel,scroll:LazyListState,importAudio:()->Unit
                 }
                 for(group in groups) {
                     item("heading:"+group.label) {
-                        LibraryHeading(group.label,group.records.size) { onLayout(group.target) }
+                        LibraryHeading(group.label,group.records.size,onLayout={onLayout(group.target)},
+                            onViewAll=if(preview) {{m.libraryFilter=group.target.filter()}} else null)
                     }
-                    libraryLayoutItems(group,layouts.layout(group.target),m)
+                    val visible=libraryPage(group.records,preview,page)
+                    if(visible.isNotEmpty())libraryLayoutItems(group.copy(records=visible),layouts.layout(group.target),m)
+
+                }
+                if(!preview && lastPage>0)item("library-pagination") {
+                    Row(Modifier.fillMaxWidth().padding(vertical=10.dp),verticalAlignment=Alignment.CenterVertically,
+                        horizontalArrangement=Arrangement.SpaceBetween) {
+                        TextButton(enabled=page>0,onClick={page--}){Text("Previous")}
+                        Text("${page+1} / ${lastPage+1}",color=Muted,fontSize=12.sp)
+                        TextButton(enabled=page<lastPage,onClick={page++}){Text("Next")}
+                    }
                 }
                 if(groups.isEmpty() && !waiting && !showHistory && !showDownloads) {
                     item("empty") {
@@ -224,9 +292,8 @@ internal fun LibraryScreen(m:RoomModel,scroll:LazyListState,importAudio:()->Unit
     }
 }
 
-private fun LazyListScope.libraryLayoutItems(group:LibraryGroup,layout:HomeLayout,m:RoomModel) {
+private fun LazyListScope.libraryLayoutItems(group:LibraryGroup,layout:HomeLayout,m:RoomModel,key:String=group.target.name) {
     val records=group.records
-    val key=group.target.name
     when(layout) {
         HomeLayout.AUTO,HomeLayout.VERTICAL -> {
             items(records,key={"library:"+key+":"+it.id}) { record ->
@@ -269,10 +336,10 @@ private fun LazyListScope.libraryLayoutItems(group:LibraryGroup,layout:HomeLayou
 }
 
 @Composable
-private fun LibraryArtworkRail(records:List<Record>,width:Dp,ratio:Float,m:RoomModel) {
-    LazyRow(horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+private fun LibraryArtworkRail(records:List<Record>,width:Dp,ratio:Float,m:RoomModel,compact:Boolean=false) {
+    LazyRow(horizontalArrangement=Arrangement.spacedBy(if(compact)8.dp else 12.dp)) {
         items(records,key={it.id}){record ->
-            LibraryArtworkCard(record,Modifier.width(width),ratio){m.open(record)}
+            LibraryArtworkCard(record,Modifier.width(width),ratio,compact=compact){m.open(record)}
         }
     }
 }
@@ -294,7 +361,7 @@ private fun LibraryShortcut(icon:androidx.compose.ui.graphics.vector.ImageVector
 }
 
 @Composable
-private fun LibraryHeading(label:String,count:Int?,onLayout:(()->Unit)?=null) {
+private fun LibraryHeading(label:String,count:Int?,onLayout:(()->Unit)?=null,onViewAll:(()->Unit)?=null) {
     Row(Modifier.fillMaxWidth().padding(start=4.dp,end=4.dp,top=12.dp,bottom=5.dp),
         verticalAlignment=Alignment.CenterVertically) {
         Text(label,Modifier.weight(1f),color=Ink,fontSize=19.sp,fontWeight=FontWeight.Medium,
@@ -304,11 +371,17 @@ private fun LibraryHeading(label:String,count:Int?,onLayout:(()->Unit)?=null) {
             Spacer(Modifier.width(8.dp))
             GlassIcon(RecordIcons.GridView,"Choose "+label+" layout",size=36,onClick=onLayout)
         }
+        if(onViewAll!=null) {
+            Spacer(Modifier.width(8.dp))
+            Box(Modifier.glass(20).clickable(onClick=onViewAll).padding(horizontal=14.dp,vertical=10.dp)) {
+                Text("View all",color=Ink,fontSize=12.sp,fontWeight=FontWeight.Medium)
+            }
+        }
     }
 }
 
 @Composable
-private fun LibraryArtworkCard(record:Record,modifier:Modifier,ratio:Float=1f,onClick:()->Unit) {
+private fun LibraryArtworkCard(record:Record,modifier:Modifier,ratio:Float=1f,compact:Boolean=false,onClick:()->Unit) {
     val artist=record.remoteKind==YouTubeKind.ARTIST
     val type=when {
         record.source==Source.LOCAL -> "On device"
@@ -317,16 +390,16 @@ private fun LibraryArtworkCard(record:Record,modifier:Modifier,ratio:Float=1f,on
         record.remoteKind==YouTubeKind.ALBUM -> "Album"
         else -> "Song"
     }
-    Column(modifier.glass(18,.70f).clickable(onClick=onClick).padding(8.dp),
-        verticalArrangement=Arrangement.spacedBy(6.dp)) {
+    Column(modifier.glass(18,.70f).clickable(onClick=onClick).padding(if(compact)6.dp else 8.dp),
+        verticalArrangement=Arrangement.spacedBy(if(compact)4.dp else 6.dp)) {
         Box(Modifier.fillMaxWidth().aspectRatio(ratio),contentAlignment=Alignment.Center) {
             if(artist)Cover(record,Modifier.fillMaxHeight().aspectRatio(1f).clip(CircleShape))
             else Cover(record,Modifier.matchParentSize().clip(RoundedCornerShape(12.dp)))
             if(record.playsDirectlyOnTap())GlassIcon(RecordIcons.Play,"Play "+record.title,
-                Modifier.align(Alignment.BottomEnd).padding(6.dp),size=38,onClick=onClick)
+                Modifier.align(Alignment.BottomEnd).padding(if(compact)4.dp else 6.dp),size=if(compact)30 else 38,onClick=onClick)
         }
-        Text(record.title,color=Ink,fontSize=14.sp,fontWeight=FontWeight.Medium,maxLines=1,minLines=1,overflow=TextOverflow.Ellipsis)
+        Text(record.title,color=Ink,fontSize=if(compact)12.sp else 14.sp,fontWeight=FontWeight.Medium,maxLines=1,minLines=1,overflow=TextOverflow.Ellipsis)
         Text(if(artist || record.artist.isBlank())type else "$type · ${record.artist}",
-            color=Muted,fontSize=11.sp,maxLines=1,minLines=1,overflow=TextOverflow.Ellipsis)
+            color=Muted,fontSize=if(compact)10.sp else 11.sp,maxLines=1,minLines=1,overflow=TextOverflow.Ellipsis)
     }
 }

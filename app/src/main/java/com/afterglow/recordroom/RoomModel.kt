@@ -657,7 +657,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         ))
     }
 
-    fun playRemoteEndpoint(endpoint: YouTubeWatchEndpoint) {
+    fun playRemoteEndpoint(endpoint: YouTubeWatchEndpoint,playlist:Record?=null) {
         pendingPlay?.cancel()
         pendingPlay = viewModelScope.launch {
             try {
@@ -666,7 +666,8 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
                 val first = tracks.firstOrNull() ?: throw IllegalStateException("YouTube Music returned an empty radio queue.")
                 val videoId = first.id.removePrefix("yt-track-")
                 val source = currentRecord ?: selected
-                val record = Record(
+                val record = playlist?.takeIf { it.remoteKind==YouTubeKind.PLAYLIST }
+                    ?.copy(tracks=tracks) ?: Record(
                     id = "yt-radio-$videoId", title = page.title ?: source?.title ?: first.title, artist = source?.artist ?: first.artist.orEmpty(),
                     source = Source.YOUTUBE, genre = "Radio", artUri = source?.artUri ?: first.artUri, tracks = tracks,
                     remoteKind = YouTubeKind.SONG, remoteId = videoId
@@ -952,6 +953,10 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
     fun back() {
+        if(screen==Screen.LIBRARY && libraryFilter!=LibraryFilter.ALL) {
+            libraryFilter=LibraryFilter.ALL
+            return
+        }
         detailJob?.cancel()
         opening++
         screen= when(screen) {
