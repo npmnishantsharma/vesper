@@ -96,7 +96,10 @@ fun RecordRoom(m:RoomModel) {
     var showAccountLogin by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var homeEditing by remember { mutableStateOf(false) }
+    var homePicker by remember { mutableStateOf(false) }
     LaunchedEffect(m.screen) { if (m.screen != Screen.HOME) homeEditing = false }
+    LaunchedEffect(homeEditing) { if(!homeEditing) homePicker=false }
+    val editingHome = m.screen==Screen.HOME && homeEditing
     val context=androidx.compose.ui.platform.LocalContext.current
     val homeViewport=remember(m.youtubeAccountRevision) { HomeViewportStore(context,playbackScope(context)) }
     var homeHeaderCollapsed by remember(homeViewport) { mutableStateOf(homeViewport.headerCollapsed) }
@@ -108,6 +111,7 @@ fun RecordRoom(m:RoomModel) {
     val miniRecord = m.currentRecord?.takeIf { !it.isDemo && it.tracks.getOrNull(m.trackIndex) != null }
     // Only reserve room at the end of scrollable content, never shrink its viewport.
     val chromeClearance = 82.dp + if (miniRecord != null) 64.dp else 0.dp
+    val homeClearance by animateDpAsState(if(editingHome)0.dp else chromeClearance,tween(300,easing=FastOutSlowInEasing),label="home edit clearance")
     // Reserve the header/cutout only at the beginning of scrollable feeds.
     // The viewport itself extends behind the former status-bar area.
     val topClearance = 64.dp + WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
@@ -117,10 +121,13 @@ fun RecordRoom(m:RoomModel) {
     LaunchedEffect(m.message) { m.message?.let { message=it; m.message=null } }
     LaunchedEffect(message) { if(message!=null) { delay(2800);message=null } }
     BackHandler(m.screen!=Screen.HOME || sheet!=null || homeEditing) {
-        if(sheet!=null) sheet=null else if(homeEditing) homeEditing=false else m.back()
+        if(sheet!=null) sheet=null else if(homePicker) homePicker=false else if(homeEditing) homeEditing=false else m.back()
     }
     val showChrome=m.screen in listOf(Screen.HOME,Screen.SEARCH,Screen.LIBRARY,Screen.BROWSE,Screen.SETTINGS)
-    val showMini = miniRecord != null && (showChrome || m.screen == Screen.ALBUM)
+    val showMini = !editingHome && miniRecord != null && (showChrome || m.screen == Screen.ALBUM)
+    val miniVisibility=remember { MutableTransitionState(showMini) }
+    miniVisibility.targetState=showMini
+    val miniLens=miniVisibility.currentState || miniVisibility.targetState
     val atTop by remember(m.screen) { derivedStateOf {
         when(m.screen) {
             Screen.HOME -> !homeScroll.canScrollBackward
@@ -180,7 +187,7 @@ fun RecordRoom(m:RoomModel) {
             navIdle = true
         }
     }
-    val showNav = showChrome && (!idleAllowed || !navIdle || interacting || scrolling)
+    val showNav = !editingHome && showChrome && (!idleAllowed || !navIdle || interacting || scrolling)
     val navVisibility = remember { MutableTransitionState(showNav) }
     navVisibility.targetState = showNav
     val headerLens = glassHeader && (headerVisibility.currentState || headerVisibility.targetState)
@@ -188,18 +195,25 @@ fun RecordRoom(m:RoomModel) {
     var navBounds by remember { mutableStateOf<Rect?>(null) }
     var miniBounds by remember { mutableStateOf<Rect?>(null) }
     var headerBounds by remember { mutableStateOf<Rect?>(null) }
+    var addWidgetBounds by remember { mutableStateOf<Rect?>(null) }
+    var doneBounds by remember { mutableStateOf<Rect?>(null) }
+    val editVisibility=remember { MutableTransitionState(editingHome) }
+    editVisibility.targetState=editingHome
+    val editLens=editVisibility.currentState || editVisibility.targetState
     var feedOrigin by remember { mutableStateOf(Offset.Zero) }
     var homeDrag by remember { mutableStateOf<HomeDragOverlay?>(null) }
     val dragOverlay = homeDrag.takeIf { m.screen == Screen.HOME && homeEditing }
     val density = LocalDensity.current
-    val dragInset = with(density) { 8.dp.toPx() }
+    val dragInset = with(density) { HomeEditFrameInset.toPx() }
     val dragRect = dragOverlay?.bounds?.let { Rect(it.left+dragInset,it.top,it.right-dragInset,it.bottom) }
     val lensEffect = rememberGlassRefraction(
         navBounds?.takeIf { navLens }?.translate(-feedOrigin),
-        miniBounds?.takeIf { showMini }?.translate(-feedOrigin),
+        miniBounds?.takeIf { miniLens }?.translate(-feedOrigin),
         headerBounds?.takeIf { headerLens }?.translate(-feedOrigin),
         dragRect?.translate(-feedOrigin),
-        headerLens || navLens || showMini || dragRect != null
+        addWidgetBounds?.takeIf { editLens }?.translate(-feedOrigin),
+        doneBounds?.takeIf { editLens }?.translate(-feedOrigin),
+        headerLens || navLens || miniLens || editLens || dragRect != null
     )
     Box(Modifier.fillMaxSize().background(Night)
         .onPreviewKeyEvent { activityTick++; navIdle = false; false }
@@ -252,7 +266,7 @@ fun RecordRoom(m:RoomModel) {
                     Column(Modifier.fillMaxSize().windowInsetsPadding(if (detail) WindowInsets.safeDrawing else feedInsets)) {
                         Box(Modifier.weight(1f).then(if (!detail) Modifier.nestedScroll(headerScroll) else Modifier)) {
                             when(route) {
-                                Screen.HOME -> HomeScreen(m,homeScroll,{ sheet="About" },chromeClearance,topClearance,homeEditing,{ homeEditing=it },{ homeDrag=it },homeViewport)
+                                Screen.HOME -> HomeScreen(m,homeScroll,{ sheet="About" },homeClearance,topClearance,homeEditing,{ homeEditing=it },{ homeDrag=it },homeViewport,homePicker,{homePicker=it})
                                 Screen.SEARCH -> SearchScreen(m,searchScroll,chromeClearance,topClearance)
                                 Screen.LIBRARY -> LibraryScreen(m,libraryScroll,{ audio.launch(arrayOf("audio/*")) },{ sheet="Saved records" },{ sheet="YouTube Music account" },chromeClearance,topClearance)
                                 Screen.BROWSE -> BrowseScreen(m,browseScroll,chromeClearance,topClearance)
@@ -287,10 +301,24 @@ fun RecordRoom(m:RoomModel) {
                 Header(Modifier.padding(horizontal=8.dp,vertical=6.dp),
                     glass=glassHeader, backdropBlurred=headerLens && lensEffect != null && headerBounds != null) { headerBounds = it }
             }
+            AnimatedVisibility(editVisibility,Modifier.align(Alignment.TopEnd).padding(horizontal=12.dp,vertical=10.dp),
+                enter=slideInVertically(tween(300,easing=FastOutSlowInEasing)){-it}+fadeIn(tween(200)),
+                exit=slideOutVertically(tween(240,easing=FastOutSlowInEasing)){-it}+fadeOut(tween(170))) {
+                Row(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
+                    HomeEditControl(RecordIcons.AddWidget,"Add widgets",homePicker,
+                        backdropBlurred=editLens && lensEffect!=null && addWidgetBounds!=null,
+                        onBounds={ addWidgetBounds=it }) { homePicker=!homePicker }
+                    HomeEditControl(RecordIcons.Done,"Finish customizing",true,
+                        backdropBlurred=editLens && lensEffect!=null && doneBounds!=null,
+                        onBounds={ doneBounds=it }) { homePicker=false;homeEditing=false }
+                }
+            }
             Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
                 val miniBottom by animateDpAsState(if(showNav) 0.dp else 14.dp,
                     tween(300,easing=FastOutSlowInEasing),label="mini player clearance")
-                AnimatedVisibility(showMini,enter=fadeIn(tween(240)),exit=fadeOut(tween(160))) {
+                AnimatedVisibility(miniVisibility,
+                    enter=slideInVertically(tween(320,easing=FastOutSlowInEasing)){it}+expandVertically(tween(300),expandFrom=Alignment.Top,clip=false)+fadeIn(tween(220)),
+                    exit=slideOutVertically(tween(300,easing=FastOutSlowInEasing)){it}+shrinkVertically(tween(300),shrinkTowards=Alignment.Top,clip=false)+fadeOut(tween(200))) {
                     Box(Modifier.fillMaxWidth().padding(bottom=miniBottom)) {
                         miniRecord?.let{ MiniPlayer(m,it,backdropBlurred=lensEffect != null && miniBounds != null) { miniBounds = it } }
                     }
@@ -396,6 +424,17 @@ fun RecordRoom(m:RoomModel) {
             if (!m.youtubeAccountConnected) m.cancelYoutubeLogin()
             showAccountLogin = false
         }
+    }
+}
+
+@Composable
+private fun HomeEditControl(icon:ImageVector,label:String,selected:Boolean,
+    backdropBlurred:Boolean,onBounds:(Rect)->Unit,onClick:()->Unit) {
+    Box(Modifier.size(44.dp)
+        .onGloballyPositioned { onBounds(Rect(it.positionInRoot(),Size(it.size.width.toFloat(),it.size.height.toFloat()))) }
+        .shadow(8.dp,CircleShape,clip=false).frostedChrome(22,backdropBlurred)
+        .clickable(role=Role.Button,onClick=onClick),contentAlignment=Alignment.Center) {
+        Icon(icon,label,Modifier.size(24.dp),tint=if(selected)Accent else Ink)
     }
 }
 

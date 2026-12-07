@@ -20,6 +20,7 @@ import androidx.compose.ui.zIndex
 import androidx.activity.compose.BackHandler
 import kotlin.math.abs
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -46,7 +47,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -63,6 +67,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 private val gutter = 20.dp
+internal val HomeEditFrameInset = 8.dp
+private val editInnerPadding = 10.dp
 private fun Record.kindLabel() = when(remoteKind) {
     YouTubeKind.SONG -> "Song"
     YouTubeKind.ARTIST -> "Artist"
@@ -74,7 +80,8 @@ private fun Record.kindLabel() = when(remoteKind) {
 @Composable
 internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, bottomClearance: Dp, topClearance: Dp,
     editing: Boolean, onEditingChange: (Boolean) -> Unit,
-    onDragOverlay: (HomeDragOverlay?) -> Unit, viewport: HomeViewportStore) {
+    onDragOverlay: (HomeDragOverlay?) -> Unit, viewport: HomeViewportStore,
+    picker: Boolean, onPickerChange: (Boolean) -> Unit) {
     var retry by remember { mutableIntStateOf(0) }
     var handledRetry by remember { mutableIntStateOf(0) }
     var refreshing by remember { mutableStateOf(false) }
@@ -87,8 +94,8 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
         }
     }
     val options = m.homePreferences
-    var picker by remember { mutableStateOf(false) }
-    var settings by remember { mutableStateOf(false) }
+    val editHorizontal by animateDpAsState(if(editing) HomeEditFrameInset+editInnerPadding else 0.dp,tween(220),label="widget side padding")
+    val editVertical by animateDpAsState(if(editing) editInnerPadding else 0.dp,tween(220),label="widget vertical padding")
     var menuKey by remember { mutableStateOf<String?>(null) }
     var menuPosition by remember { mutableStateOf(Offset.Zero) }
     var dragKey by remember { mutableStateOf<String?>(null) }
@@ -107,10 +114,11 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
         }
     }
     LaunchedEffect(editing) {
-        if (!editing) { picker = false; settings = false; menuKey = null; dragKey = null }
+        if (!editing) { menuKey = null; dragKey = null }
     }
-    BackHandler(editing && (menuKey != null || picker || settings)) {
-        menuKey = null; picker = false; settings = false
+    LaunchedEffect(picker) { if(picker) menuKey=null }
+    BackHandler(editing && (menuKey != null || picker)) {
+        menuKey = null; onPickerChange(false)
     }
     fun update(value: HomePreferences) {
         m.updateHomePreferences(value)
@@ -237,7 +245,7 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
             null
         } else {
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-        picker = false; settings = false; menuKey = null
+        onPickerChange(false); menuKey = null
         val hit = shelfAt(point.y)
         val key = (hit?.key as? String)?.removePrefix("shelf:")
         if (hit != null && key != null) {
@@ -273,7 +281,7 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
             val info = state.layoutInfo
             val viewportHeight = info.viewportSize.height.toFloat()
             val edge = with(density) { 68.dp.toPx() }
-            val lower = viewportHeight - with(density) { (bottomClearance + 60.dp).toPx() }
+            val lower = viewportHeight - with(density) { (bottomClearance + 16.dp).toPx() }
             val speed = when {
                 dragFinger < edge -> -((edge - dragFinger) / edge).coerceIn(0f, 1f)
                 dragFinger > lower - edge -> ((dragFinger - lower + edge) / edge).coerceIn(0f, 1f)
@@ -317,7 +325,7 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
     val waitingForAnchor=!restored && visible.isNotEmpty() &&
         (viewport.vertical.index>0 || viewport.vertical.offset>0)
     LazyColumn(Modifier.fillMaxSize().graphicsLayer { alpha=if(waitingForAnchor)0f else 1f }, state = state,
-        contentPadding = PaddingValues(top = topClearance + 8.dp, bottom = 24.dp + bottomClearance + if (editing) 60.dp else 0.dp),
+        contentPadding = PaddingValues(top = topClearance + 8.dp, bottom = 24.dp + bottomClearance),
         verticalArrangement = Arrangement.spacedBy(if (options.compact) 18.dp else 28.dp)) {
         if (m.includesYouTube && m.remoteHomeError != null) item(key = "home-error") {
             Row(Modifier.padding(horizontal = gutter).fillMaxWidth().glass(18).padding(12.dp),
@@ -345,20 +353,20 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
                     } else enterEdit()
                     true
                 } }) {
-                Box(Modifier.fillMaxWidth().animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))) {
-                    HomeShelf(section, if (chosen == HomeLayout.AUTO) section.layout else chosen, options.compact, m, about,
-                        options.showSubtitles, options.showPlayButtons,viewport)
+                Box(Modifier.fillMaxWidth().padding(horizontal=editHorizontal,vertical=editVertical).clipToBounds()) {
+                    Box(Modifier.fillMaxWidth().animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))) {
+                        HomeShelf(section, if (chosen == HomeLayout.AUTO) section.layout else chosen, options.compact, m, about,
+                            options.showSubtitles, options.showPlayButtons,viewport,
+                            contentGutter=(gutter-editHorizontal).coerceAtLeast(0.dp))
+                    }
                 }
-                // Draw-only outline, so entering customization never resizes the original shelf.
-                if (outline > 0f) Box(Modifier.matchParentSize().padding(horizontal=8.dp)
-                    .border(1.4.dp,Color.White.copy(alpha=outline),RoundedCornerShape(24.dp)))
+                if (outline > 0f) HomeEditFrame(Modifier.matchParentSize().padding(horizontal=HomeEditFrameInset),outline)
             }
         }
         if (visible.isEmpty() && !m.remoteHomeLoading) item(key = "home-empty") {
             Column(Modifier.padding(horizontal = gutter).fillMaxWidth().glass(22).padding(18.dp)) {
                 Text(if (sections.isEmpty()) "Nothing on the deck yet" else "All sections are hidden", color = Ink, fontSize = 19.sp)
-                if (editing) TextButton(onClick = { picker = true }) { Text("Add widgets") }
-                else Text(if (sections.isEmpty()) "Pull down to try again." else "Hold for 5 seconds to edit.",
+                if (!editing) Text(if (sections.isEmpty()) "Pull down to try again." else "Hold for 5 seconds to edit.",
                     color = Muted, fontSize = 13.sp)
             }
         }
@@ -380,16 +388,6 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
             containerColor = Night.copy(alpha = .92f), color = Accent
         )
     }
-    }
-    AnimatedVisibility(editing, Modifier.align(Alignment.BottomCenter).padding(bottom = bottomClearance + 6.dp),
-        enter = fadeIn(), exit = fadeOut()) {
-        Row(Modifier.padding(horizontal = 18.dp).shadow(8.dp, RoundedCornerShape(26.dp), clip = false)
-            .frostedChrome(26, false).padding(horizontal = 8.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly) {
-            TextButton(onClick = { menuKey = null; settings = false; picker = !picker }) { Text("+ Widgets", color = Ink) }
-            TextButton(onClick = { menuKey = null; picker = false; settings = !settings }) { Text("Settings", color = Ink) }
-            TextButton(onClick = { onEditingChange(false) }) { Text("Done", color = Accent) }
-        }
     }
     val selected = menuKey?.let(byKey::get)
     if (editing && selected != null && dragKey == null) {
@@ -420,14 +418,13 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
             }
         }
     }
-    if (editing && (picker || settings)) {
+    if (editing && picker) {
         Box(Modifier.fillMaxSize().clickable(indication = null,
-            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }) { picker = false; settings = false })
-        Column(Modifier.align(Alignment.BottomCenter).padding(start = 16.dp, end = 16.dp, bottom = bottomClearance + 64.dp)
+            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }) { onPickerChange(false) })
+        Column(Modifier.align(Alignment.BottomCenter).padding(start = 16.dp, end = 16.dp, bottom = bottomClearance + 16.dp)
             .fillMaxWidth().heightIn(max = minOf(420.dp, usableHeight))
             .shadow(12.dp, RoundedCornerShape(24.dp), clip = false).frostedChrome(24, false)
             .padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (picker) {
                 var query by remember { mutableStateOf("") }
                 Text("Add widgets", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
                 OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth(), singleLine = true,
@@ -438,8 +435,8 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
                         Column(Modifier.fillMaxWidth().glass(16).padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(section.title, color = Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             WidgetArtworkPreview(section, options.layouts[section.homeKey()] ?: HomeLayout.AUTO)
-                            TextButton(onClick = { update(options.addWidget(keys, section.homeKey(), options.layouts[section.homeKey()] ?: HomeLayout.AUTO)); picker = false }) {
-                                Text("+ Add", color = Accent)
+                            TextButton(onClick = { update(options.addWidget(keys, section.homeKey(), options.layouts[section.homeKey()] ?: HomeLayout.AUTO)); onPickerChange(false) }) {
+                                Icon(RecordIcons.AddWidget,"Add widget",tint=Accent)
                             }
                         }
                     }
@@ -448,22 +445,6 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
                         TextButton(onClick = m::loadMoreHome, enabled = !m.homeMoreLoading) { Text("Load more recommendations") }
                     }
                 }
-            } else {
-                Text("Home settings", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Compact cards", Modifier.weight(1f), color = Ink)
-                    Switch(checked = options.compact, onCheckedChange = { update(options.copy(compact = it)) })
-                }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Show subtitles", Modifier.weight(1f), color = Ink)
-                    Switch(checked = options.showSubtitles, onCheckedChange = { update(options.copy(showSubtitles = it)) })
-                }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Show play buttons", Modifier.weight(1f), color = Ink)
-                    Switch(checked = options.showPlayButtons, onCheckedChange = { update(options.copy(showPlayButtons = it)) })
-                }
-                TextButton(onClick = { update(HomePreferences()); settings = false }) { Text("Reset layout") }
-            }
         }
     }
     }
@@ -579,12 +560,43 @@ internal data class HomeDragOverlay(
 @Composable
 internal fun LiftedHomeShelf(item: HomeDragOverlay, m: RoomModel, backdropBlurred: Boolean, modifier: Modifier = Modifier) {
     Box(modifier.clearAndSetSemantics {}) {
-        Box(Modifier.matchParentSize().padding(horizontal=8.dp)
+        Box(Modifier.matchParentSize().padding(horizontal=HomeEditFrameInset)
             .shadow(12.dp,RoundedCornerShape(24.dp),clip=false)
             .frostedChrome(24,backdropBlurred))
-        HomeShelf(item.section,item.layout,item.compact,m,{},item.subtitles,item.playButtons)
-        Box(Modifier.matchParentSize().padding(horizontal=8.dp)
-            .border(1.6.dp,Color.White,RoundedCornerShape(24.dp)))
+        Box(Modifier.fillMaxWidth().padding(horizontal=HomeEditFrameInset+editInnerPadding,vertical=editInnerPadding).clipToBounds()) {
+            HomeShelf(item.section,item.layout,item.compact,m,{},item.subtitles,item.playButtons,
+                contentGutter=(gutter-HomeEditFrameInset-editInnerPadding).coerceAtLeast(0.dp))
+        }
+        HomeEditFrame(Modifier.matchParentSize().padding(horizontal=HomeEditFrameInset),1f,lifted=true)
+    }
+}
+
+/**
+ * A soft inward frost follows all four edges and rounded corners of the edit frame.
+ * Draw only in the rim so the center stays clear and the overlay cannot intercept touches.
+ */
+@Composable
+private fun HomeEditFrame(modifier:Modifier,alpha:Float,lifted:Boolean=false) {
+    val shape=RoundedCornerShape(24.dp)
+    Canvas(modifier.clip(shape).border(if(lifted)1.6.dp else 1.4.dp,
+        Color.White.copy(alpha=alpha),shape)) {
+        val depth=minOf(16.dp.toPx(),size.minDimension*.25f)
+        if(depth<=0f) return@Canvas
+        val radius=minOf(24.dp.toPx(),size.minDimension*.5f)
+        val bands=24
+        val step=depth/bands
+        for(i in 0 until bands) {
+            val inset=(i+.5f)*step
+            val remaining=1f-(i+.5f)/bands
+            val haze=(if(lifted).25f else .21f)*alpha*remaining*remaining
+            drawRoundRect(
+                color=Color.White.copy(alpha=haze),
+                topLeft=Offset(inset,inset),
+                size=Size(size.width-2*inset,size.height-2*inset),
+                cornerRadius=CornerRadius((radius-inset).coerceAtLeast(0f)),
+                style=Stroke(step*1.08f)
+            )
+        }
     }
 }
 
@@ -667,7 +679,7 @@ private fun rememberHomeRow(viewport: HomeViewportStore?, key: String, count: In
 }
 
 @Composable
-private fun HomeShelf(section: YouTubeSection, layout: HomeLayout, compact: Boolean, m: RoomModel, about: () -> Unit, showSubtitles: Boolean, showPlayButtons: Boolean, viewport: HomeViewportStore? = null) {
+private fun HomeShelf(section: YouTubeSection, layout: HomeLayout, compact: Boolean, m: RoomModel, about: () -> Unit, showSubtitles: Boolean, showPlayButtons: Boolean, viewport: HomeViewportStore? = null, contentGutter: Dp = gutter) {
     val records = section.records
     val actual = if (layout == HomeLayout.AUTO) HomeLayout.CAROUSEL else layout
     val cardWidth = if (compact) 112.dp else 154.dp
@@ -680,7 +692,7 @@ private fun HomeShelf(section: YouTubeSection, layout: HomeLayout, compact: Bool
     val recordScroll=rememberHomeRow(viewport,rowKey+"|records",count)
     val destinationScroll=rememberHomeRow(viewport,rowKey+"|destinations",section.destinations.size)
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(Modifier.padding(horizontal = gutter).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(horizontal = contentGutter).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(section.title, color = Ink, fontSize = if (compact) 21.sp else 24.sp,
                     fontWeight = FontWeight.Medium, letterSpacing = (-.5).sp, maxLines = 1,
@@ -693,7 +705,7 @@ private fun HomeShelf(section: YouTubeSection, layout: HomeLayout, compact: Bool
             }
         }
         if (records.isNotEmpty()) when (actual) {
-            HomeLayout.LIST -> LazyRow(state=recordScroll,contentPadding = PaddingValues(horizontal = gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            HomeLayout.LIST -> LazyRow(state=recordScroll,contentPadding = PaddingValues(horizontal = contentGutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(records.chunked(if (compact) 5 else 4)) { group ->
                     // Keep even the final partial page as tall as the other pages.
                     val rows = minOf(records.size, if (compact) 5 else 4)
@@ -703,7 +715,7 @@ private fun HomeShelf(section: YouTubeSection, layout: HomeLayout, compact: Bool
                     }
                 }
             }
-            HomeLayout.GRID -> Column(Modifier.padding(horizontal = gutter), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            HomeLayout.GRID -> Column(Modifier.padding(horizontal = contentGutter), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 val columns = if (compact) 3 else 2
                 records.chunked(columns).forEach { group ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -712,28 +724,28 @@ private fun HomeShelf(section: YouTubeSection, layout: HomeLayout, compact: Bool
                     }
                 }
             }
-            HomeLayout.VERTICAL -> Column(Modifier.padding(horizontal = gutter).fillMaxWidth().glass(18).padding(8.dp)) {
+            HomeLayout.VERTICAL -> Column(Modifier.padding(horizontal = contentGutter).fillMaxWidth().glass(18).padding(8.dp)) {
                 records.forEach { HomeShelfRow(it, compact, m, showSubtitles, showPlayButtons) }
             }
-            HomeLayout.WIDE -> LazyRow(state=recordScroll,contentPadding = PaddingValues(horizontal = gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            HomeLayout.WIDE -> LazyRow(state=recordScroll,contentPadding = PaddingValues(horizontal = contentGutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(records, key = { it.id }) {
                     HomeShelfCard(it, m, Modifier.width(if (compact) 190.dp else 258.dp), compact, showSubtitles, showPlayButtons, wide = true)
                 }
             }
             HomeLayout.FEATURE -> {
-                Spotlight(records.first(), m, about)
-                if (records.size > 1) LazyRow(state=recordScroll,contentPadding = PaddingValues(horizontal = gutter),
+                Spotlight(records.first(), m, about, contentGutter)
+                if (records.size > 1) LazyRow(state=recordScroll,contentPadding = PaddingValues(horizontal = contentGutter),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(records.drop(1), key = { it.id }) { HomeShelfCard(it, m, Modifier.width(cardWidth), compact, showSubtitles, showPlayButtons) }
                 }
             }
-            else -> LazyRow(state=recordScroll,contentPadding = PaddingValues(horizontal = gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            else -> LazyRow(state=recordScroll,contentPadding = PaddingValues(horizontal = contentGutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(records, key = { it.id }) { HomeShelfCard(it, m, Modifier.width(cardWidth), compact, showSubtitles, showPlayButtons) }
             }
         }
         if (section.destinations.isNotEmpty()) {
             if (actual == HomeLayout.GRID || actual == HomeLayout.VERTICAL) {
-                Column(Modifier.padding(horizontal = gutter), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Column(Modifier.padding(horizontal = contentGutter), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                     val columns = if (actual == HomeLayout.VERTICAL) 1 else 2
                     section.destinations.chunked(columns).forEach { group ->
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -742,7 +754,7 @@ private fun HomeShelf(section: YouTubeSection, layout: HomeLayout, compact: Bool
                         }
                     }
                 }
-            } else LazyRow(state=destinationScroll,contentPadding = PaddingValues(horizontal = gutter), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+            } else LazyRow(state=destinationScroll,contentPadding = PaddingValues(horizontal = contentGutter), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                 items(section.destinations, key = { it.endpoint.browseId + "|" + it.title }) { mood ->
                     HomeDestination(mood, m, Modifier.width(172.dp))
                 }
@@ -846,8 +858,8 @@ private fun HomeHeading(title:String,subtitle:String,modifier:Modifier=Modifier)
 }
 
 @Composable
-private fun Spotlight(r:Record,m:RoomModel,about:()->Unit) {
-    Box(Modifier.padding(horizontal=gutter).fillMaxWidth().height(265.dp).clip(RoundedCornerShape(28.dp)).clickable { m.open(r) }) {
+private fun Spotlight(r:Record,m:RoomModel,about:()->Unit,contentGutter:Dp=gutter) {
+    Box(Modifier.padding(horizontal=contentGutter).fillMaxWidth().height(265.dp).clip(RoundedCornerShape(28.dp)).clickable { m.open(r) }) {
         Cover(r,Modifier.matchParentSize(),r.title)
         Box(Modifier.matchParentSize().background(Brush.verticalGradient(0f to Color.Black.copy(alpha=.2f),.32f to Color.Transparent,.65f to Color.Black.copy(alpha=.55f),1f to Color(0xf5100d13))))
         Row(Modifier.align(Alignment.TopStart).fillMaxWidth().padding(14.dp),verticalAlignment=Alignment.CenterVertically) {
