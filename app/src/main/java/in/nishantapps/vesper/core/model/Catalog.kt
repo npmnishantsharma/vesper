@@ -26,6 +26,8 @@ data class Record(
     }
 }
 
+internal val Record.isNativePlaylist get()=id.startsWith("vesper-playlist-")
+
 /** A single song starts playback; collections and artists remain browse destinations. */
 internal fun Record.playsDirectlyOnTap(): Boolean =
-    !isDemo && (remoteKind == YouTubeKind.SONG || (source == Source.LOCAL && tracks.size == 1))
+    !isDemo && !isNativePlaylist && (remoteKind == YouTubeKind.SONG || (source == Source.LOCAL && tracks.size == 1))

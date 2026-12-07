@@ -277,6 +277,7 @@ internal fun SearchResultRow(record:Record,video:Boolean=false,m:RoomModel?=null
     val artist=record.remoteKind==YouTubeKind.ARTIST
     val song=record.playsDirectlyOnTap()
     val kind=when {
+        record.isNativePlaylist -> "Playlist · ${record.tracks.size} songs"
         record.source==Source.LOCAL -> "On device"
         video -> "Video"
         artist -> "Artist"

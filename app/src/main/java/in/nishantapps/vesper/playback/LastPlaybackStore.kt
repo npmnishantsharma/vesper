@@ -88,6 +88,11 @@ internal fun playbackItem(context: Context, record: Record, track: Track): Media
     val artwork=track.artUri ?: origin.artUri
     val extras=Bundle().apply {
         putString("vesper.record",origin.id)
+        if(record.isNativePlaylist) {
+            putString("vesper.playlistId",record.id)
+            putString("vesper.playlistTitle",record.title)
+            putString("vesper.playlistArt",record.artUri)
+        }
         putString("vesper.kind",origin.kind?.name)
         putString("vesper.remoteId",origin.remoteId)
         putString("vesper.remoteParams",origin.params)
@@ -134,7 +139,13 @@ internal fun playbackFromItems(items:List<MediaItem>,activeId:String,position:Lo
     if(index !in tracks.indices)return null
     val track=tracks[index]
     val o=track.origin ?: return null
-    val record=Record(o.id,o.title,o.artist,if(track.isRemoteTrack)Source.YOUTUBE else Source.LOCAL,"Last played",
+    val playlist=items.firstNotNullOfOrNull { item -> item.mediaMetadata.extras?.takeIf {
+        it.getString("vesper.playlistId")?.startsWith("vesper-playlist-")==true
+    } }
+    val record=if(playlist!=null) Record(playlist.getString("vesper.playlistId")!!,
+        playlist.getString("vesper.playlistTitle").orEmpty(),"Vesper playlist",Source.LOCAL,"Playlist",
+        artUri=playlist.getString("vesper.playlistArt"),tracks=tracks)
+    else Record(o.id,o.title,o.artist,if(track.isRemoteTrack)Source.YOUTUBE else Source.LOCAL,"Last played",
         artUri=o.artUri ?: track.artUri,tracks=tracks,remoteKind=o.kind,remoteId=o.remoteId,remoteParams=o.params)
     return LastPlayback(record,index,position.coerceAtLeast(0),shuffled,repeatMode,scope)
 }

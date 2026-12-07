@@ -9,6 +9,8 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.scrollBy
@@ -97,7 +99,12 @@ internal fun EditableQueue(m:RoomModel) {
 }
 
 @Composable
-private fun ReorderableQueueList(m:RoomModel,record:Record,tracks:List<Track>,current:Int,modifier:Modifier) {
+internal fun ReorderableQueueList(m:RoomModel,record:Record,tracks:List<Track>,current:Int,modifier:Modifier,
+    playlist:Boolean=false,allowReorder:Boolean=true,
+    onMove:(Int,Int)->Boolean=m::moveQueueItem,onRemove:(Int)->Unit=m::removeQueueItem,
+    onPlay:(Int)->Unit=m::playQueueIndex) {
+    val move by rememberUpdatedState(onMove)
+    val reorder by rememberUpdatedState(allowReorder)
     val rows=remember(tracks,current) { queueRows(tracks,current) }
     val state=rememberLazyListState()
     var dragKey by remember { mutableStateOf<String?>(null) }
@@ -149,7 +156,7 @@ private fun ReorderableQueueList(m:RoomModel,record:Record,tracks:List<Track>,cu
     Box(modifier.fillMaxWidth().clipToBounds().pointerInput(state,handle) {
         awaitEachGesture {
             val down=awaitFirstDown(requireUnconsumed=false,pass=PointerEventPass.Initial)
-            if(down.position.x < size.width-2*handle || down.position.x >= size.width-handle) return@awaitEachGesture
+            if(!reorder || down.position.x < size.width-2*handle || down.position.x >= size.width-handle) return@awaitEachGesture
             val keys=latestRows.map { it.key }
             val item=state.layoutInfo.visibleItemsInfo.firstOrNull {
                 down.position.y>=it.offset && down.position.y<it.offset+it.size && it.key in keys
@@ -173,7 +180,7 @@ private fun ReorderableQueueList(m:RoomModel,record:Record,tracks:List<Track>,cu
                         if(active.map { it.key }==originalKeys && destination in active.indices) {
                             val from=active.firstOrNull { it.key==key }
                             val to=active[destination]
-                            if(from!=null && from.index!=to.index) m.moveQueueItem(from.index,to.index)
+                            if(from!=null && from.index!=to.index) move(from.index,to.index)
                         }
                         change.consume()
                         break
@@ -196,36 +203,37 @@ private fun ReorderableQueueList(m:RoomModel,record:Record,tracks:List<Track>,cu
                 .animateItem(fadeInSpec=null,fadeOutSpec=null,
                     placementSpec=if(dragging)null else spring(dampingRatio=.84f,stiffness=Spring.StiffnessMediumLow))
                 .graphicsLayer { alpha=if(dragging)0f else 1f }) {
-                QueueTrackLine(record,row.track,Modifier.fillMaxWidth(),onClick={if(dragKey==null)m.playQueueIndex(row.index)}) {
-                    Box(Modifier.size(48.dp).semantics {
+                QueueTrackLine(record,row.track,Modifier.fillMaxWidth(),onClick={if(dragKey==null)onPlay(row.index)},
+                    onLongClick=if(playlist) {{ m.openSongMenu(record,row.track) }} else null) {
+                    if(allowReorder)Box(Modifier.size(48.dp).semantics {
                         contentDescription="Drag ${row.track.title} to reorder"
                         customActions=buildList {
-                            if(row.index>current+1)add(CustomAccessibilityAction("Move up"){m.moveQueueItem(row.index,row.index-1)})
-                            if(row.index<tracks.lastIndex)add(CustomAccessibilityAction("Move down"){m.moveQueueItem(row.index,row.index+1)})
+                            if(row.index>current+1)add(CustomAccessibilityAction("Move up"){onMove(row.index,row.index-1)})
+                            if(row.index<tracks.lastIndex)add(CustomAccessibilityAction("Move down"){onMove(row.index,row.index+1)})
                         }
                     },contentAlignment=Alignment.Center) {
                         QueueDragGrip(Muted)
                     }
-                    IconButton(onClick={m.removeQueueItem(row.index)},enabled=dragKey==null,modifier=Modifier.size(48.dp)) {
+                    IconButton(onClick={onRemove(row.index)},enabled=dragKey==null,modifier=Modifier.size(48.dp)) {
                         Icon(RecordIcons.Close,"Remove "+row.track.title,tint=Muted,modifier=Modifier.size(19.dp))
                     }
                 }
                 HorizontalDivider(color=Ink.copy(alpha=.075f))
             }
         }
-        if(m.remoteQueueLoading) item("loading") {
+        if(!playlist && m.remoteQueueLoading) item("loading") {
             Row(Modifier.fillMaxWidth().padding(16.dp),verticalAlignment=Alignment.CenterVertically,
                 horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                 CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp,color=Accent)
                 Text("Loading upcoming songs…",color=Muted,fontSize=13.sp)
             }
-        } else if(rows.isEmpty()) item("empty") {
+        } else if(!playlist && rows.isEmpty()) item("empty") {
             Column(Modifier.fillMaxWidth().padding(16.dp),horizontalAlignment=Alignment.CenterHorizontally) {
                 Text(m.remoteQueueError ?: "No upcoming songs",color=Muted,fontSize=13.sp)
                 if(m.canLoadRecommendations) TextButton(onClick=m::retryQueueRecommendations) { Text("Load recommendations") }
             }
         }
-        if(m.remoteQueueContinuation!=null && !m.remoteQueueLoading) item("more") {
+        if(!playlist && m.remoteQueueContinuation!=null && !m.remoteQueueLoading) item("more") {
             TextButton(onClick=m::loadMoreRemoteQueue,modifier=Modifier.fillMaxWidth()) { Text("Load more recommendations") }
         }
     }
@@ -252,12 +260,13 @@ private fun QueueDragGrip(color:androidx.compose.ui.graphics.Color) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun QueueTrackLine(record:Record,track:Track,modifier:Modifier=Modifier,selected:Boolean=false,
-    onClick:()->Unit,actions:@Composable RowScope.()->Unit) {
+internal fun QueueTrackLine(record:Record,track:Track,modifier:Modifier=Modifier,selected:Boolean=false,
+    onClick:()->Unit,onLongClick:(()->Unit)?=null,actions:@Composable RowScope.()->Unit) {
     val song=SongMenuTarget(record,track).song
     Row(modifier.heightIn(min=64.dp),verticalAlignment=Alignment.CenterVertically) {
-        Row(Modifier.weight(1f).clickable(onClick=onClick).padding(start=16.dp,top=9.dp,bottom=9.dp),
+        Row(Modifier.weight(1f).then(if(onLongClick!=null)Modifier.combinedClickable(onClick=onClick,onLongClick=onLongClick) else Modifier.clickable(onClick=onClick)).padding(start=16.dp,top=9.dp,bottom=9.dp),
             verticalAlignment=Alignment.CenterVertically) {
             Cover(song,Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)))
             Column(Modifier.weight(1f).padding(horizontal=10.dp)) {
@@ -273,13 +282,15 @@ private fun QueueTrackLine(record:Record,track:Track,modifier:Modifier=Modifier,
 }
 
 @Composable
-private fun QueueSongPicker(m:RoomModel,initialOnline:Boolean,onBack:()->Unit) {
+internal fun QueueSongPicker(m:RoomModel,initialOnline:Boolean,onBack:()->Unit,
+    playlistId:String?=null) {
     var online by remember { mutableStateOf(initialOnline) }
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf(emptyList<Record>()) }
     var loading by remember { mutableStateOf(true) }
     var failed by remember { mutableStateOf(false) }
-    val queued=m.currentRecord?.tracks.orEmpty().mapTo(mutableSetOf()) { it.id }
+    val queued=(if(playlistId!=null)m.nativePlaylists.firstOrNull { it.id==playlistId }?.tracks.orEmpty()
+        else m.currentRecord?.tracks.orEmpty()).mapTo(mutableSetOf()) { it.id }
     LaunchedEffect(query,m.youtubeAccountRevision,online) {
         loading=true;failed=false;results=emptyList()
         try {
@@ -291,7 +302,7 @@ private fun QueueSongPicker(m:RoomModel,initialOnline:Boolean,onBack:()->Unit) {
     }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically) {
-            IconButton(onClick=onBack) { Icon(RecordIcons.Back,"Back to queue",tint=Ink) }
+            IconButton(onClick=onBack) { Icon(RecordIcons.Back,if(playlistId==null)"Back to queue" else "Back to playlist",tint=Ink) }
             Column(Modifier.weight(1f)) {
                 Headline("Add songs",25)
                 Text(if(online)"Search YouTube Music" else "Search on-device music",color=Muted,fontSize=12.sp)
@@ -313,10 +324,14 @@ private fun QueueSongPicker(m:RoomModel,initialOnline:Boolean,onBack:()->Unit) {
             items(results,key={it.id}) { song ->
                 val track=song.tracks.firstOrNull() ?: return@items
                 val added=track.id in queued
-                val add={m.enqueueSong(SongMenuTarget(song,track),false)}
+                val add:()->Unit={
+                    val target=SongMenuTarget(song,track)
+                    if(playlistId==null)m.enqueueSong(target,false) else m.addPlaylistSong(playlistId,target)
+                    Unit
+                }
                 QueueTrackLine(song,track,onClick={if(!added)add()}) {
                     IconButton(onClick=add,enabled=!added) {
-                        Icon(if(added)RecordIcons.Done else RecordIcons.Add,if(added)"Already queued" else "Add "+song.title,
+                        Icon(if(added)RecordIcons.Done else RecordIcons.Add,if(added)"Already added" else "Add "+song.title,
                             tint=if(added)Muted else Accent)
                     }
                 }

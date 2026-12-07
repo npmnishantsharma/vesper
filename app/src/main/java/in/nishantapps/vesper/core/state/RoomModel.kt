@@ -6,6 +6,7 @@ import `in`.nishantapps.vesper.data.account.*
 import `in`.nishantapps.vesper.data.artwork.*
 import `in`.nishantapps.vesper.data.catalog.*
 import `in`.nishantapps.vesper.data.home.*
+import `in`.nishantapps.vesper.data.playlists.*
 import `in`.nishantapps.vesper.playback.*
 import `in`.nishantapps.vesper.playback.history.*
 import `in`.nishantapps.vesper.playback.lyrics.*
@@ -179,55 +180,53 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     internal fun closeSongMenu() { songMenu=null }
     private val removedQueueIds=mutableSetOf<String>()
     private var queueGeneration=0L
-    internal var lyricsFontSize by mutableIntStateOf(prefs.getInt("lyrics_font",29).coerceIn(20,36)); private set
-    internal var lyricsOffsetMs by mutableLongStateOf(0L); private set
-    internal var lyricsFocus by mutableStateOf(prefs.getBoolean("lyrics_focus",true)); private set
-    internal var preferWordLyrics by mutableStateOf(prefs.getBoolean("lyrics_word_sync",true)); private set
-    internal var showLyricTranslation by mutableStateOf(prefs.getBoolean("lyrics_translation",false)); private set
-    internal var showLyricRomanization by mutableStateOf(prefs.getBoolean("lyrics_romanization",false)); private set
-    internal fun changeWordLyrics(value:Boolean) {
-        preferWordLyrics=value
-        prefs.edit().putBoolean("lyrics_word_sync",value).apply()
-        if(!value) { cancelWordLyricsLookup() }
-    }
-    internal fun changeLyricTranslation(value:Boolean) {
-        showLyricTranslation=value
-        prefs.edit().putBoolean("lyrics_translation",value).apply()
-    }
-    internal fun changeLyricRomanization(value:Boolean) {
-        showLyricRomanization=value
-        prefs.edit().putBoolean("lyrics_romanization",value).apply()
-    }
-    private val unisonLyrics=UnisonLyrics()
+    // Lyrics are automatic. Old customization preferences are deliberately ignored.
+    private val lyricsAggregator=LyricsAggregator()
+    private val lyricProviderOrder=listOf(LyricsSource.BETTER,LyricsSource.LYRICSPLUS,
+        LyricsSource.UNISON,LyricsSource.SIMPMUSIC,LyricsSource.QQ,LyricsSource.KUGOU)
+    private var richLyricsGeneration=0L
     private var richLyrics by mutableStateOf<RichLyrics?>(null)
     private var richLyricsTrackId by mutableStateOf<String?>(null)
     private var richLyricsLoading by mutableStateOf(false)
     private var richLyricsJob:Job?=null
-    internal fun wordLyricsFor(trackId:String)=richLyrics.takeIf { richLyricsTrackId==trackId && preferWordLyrics }
+    internal fun wordLyricsFor(trackId:String)=richLyrics.takeIf { richLyricsTrackId==trackId }
     internal fun wordLyricsLoadingFor(trackId:String)=richLyricsTrackId==trackId && richLyricsLoading
     internal fun lyricClock(trackId:String):Long {
         val c=controller
         return if(c?.currentMediaItem?.mediaId==trackId)c.currentPosition.coerceAtLeast(0L) else position
     }
     internal fun loadWordLyrics(force:Boolean=false) {
-        if(!preferWordLyrics)return
         val record=currentRecord ?: return
         val track=record.tracks.getOrNull(trackIndex) ?: return
         if(richLyricsTrackId==track.id && (!force || richLyricsLoading))return
         val seconds=if(duration in 1000L..3600000L)((duration+500)/1000).toInt() else track.seconds
         if(seconds !in 1..3600)return
         richLyricsJob?.cancel()
+        val generation=++richLyricsGeneration
+        val previous=richLyricsTrackId==track.id
         richLyricsTrackId=track.id
-        richLyrics=null
+        if(!previous)richLyrics=null
         richLyricsLoading=true
         val revision=youtubeAccountRevision
-        fun stillCurrent()=revision==youtubeAccountRevision && richLyricsTrackId==track.id &&
-            currentRecord?.tracks?.getOrNull(trackIndex)?.id==track.id
+        fun stillCurrent()=generation==richLyricsGeneration && revision==youtubeAccountRevision &&
+            richLyricsTrackId==track.id && currentRecord?.tracks?.getOrNull(trackIndex)?.id==track.id
+        val origin=track.queueOrigin(record)
+        val query=LyricQuery(track.id.removePrefix("yt-track-").takeIf { track.isRemoteTrack },
+            track.title,track.artist ?: origin.artist,origin.title.takeUnless { it==track.title }.orEmpty(),seconds)
         richLyricsJob=viewModelScope.launch {
+            val results=mutableMapOf<LyricsSource,RichLyrics>()
+            fun receive(source:LyricsSource,result:RichLyrics?) {
+                if(!stillCurrent())return
+                if(result!=null)results[source]=result
+                else results.remove(source)
+                richLyrics=bestLyrics(results.values.toList(),lyricProviderOrder) ?: richLyrics
+            }
             try {
-                val result=unisonLyrics.lookup(track.id.removePrefix("yt-track-").takeIf { track.isRemoteTrack },
-                    track.title,track.artist ?: track.queueOrigin(record).artist,seconds)
-                if(stillCurrent() && preferWordLyrics)richLyrics=result
+                lyricsAggregator.lookup(query,LyricsSource.defaults,force,::receive)
+                // Legacy mirrors are only queried automatically if modern sources
+                // fail to find word timing. No user-facing provider selection.
+                if(stillCurrent() && richLyrics?.hasWordTiming!=true)
+                    lyricsAggregator.lookup(query,setOf(LyricsSource.LYRICSPLUS),force,::receive)
             } catch(cancel:kotlinx.coroutines.CancellationException) { throw cancel }
             catch(error:Exception) { ErrorReporter.report("playback","word_lyrics",error) }
             finally { if(stillCurrent())richLyricsLoading=false }
@@ -235,26 +234,18 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     }
     internal fun cancelWordLyricsLookup() {
         if(richLyricsLoading) {
+            richLyricsGeneration++
             richLyricsJob?.cancel()
             richLyricsTrackId=null
             richLyricsLoading=false
         }
-    }
-    internal fun changeLyricsFont(value:Int) {
-        lyricsFontSize=value.coerceIn(20,36)
-        prefs.edit().putInt("lyrics_font",lyricsFontSize).apply()
-    }
-    internal fun changeLyricsOffset(value:Long) { lyricsOffsetMs=value.coerceIn(-5000L,5000L) }
-    internal fun changeLyricsFocus(value:Boolean) {
-        lyricsFocus=value
-        prefs.edit().putBoolean("lyrics_focus",value).apply()
     }
     var remoteQueueTracks by mutableStateOf(emptyList<Track>()); private set
     var remoteQueueContinuation by mutableStateOf<String?>(null); private set
     var remoteQueueLoading by mutableStateOf(false); private set
     internal var remoteQueueError by mutableStateOf<String?>(null); private set
     internal val activeTrackIsRemote get()=currentRecord?.tracks?.getOrNull(trackIndex)?.isRemoteTrack==true
-    internal val canLoadRecommendations get()=currentRecord?.let { r ->
+    internal val canLoadRecommendations get()=currentRecord?.takeUnless { it.isNativePlaylist }?.let { r ->
         r.tracks.getOrNull(trackIndex)?.let { it.isRemoteTrack && it.queueOrigin(r).kind==YouTubeKind.SONG }
     }==true
     private var queueEndpoint:YouTubeWatchEndpoint?=null
@@ -381,6 +372,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         richLyricsJob?.cancel()
         richLyricsTrackId=null
         richLyrics=null
+        richLyricsGeneration++
         richLyricsLoading=false
         syncedJob?.cancel()
         syncedTrackId = null
@@ -676,7 +668,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         fun stillCurrent() = generation == playbackExtrasGeneration && revision == youtubeAccountRevision &&
             playbackExtrasTrackId == track.id && currentRecord?.tracks?.getOrNull(trackIndex)?.id == track.id
         remoteQueueTracks = record.tracks
-        val fillQueue=track.queueOrigin(record).kind==YouTubeKind.SONG && !suppressAutomaticQueue
+        val fillQueue=!record.isNativePlaylist && track.queueOrigin(record).kind==YouTubeKind.SONG && !suppressAutomaticQueue
         val queueRequest=queueGeneration
         if(fillQueue) {
             remoteQueueContinuation=null
@@ -867,7 +859,6 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     /** Queue picker searches independently of the main Search screen. */
     internal suspend fun searchQueueSongs(query:String,online:Boolean):List<Record> {
         val term=query.trim().take(200)
-        if(currentRecord==null) return emptyList()
         if(!online) return localRecords.filter { it.tracks.size==1 &&
             (term.isBlank() || it.title.contains(term,true) || it.artist.contains(term,true)) }.take(40)
         val revision=youtubeAccountRevision
@@ -877,7 +868,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         }.distinctBy { it.id }
         if(term.isBlank()) return cached.take(40)
         val page=youtube.search(term,YouTubeKind.SONG)
-        if(revision!=youtubeAccountRevision || currentRecord==null) return emptyList()
+        if(revision!=youtubeAccountRevision) return emptyList()
         return (page.records + cached).filter { it.remoteKind==YouTubeKind.SONG && it.tracks.size==1 }
             .distinctBy { it.id }.take(40)
     }
@@ -897,7 +888,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
             return
         }
         if(r.tracks.size>=150) { message="Queue is full (150 tracks)."; return }
-        val item=playbackItem(app,song,track) ?: run { message="Track is unavailable."; return }
+        val item=playbackItem(app,if(r.isNativePlaylist)r else song,track) ?: run { message="Track is unavailable."; return }
         val at=if(next) c.currentMediaItemIndex+1 else r.tracks.size
         if(at !in 0..r.tracks.size) return
         removedQueueIds.remove(track.id)
@@ -1073,6 +1064,203 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         }
     }.getOrDefault(emptyList())
     var localRecords by mutableStateOf(readLocal()); private set
+    internal var nativePlaylists by mutableStateOf(NativePlaylistCodec.decode(prefs.getString("native_playlists",null))); private set
+    internal val nativePlaylistRecords get()=nativePlaylists.map { it.asRecord(localRecords) }
+    private fun savePlaylists(next:List<NativePlaylist>):Boolean {
+        val encoded=NativePlaylistCodec.encode(next)
+        if(encoded.length>PLAYLIST_STORAGE_LIMIT) { message="Playlist storage is full.";return false }
+        nativePlaylists=next
+        prefs.edit().putString("native_playlists",encoded).apply()
+        selected?.takeIf { it.isNativePlaylist }?.let { r ->
+            next.firstOrNull { it.id==r.id }?.let { selected=it.asRecord(localRecords) }
+        }
+        return true
+    }
+    internal fun createPlaylist(title:String,description:String="",song:SongMenuTarget?=null):String? {
+        val name=title.trim().take(100)
+        if(name.isBlank())return null
+        if(nativePlaylists.size>=PLAYLIST_LIMIT) { message="Playlist limit reached ($PLAYLIST_LIMIT).";return null }
+        var p=NativePlaylist("vesper-playlist-"+UUID.randomUUID(),name,description.trim().take(1000))
+        if(song!=null) {
+            val entry=playlistTrack(song) ?: run { message="This song cannot be added.";return null }
+            p=p.add(entry) ?: return null
+        }
+        if(!savePlaylists(listOf(p)+nativePlaylists))return null
+        message=if(song==null)"Playlist created" else "Added to "+name
+        return p.id
+    }
+    internal fun renamePlaylist(id:String,title:String,description:String):Boolean {
+        val name=title.trim().take(100)
+        if(name.isBlank() || nativePlaylists.none { it.id==id })return false
+        return savePlaylists(nativePlaylists.map { if(it.id==id)it.copy(title=name,description=description.trim().take(1000)) else it })
+    }
+    private fun playlistTrack(target:SongMenuTarget):Track? {
+        val song=target.song
+        // Store each song's own identity, never a signed media URL or album container.
+        val t=song.tracks.single().copy(origin=null)
+        if(t.isRemoteTrack && !t.id.removePrefix("yt-track-").matches(Regex("[A-Za-z0-9_-]{11}")))return null
+        if(!t.isRemoteTrack && (!t.id.startsWith("local-") ||
+            !(t.uri.startsWith("content://") || t.uri.startsWith("file://"))))return null
+        return t.copy(uri=if(t.isRemoteTrack)"https://music.youtube.com/watch?v="+t.id.removePrefix("yt-track-") else t.uri)
+            .withQueueOrigin(song)
+    }
+    internal fun addPlaylistSong(id:String,target:SongMenuTarget):Boolean {
+        val p=nativePlaylists.firstOrNull { it.id==id } ?: return false
+        val t=playlistTrack(target) ?: run { message="This song cannot be added.";return false }
+        if(p.tracks.any { it.id==t.id }) { message="Already in "+p.title;return false }
+        val next=p.add(t) ?: run { message="Playlist is full ($PLAYLIST_TRACK_LIMIT songs).";return false }
+        return savePlaylists(nativePlaylists.map { if(it.id==id)next else it }).also { if(it)message="Added to "+p.title }
+    }
+    internal fun removePlaylistSong(id:String,trackId:String) {
+        savePlaylists(nativePlaylists.map { if(it.id==id)it.remove(trackId) else it })
+    }
+    internal fun movePlaylistSong(id:String,from:Int,to:Int):Boolean {
+        val p=nativePlaylists.firstOrNull { it.id==id } ?: return false
+        val next=p.move(from,to) ?: return false
+        return savePlaylists(nativePlaylists.map { if(it.id==id)next else it })
+    }
+    internal fun deletePlaylist(id:String) {
+        if(!savePlaylists(nativePlaylists.filterNot { it.id==id }))return
+        if(selected?.id==id) { back();selected=null }
+        message="Playlist deleted"
+    }
+    internal var playlistSyncBusy by mutableStateOf(false); private set
+    internal var playlistTransferBusy by mutableStateOf(false); private set
+    internal fun canRefreshPlaylist(id:String):Boolean =
+        youtubeAccountConnected && nativePlaylists.any { it.id==id && it.linkedPlaylist!=null && it.linkedScope==playbackScope(app) }
+    internal fun syncYoutubePlaylist(record:Record) {
+        val id=record.remoteId?.removePrefix("VL")?.takeIf(::validYoutubePlaylistId) ?: return
+        if(record.remoteKind!=YouTubeKind.PLAYLIST)return
+        if(!youtubeAccountConnected) { message="Connect YouTube Music to sync playlists.";return }
+        pullPlaylist(id,record.title)
+    }
+    internal fun refreshLinkedPlaylist(id:String) {
+        val p=nativePlaylists.firstOrNull { it.id==id } ?: return
+        val remote=p.linkedPlaylist ?: return
+        if(!canRefreshPlaylist(id)) { message="Open the original playlist with its connected account to sync again.";return }
+        pullPlaylist(remote,p.title,id)
+    }
+    private fun pullPlaylist(remoteId:String,fallbackName:String,targetId:String?=null) {
+        if(playlistSyncBusy || !youtubeAccountConnected)return
+        val scope=playbackScope(app)
+        val revision=youtubeAccountRevision
+        playlistSyncBusy=true
+        viewModelScope.launch {
+            try {
+                fun current()=revision==youtubeAccountRevision && scope==playbackScope(app) && youtubeAccountConnected
+                val initial=youtube.playlist(remoteId)
+                if(!current())return@launch
+                val entries=initial.tracks.toMutableList()
+                var token=initial.continuation
+                val seen=mutableSetOf<String>()
+                var partial=false
+                while(token!=null && entries.distinctBy { it.id }.size<PLAYLIST_TRACK_LIMIT && seen.size<5) {
+                    val next=token
+                    if(!seen.add(next)) { partial=true;break }
+                    val page=try { youtube.playlistContinuation(next) }
+                        catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
+                        catch(_:Exception){partial=true;break}
+                    if(!current())return@launch
+                    entries+=page.records.flatMap { it.tracks }
+                    token=page.continuation
+                }
+                if(token!=null)partial=true
+                val remoteRecord=initial.record.copy(tracks=entries)
+                val songs=entries.mapNotNull { t -> playlistTrack(SongMenuTarget(remoteRecord,t)) }
+                    .filter { it.isRemoteTrack }.distinctBy { it.id }
+                if(songs.isEmpty() && partial) { message="Couldn't sync playlist tracks.";return@launch }
+                val existing=if(targetId!=null)nativePlaylists.firstOrNull { it.id==targetId &&
+                    it.linkedPlaylist==remoteId && it.linkedScope==scope } ?: return@launch
+                    else nativePlaylists.firstOrNull { it.linkedPlaylist==remoteId && it.linkedScope==scope }
+                if(existing==null && nativePlaylists.size>=PLAYLIST_LIMIT) { message="Playlist limit reached.";return@launch }
+                val merged=mergePlaylistTracks(existing?.tracks.orEmpty(),songs)
+                val added=merged.size-(existing?.tracks?.size ?: 0)
+                val result=(existing ?: NativePlaylist("vesper-playlist-"+UUID.randomUUID(),
+                    initial.record.title.trim().take(100).ifBlank { fallbackName.take(100) },
+                    cover=normalizedArtworkUrl(initial.record.artUri))).copy(
+                    tracks=merged,linkedPlaylist=remoteId,linkedScope=scope,lastSync=System.currentTimeMillis())
+                val next=if(existing==null)listOf(result)+nativePlaylists else nativePlaylists.map{if(it.id==result.id)result else it}
+                if(savePlaylists(next))message="Synced $added new songs"+if(partial || merged.size>=PLAYLIST_TRACK_LIMIT)" · limited to $PLAYLIST_TRACK_LIMIT tracks / available pages" else ""
+            } catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
+            catch(error:Exception) { ErrorReporter.report("library","playlist_sync",error);message="Couldn't sync playlist." }
+            finally { playlistSyncBusy=false }
+        }
+    }
+    internal fun importPlaylistFile(uri:Uri) {
+        if(playlistTransferBusy)return
+        if(nativePlaylists.size>=PLAYLIST_LIMIT) { message="Playlist limit reached.";return }
+        playlistTransferBusy=true
+        val local=localRecords.toList()
+        viewModelScope.launch {
+            try {
+                val imported=withContext(Dispatchers.IO) {
+                    val name=app.contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)
+                        ?.use { if(it.moveToFirst())it.getString(0) else null }?.substringBeforeLast(".") ?: "Imported playlist"
+                    val raw=app.contentResolver.openInputStream(uri)?.bufferedReader()?.use { reader ->
+                        val out=StringBuilder();val buffer=CharArray(4096)
+                        while(true) { val n=reader.read(buffer);if(n<0)break
+                            if(out.length+n>PLAYLIST_STORAGE_LIMIT)error("Playlist file too large")
+                            out.append(buffer,0,n)
+                        }
+                        out.toString()
+                    } ?: error("Unreadable playlist file")
+                    PlaylistTransfer.decode(raw,local,name)
+                }
+                if(imported==null) { message="No supported songs or playlist format found.";return@launch }
+                if(nativePlaylists.size>=PLAYLIST_LIMIT) { message="Playlist limit reached.";return@launch }
+                if(savePlaylists(listOf(imported.playlist)+nativePlaylists)) {
+                    message="Imported ${imported.playlist.tracks.size} songs"+if(imported.skipped>0)" · ${imported.skipped} skipped (unmatched, duplicate or over limit)" else ""
+                }
+            } catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
+            catch(error:Exception){ErrorReporter.report("library","playlist_import",error);message="Couldn't import playlist file."}
+            finally { playlistTransferBusy=false }
+        }
+    }
+    internal fun exportPlaylistFile(id:String,uri:Uri,m3u:Boolean=false) {
+        val p=nativePlaylists.firstOrNull { it.id==id } ?: return
+        if(playlistTransferBusy)return
+        playlistTransferBusy=true
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val text=if(m3u)PlaylistTransfer.encodeM3u(p) else PlaylistTransfer.encode(p)
+                    app.contentResolver.openOutputStream(uri,"wt")?.bufferedWriter()?.use { it.write(text) }
+                        ?: error("Couldn't open destination")
+                }
+                message=if(m3u)"Exported online songs" else "Playlist exported"
+            } catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
+            catch(error:Exception){ErrorReporter.report("library","playlist_export",error);message="Couldn't export playlist."}
+            finally { playlistTransferBusy=false }
+        }
+    }
+    private fun setPlaylistCover(record:Record,uri:Uri) {
+        viewModelScope.launch {
+            val art=withContext(Dispatchers.IO) { runCatching {
+                val bounds=BitmapFactory.Options().apply { inJustDecodeBounds=true }
+                app.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it,null,bounds) }
+                if(bounds.outWidth<=0 || bounds.outHeight<=0)error("Invalid image")
+                var sample=1
+                while(maxOf(bounds.outWidth,bounds.outHeight)/sample>1024)sample*=2
+                val bitmap=app.contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it,null,BitmapFactory.Options().apply { inSampleSize=sample })
+                } ?: error("Invalid image")
+                val temp=File(app.filesDir,"${record.id}-cover-${UUID.randomUUID()}.tmp")
+                try {
+                    temp.outputStream().use { if(!bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG,88,it))error("Image conversion failed") }
+                    val final=File(app.filesDir,"${record.id}-cover-${UUID.randomUUID()}.jpg")
+                    if(!temp.renameTo(final))error("Image save failed")
+                    Uri.fromFile(final).toString()
+                } finally { bitmap.recycle();temp.delete() }
+            }.getOrNull() }
+            if(art==null) { message="Couldn't load playlist artwork.";return@launch }
+            val p=nativePlaylists.firstOrNull { it.id==record.id } ?: return@launch
+            if(savePlaylists(nativePlaylists.map { if(it.id==p.id)it.copy(cover=art) else it })) {
+                p.cover?.takeIf { it.startsWith("file://") }?.let { old ->
+                    Uri.parse(old).path?.let(::File)?.takeIf { it.parentFile==app.filesDir && it.name.startsWith(p.id+"-cover-") }?.delete()
+                }
+            }
+        }
+    }
     val records get() = (localRecords + remoteKnown).filterNot { it.isDemo }.distinctBy { it.id }
     var liked by mutableStateOf(prefs.getStringSet("liked", emptySet())!!.filterNot { it.startsWith("demo-") }.toSet()); private set
     // Ignore old saved Spotify/Both selections. YouTube Music is the only remote provider.
@@ -1115,7 +1303,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     private val lastPlayback = LastPlaybackStore(app)
     private val restoredPlayback = lastPlayback.read()
     var currentRecord by mutableStateOf(restoredPlayback?.record?.let { saved ->
-        if(saved.remoteKind==null && saved.tracks.size==1) localRecords.firstOrNull { it.id==saved.id } ?: saved else saved
+        if(!saved.isNativePlaylist && saved.remoteKind==null && saved.tracks.size==1) localRecords.firstOrNull { it.id==saved.id } ?: saved else saved
     }); private set
     var trackIndex by mutableIntStateOf(restoredPlayback?.index ?: 0); private set
     var playing by mutableStateOf(false); private set
@@ -1197,7 +1385,6 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
                 ?: r.tracks.indexOfFirst { it.id==id }
             if(i >= 0) {
                 if(i!=trackIndex) {
-                    lyricsOffsetMs=0L
                     remotePlaybackError=null
                     if(!r.tracks[i].isRemoteTrack) {
                         playbackExtrasJob?.cancel()
@@ -1223,7 +1410,9 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         detailJob?.cancel(); opening++; screen=to
     }
 
-    fun open(record: Record) {
+    fun open(requested: Record) {
+        val record=if(requested.isNativePlaylist) nativePlaylists.firstOrNull { it.id==requested.id }?.asRecord(localRecords)
+            ?: run { message="Playlist no longer exists.";return } else requested
         if (record.isDemo || record.source !in setOf(Source.YOUTUBE, Source.LOCAL)) return
         // A song is a playback action, not a detail destination.
         if (record.playsDirectlyOnTap()) {
@@ -1283,6 +1472,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     }
     fun play(record: Record, index:Int=0, shuffled:Boolean=false) {
         if (record.isDemo || record.source !in setOf(Source.YOUTUBE, Source.LOCAL)) return
+        if(record.isNativePlaylist && record.tracks.isEmpty()) { message="Add songs to this playlist first.";return }
         remotePlaybackError=null
         pendingPlay?.cancel()
         pendingPlay = null
@@ -1315,8 +1505,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         playbackExtrasJob?.cancel()
         queueGeneration++
         removedQueueIds.clear()
-        suppressAutomaticQueue=false
-        lyricsOffsetMs=0L
+        suppressAutomaticQueue=record.isNativePlaylist
         playbackExtrasTrackId = null
         queueVideoId = null
         queueEndpoint = null
@@ -1329,6 +1518,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         richLyricsJob?.cancel()
         richLyricsTrackId=null
         richLyrics=null
+        richLyricsGeneration++
         richLyricsLoading=false
         syncedJob?.cancel()
         syncedTrackId = null
@@ -1471,6 +1661,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
     fun setCover(record:Record,uri:Uri) {
+        if(record.isNativePlaylist) { setPlaylistCover(record,uri);return }
         if(record.source!=Source.LOCAL) return
         viewModelScope.launch {
             val updated=withContext(Dispatchers.IO) { runCatching {
@@ -1482,6 +1673,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
             if(updated==null) {message="Couldn't load artwork.";return@launch}
             localRecords=localRecords.map { if(it.id==updated.id)updated else it }
             if(selected?.id==updated.id) selected=updated
+            else if(selected?.isNativePlaylist==true) selected=nativePlaylists.firstOrNull { it.id==selected?.id }?.asRecord(localRecords)
             currentRecord?.let { queue ->
                 val ids=updated.tracks.mapTo(mutableSetOf()) { it.id }
                 if(queue.tracks.any { !it.isRemoteTrack && it.id in ids }) {
@@ -1493,7 +1685,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
                     controller?.let { c ->
                         changed.forEachIndexed { index,t ->
                             if(!t.isRemoteTrack && t.id in ids && c.mediaItemCount>index && c.getMediaItemAt(index).mediaId==t.id)
-                                playbackItem(app,updated,t)?.let { c.replaceMediaItem(index,it) }
+                                playbackItem(app,if(queue.isNativePlaylist)queue else updated,t)?.let { c.replaceMediaItem(index,it) }
                         }
                     }
                 }

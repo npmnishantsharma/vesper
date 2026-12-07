@@ -83,8 +83,8 @@ internal fun PlayerScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->
     LaunchedEffect(lyricsMode,track.id,m.youtubeAccountRevision,nativeLoading,durationReady) {
         if(lyricsMode && !nativeLoading && durationReady) m.loadSyncedLyrics()
     }
-    LaunchedEffect(lyricsMode,track.id,m.youtubeAccountRevision,m.preferWordLyrics,durationReady) {
-        if(lyricsMode && m.preferWordLyrics && durationReady)m.loadWordLyrics()
+    LaunchedEffect(lyricsMode,track.id,m.youtubeAccountRevision,durationReady) {
+        if(lyricsMode && durationReady)m.loadWordLyrics()
         else m.cancelWordLyricsLookup()
     }
     DisposableEffect(Unit) { onDispose { m.cancelWordLyricsLookup() } }

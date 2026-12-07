@@ -12,6 +12,7 @@ import `in`.nishantapps.vesper.ui.home.*
 import `in`.nishantapps.vesper.ui.library.*
 import `in`.nishantapps.vesper.ui.navigation.*
 import `in`.nishantapps.vesper.ui.player.*
+import `in`.nishantapps.vesper.ui.playlists.*
 import `in`.nishantapps.vesper.ui.search.*
 import `in`.nishantapps.vesper.ui.settings.*
 import `in`.nishantapps.vesper.ui.theme.*
@@ -73,6 +74,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlin.math.*
 
@@ -120,10 +122,26 @@ fun RecordRoom(m:RoomModel) {
 private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedFluid?) {
     val audio=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){ it?.let { uri->m.importAudio(uri) } }
     val offlineAudio=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){ it?.let { uri->m.importAudio(uri,downloaded=true) } }
+    val playlistImport=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(m::importPlaylistFile) }
+    var exportId by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    val exportJson=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        exportId?.let { id -> if(uri!=null)m.exportPlaylistFile(id,uri) }
+        exportId=null
+    }
+    val exportM3u=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/x-mpegurl")) { uri ->
+        exportId?.let { id -> if(uri!=null)m.exportPlaylistFile(id,uri,true) }
+        exportId=null
+    }
+    fun exportPlaylist(record:Record,m3u:Boolean) {
+        exportId=record.id
+        val name=record.title.replace(Regex("""[^\p{L}\p{N} _-]"""),"_").take(70).ifBlank { "playlist" }
+        if(m3u)exportM3u.launch("$name.m3u") else exportJson.launch("$name.vesper.json")
+    }
     var coverFor by remember { mutableStateOf<Record?>(null) }
     val cover=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){ uri -> val record=coverFor; if(uri!=null && record!=null)m.setCover(record,uri) }
     val chooseCover:(Record)->Unit={ coverFor=it;cover.launch(arrayOf("image/*")) }
     var sheet by remember { mutableStateOf<String?>(null) }
+    var playlistSong by remember { mutableStateOf<SongMenuTarget?>(null) }
     var libraryLayoutTarget by remember { mutableStateOf(LibraryLayoutTarget.ALL) }
     var confirmHomeReset by remember { mutableStateOf(false) }
     var showAccountLogin by remember { mutableStateOf(false) }
@@ -344,10 +362,16 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                                 Screen.LIBRARY -> LibraryScreen(m,libraryScroll,{ audio.launch(arrayOf("audio/*")) },chromeClearance,topClearance,
                                     onLayout={target->libraryLayoutTarget=target;sheet="Library layout"},
                                     importDownload={offlineAudio.launch(arrayOf("audio/*"))},
-                                    clearHistory={sheet="Clear listening history"})
+                                    clearHistory={sheet="Clear listening history"},createPlaylist={playlistSong=null;sheet="New playlist"},
+                                    importPlaylist={playlistImport.launch(arrayOf("*/*"))},
+                                    refreshPlaylists={sheet="Sync playlists"})
                                 Screen.BROWSE -> BrowseScreen(m,browseScroll,chromeClearance,topClearance)
                                 Screen.LOADING -> LoadingScreen(m,artHandoff)
-                                Screen.ALBUM -> AlbumScreen(m,chooseCover,{ sheet=it },if(miniRecord != null) 78.dp else 0.dp)
+                                Screen.ALBUM -> {
+                                    val r=m.selected
+                                    if(r?.isNativePlaylist==true)NativePlaylistScreen(m,r,{sheet=it},if(miniRecord!=null)78.dp else 0.dp)
+                                    else AlbumScreen(m,chooseCover,{ sheet=it },if(miniRecord != null) 78.dp else 0.dp)
+                                }
                                 Screen.PLAYER -> PlayerScreen(m,chooseCover,{sheet=it})
                                 Screen.SETTINGS -> SettingsScreen(m,settingsScroll,topClearance,chromeClearance,
                                     account={sheet="YouTube Music account"},
@@ -446,8 +470,81 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                 }
                 "song-menu" -> (m.songMenu ?: lastSong)?.let { target ->
                     GlassBottomSheet("Song options",blurred,bounds,m::closeSongMenu,bottomAnimation) {
-                        SongMenuContent(m,target,m::closeSongMenu,if(m.screen==Screen.PLAYER) ({ m.closeSongMenu();sheet="Player options" }) else null)
+                        SongMenuContent(m,target,m::closeSongMenu,
+                            if(m.screen==Screen.PLAYER) ({ m.closeSongMenu();sheet="Player options" }) else null,
+                            onPlaylist={playlistSong=it;m.closeSongMenu();sheet="Add to playlist"})
                     }
+                }
+                "sheet:Add to playlist" -> playlistSong?.let { target ->
+                    GlassBottomSheet("Add to playlist",blurred,bounds,{sheet=null},bottomAnimation) {
+                        AddToPlaylistContent(m,target,onNew={sheet="New playlist"},onDone={sheet=null})
+                    }
+                }
+                "sheet:New playlist" -> GlassBottomSheet("New playlist",blurred,bounds,{sheet=null},bottomAnimation) {
+                    PlaylistEditor(m,song=playlistSong,onDone={id->
+                        sheet=null
+                        if(playlistSong==null)m.nativePlaylistRecords.firstOrNull { it.id==id }?.let(m::open)
+                        playlistSong=null
+                    },onCancel={sheet=null;playlistSong=null})
+                }
+                "sheet:Playlist songs" -> m.selected?.takeIf { it.isNativePlaylist }?.let { r ->
+                    GlassBottomSheet("Add songs",blurred,bounds,{sheet=null},bottomAnimation,flushBottom=true) {
+                        QueueSongPicker(m,true,{sheet=null},playlistId=r.id)
+                    }
+                }
+                "sheet:Playlist options" -> m.selected?.takeIf { it.isNativePlaylist }?.let { r ->
+                    GlassBottomSheet("Playlist options",blurred,bounds,{sheet=null},bottomAnimation) {
+                        PlaylistOptions(r,{sheet="Edit playlist"},{sheet=null;chooseCover(r)},{sheet="Delete playlist"},
+                            onExport={sheet="Export playlist"},
+                            onSync=if(m.canRefreshPlaylist(r.id))({sheet=null;m.refreshLinkedPlaylist(r.id)}) else null,
+                            syncBusy=m.playlistSyncBusy)
+                    }
+                }
+                "sheet:Export playlist" -> m.selected?.takeIf { it.isNativePlaylist }?.let { r ->
+                    GlassBottomSheet("Export playlist",blurred,bounds,{sheet=null},bottomAnimation) {
+                        Column(Modifier.fillMaxWidth().padding(horizontal=22.dp).padding(bottom=22.dp),
+                            verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                            Headline("Export playlist",28)
+                            Text("Vesper JSON stores song references, not audio files or account credentials. Import local audio on the receiving device first.",color=Muted,fontSize=13.sp)
+                            TextButton(onClick={sheet=null;exportPlaylist(r,false)},enabled=!m.playlistTransferBusy,
+                                modifier=Modifier.fillMaxWidth()) { Text("Vesper JSON · all songs") }
+                            TextButton(onClick={sheet=null;exportPlaylist(r,true)},enabled=r.hasRemoteTracks && !m.playlistTransferBusy,
+                                modifier=Modifier.fillMaxWidth()) { Text("M3U · online songs only") }
+                        }
+                    }
+                }
+                "sheet:Sync playlists" -> GlassBottomSheet("Sync playlists",blurred,bounds,{sheet=null},bottomAnimation) {
+                    val scope=rememberCoroutineScope()
+                    Column(Modifier.fillMaxWidth().heightIn(max=440.dp).padding(horizontal=22.dp).padding(bottom=22.dp)) {
+                        Headline("YouTube Music playlists",26)
+                        Text("Refresh your saved playlists. Sync a playlist to create or update a Vesper copy without changing YouTube Music.",color=Muted,fontSize=13.sp)
+                        if(!m.youtubeAccountConnected)TextButton(onClick={sheet="YouTube Music account"}){Text("Connect account")}
+                        else {
+                            TextButton(enabled=!m.remoteLikedPlaylistsLoading,onClick={scope.launch { m.loadLikedPlaylists() }}) { Text("Refresh library") }
+                            if(m.remoteLikedPlaylistsLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                            if(m.playlistSyncBusy)Text("Syncing playlist…",color=Muted,fontSize=12.sp)
+                            if(m.remoteLikedPlaylistsFailed)Text("Couldn't refresh playlists. Try again.",color=Muted,fontSize=12.sp)
+                            LazyColumn(Modifier.heightIn(max=280.dp)) {
+                                items(m.remoteLikedPlaylists,key={it.id}) { r ->
+                                    Row(Modifier.fillMaxWidth().padding(vertical=7.dp),verticalAlignment=Alignment.CenterVertically) {
+                                        Cover(r,Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)))
+                                        Text(r.title,Modifier.weight(1f).padding(horizontal=10.dp),color=Ink,maxLines=2)
+                                        TextButton(onClick={m.syncYoutubePlaylist(r)},enabled=!m.playlistSyncBusy){Text("Sync")}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                "sheet:Edit playlist" -> m.nativePlaylists.firstOrNull { it.id==m.selected?.id }?.let { p ->
+                    GlassBottomSheet("Edit playlist",blurred,bounds,{sheet=null},bottomAnimation) {
+                        PlaylistEditor(m,existing=p,onDone={sheet=null},onCancel={sheet=null})
+                    }
+                }
+                "sheet:Delete playlist" -> m.selected?.takeIf { it.isNativePlaylist }?.let { r ->
+                    GlassConfirmDialog(title="Delete playlist?",message="Delete ${r.title}? Your songs and current queue will not be deleted.",
+                        confirmText="Delete",dismissText="Cancel",backdropBlurred=blurred,onBounds=bounds,
+                        onDismiss={sheet=null},onConfirm={sheet=null;m.deletePlaylist(r.id)})
                 }
                 "sheet:Queue" -> GlassBottomSheet("Queue",blurred,bounds,{sheet=null},bottomAnimation,flushBottom=true) {
                     EditableQueue(m)
@@ -529,6 +626,8 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                             if(name=="Album options") r.remoteRadioEndpoint?.let { endpoint ->
                                 TextButton(onClick={sheet=null;m.playRemoteEndpoint(endpoint)}) { Text("Start radio") }
                             }
+                            if(name=="Album options" && r.remoteKind==`in`.nishantapps.vesper.data.catalog.YouTubeKind.PLAYLIST)
+                                TextButton(enabled=!m.playlistSyncBusy,onClick={sheet=null;m.syncYoutubePlaylist(r)}) { Text("Sync to Vesper") }
                             TextButton(onClick={m.toggleLike(r);sheet=null}){Text(if(r.id in m.liked)"Remove from your shelf" else "Save to your shelf")}
                             if(r.source==Source.LOCAL)TextButton(onClick={chooseCover(r);sheet=null}){Text("Change cover artwork")}
                         }

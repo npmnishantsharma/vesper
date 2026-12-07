@@ -31,7 +31,7 @@ internal fun Modifier.songClickable(m:RoomModel,record:Record,track:Track?=null,
 }
 
 @Composable
-internal fun SongMenuContent(m:RoomModel,target:SongMenuTarget,dismiss:()->Unit,onPlayerOptions:(()->Unit)?=null) {
+internal fun SongMenuContent(m:RoomModel,target:SongMenuTarget,dismiss:()->Unit,onPlayerOptions:(()->Unit)?=null,onPlaylist:((SongMenuTarget)->Unit)?=null) {
     val song=target.song
     val context=LocalContext.current
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=22.dp).padding(bottom=22.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
@@ -45,6 +45,7 @@ internal fun SongMenuContent(m:RoomModel,target:SongMenuTarget,dismiss:()->Unit,
         SongAction(RecordIcons.Play,"Play now") { dismiss();m.play(song) }
         SongAction(RecordIcons.Next,"Play next") { dismiss();m.enqueueSong(target,true) }
         SongAction(RecordIcons.Queue,"Add to queue") { dismiss();m.enqueueSong(target,false) }
+        if(onPlaylist!=null)SongAction(RecordIcons.Add,"Add to playlist") { onPlaylist(target) }
         SongAction(RecordIcons.Heart,if(song.id in m.liked)"Remove from your shelf" else "Save song") { m.toggleLike(song);dismiss() }
         if(song.remoteKind!=null) {
             SongAction(RecordIcons.Shuffle,"Start radio") { dismiss();m.playRemoteEndpoint(YouTubeWatchEndpoint(song.remoteId.orEmpty())) }

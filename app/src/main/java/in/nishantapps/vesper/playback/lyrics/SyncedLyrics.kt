@@ -13,6 +13,13 @@ import kotlin.math.abs
 
 internal data class ProviderLyrics(val plain:String?,val cues:List<YouTubeTranscriptCue>)
 
+/** Explicit non-vocal markers used by LRC and caption providers. */
+internal fun isInstrumentalLyric(text:String):Boolean {
+    val value=text.trim()
+    if(value.isEmpty() || value.all { it.isWhitespace() || it in "♪♫♬♩…" })return true
+    return Regex("""(?i)^(?:\[|\()(?:instrumental(?: break)?|music|interlude|intro|outro)(?:\]|\))$""").matches(value)
+}
+
 /** Parse only real timestamp tags; do not estimate timestamps from lyric length. */
 internal fun parseLrc(raw:String,durationMs:Long):List<YouTubeTranscriptCue> {
     val stamp=Regex("""\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?]""")
@@ -22,7 +29,6 @@ internal fun parseLrc(raw:String,durationMs:Long):List<YouTubeTranscriptCue> {
         val matches=stamp.findAll(line).toList()
         if(matches.isEmpty()) continue
         val text=line.substring(matches.last().range.last+1).trim()
-        if(text.isEmpty()) continue
         for(match in matches) {
             val seconds=match.groupValues[2].toInt()
             if(seconds>=60) continue
@@ -31,10 +37,12 @@ internal fun parseLrc(raw:String,durationMs:Long):List<YouTubeTranscriptCue> {
             if(ms in 0..durationMs) parsed+=YouTubeTranscriptCue(ms,0,text)
         }
     }
-    val sorted=orderedPlaybackCues(parsed)
-    if(sorted.size<2) return emptyList()
-    return sorted.mapIndexed { i,cue ->
-        cue.copy(durationMs=((sorted.getOrNull(i+1)?.startOffsetMs ?: durationMs)-cue.startOffsetMs).coerceAtLeast(0))
+    val sorted=parsed.sortedBy { it.startOffsetMs }.distinctBy { it.startOffsetMs to it.text }
+    if(sorted.count { !isInstrumentalLyric(it.text) }<2) return emptyList()
+    val boundaries=sorted.map { it.startOffsetMs }.distinct()
+    return sorted.filterNot { isInstrumentalLyric(it.text) }.map { cue ->
+        val index=boundaries.binarySearch(cue.startOffsetMs)
+        cue.copy(durationMs=((boundaries.getOrNull(index+1) ?: durationMs)-cue.startOffsetMs).coerceAtLeast(0))
     }
 }
 

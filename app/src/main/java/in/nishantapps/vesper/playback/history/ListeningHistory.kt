@@ -20,7 +20,7 @@ internal const val HISTORY_LIMIT=100
 
 internal data class ListeningEntry(val record:Record,val playedAt:Long?) {
     fun date(zone:ZoneId):LocalDate? = playedAt?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }
-    val playlist get()=record.remoteKind==YouTubeKind.PLAYLIST
+    val playlist get()=record.isNativePlaylist || record.remoteKind==YouTubeKind.PLAYLIST
     // A playlist card opens the full playlist, not just the track used to capture it.
     fun displayRecord():Record = if(playlist)record.copy(tracks=emptyList()) else record
 }
@@ -69,6 +69,7 @@ internal object ListeningHistoryCodec {
 
 internal fun historyRecord(source:Record):Record? {
     val track=source.tracks.singleOrNull() ?: return null
+    if(source.isNativePlaylist)return source
     val remote=source.remoteKind!=null
     val video=track.id.removePrefix("yt-track-")
     val art=track.artUri ?: source.artUri

@@ -115,11 +115,11 @@ internal fun libraryGroups(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun LibraryScreen(m:RoomModel,scroll:LazyListState,importAudio:()->Unit,bottomClearance:Dp,topClearance:Dp,onLayout:(LibraryLayoutTarget)->Unit,importDownload:()->Unit,clearHistory:()->Unit) {
+internal fun LibraryScreen(m:RoomModel,scroll:LazyListState,importAudio:()->Unit,bottomClearance:Dp,topClearance:Dp,onLayout:(LibraryLayoutTarget)->Unit,importDownload:()->Unit,clearHistory:()->Unit,createPlaylist:()->Unit,importPlaylist:()->Unit,refreshPlaylists:()->Unit) {
     val filter=m.libraryFilter
     val layouts=m.libraryViews
     val saved=m.records.filter { it.id in m.liked }
-    val groups=libraryGroups(m.remoteLikedPlaylists,saved,
+    val groups=libraryGroups(m.nativePlaylistRecords+m.remoteLikedPlaylists,saved,
         if(filter==LibraryFilter.ALL)m.localRecords.filterNot { it.id in m.downloadedIds } else m.localRecords,filter)
     val history=m.listeningHistory
     val downloads=m.downloadedRecords
@@ -230,6 +230,15 @@ internal fun LibraryScreen(m:RoomModel,scroll:LazyListState,importAudio:()->Unit
                         }
                     }
                 }
+                if(canShowPlaylists)item("new-playlist") {
+                    LibraryShortcut(RecordIcons.Add,"New playlist","Mix your on-device and online songs.",createPlaylist)
+                }
+                if(canShowPlaylists)item("playlist-transfer") {
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly) {
+                        TextButton(onClick=importPlaylist,enabled=!m.playlistTransferBusy) { Text("Import playlist") }
+                        TextButton(onClick=refreshPlaylists) { Text("Sync playlists") }
+                    }
+                }
                 if(waiting) {
                     item("playlist-loading-title"){ LibraryHeading("Playlists",null) }
                     items(3,key={"playlist-skeleton:"+it}) { SearchSkeletonRow() }
@@ -270,7 +279,7 @@ internal fun LibraryScreen(m:RoomModel,scroll:LazyListState,importAudio:()->Unit
                         }
                         val detail=when(filter) {
                             LibraryFilter.HISTORY,LibraryFilter.DOWNLOADS,LibraryFilter.ALL -> "Save music you enjoy or import audio from your phone."
-                            LibraryFilter.PLAYLISTS -> if(m.youtubeAccountConnected)"Your liked playlists will appear here." else "Connect YouTube Music in Settings to see your playlists."
+                            LibraryFilter.PLAYLISTS -> "Create a playlist or connect YouTube Music to see saved playlists."
                             LibraryFilter.SAVED -> "Use the heart on a song or album to save it here."
                             LibraryFilter.DEVICE -> "Import an audio file to listen with Vesper."
                         }
@@ -286,8 +295,8 @@ internal fun LibraryScreen(m:RoomModel,scroll:LazyListState,importAudio:()->Unit
                             Text(detail,color=Muted,fontSize=13.sp,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
                             if(filter==LibraryFilter.DEVICE || filter==LibraryFilter.ALL)
                                 TextButton(onClick=importAudio){Text("Import audio")}
-                            else if(filter==LibraryFilter.PLAYLISTS && !m.youtubeAccountConnected)
-                                TextButton(onClick={m.navigate(Screen.SETTINGS)}){Text("Open Settings")}
+                            else if(filter==LibraryFilter.PLAYLISTS)
+                                TextButton(onClick=createPlaylist){Text("Create playlist")}
                             else if(filter==LibraryFilter.SAVED)
                                 TextButton(onClick={m.navigate(Screen.SEARCH)}){Text("Find music")}
                         }
@@ -393,6 +402,7 @@ private fun LibraryHeading(label:String,count:Int?,onLayout:(()->Unit)?=null,onV
 private fun LibraryArtworkCard(record:Record,modifier:Modifier,ratio:Float=1f,compact:Boolean=false,m:RoomModel?=null,onClick:()->Unit) {
     val artist=record.remoteKind==YouTubeKind.ARTIST
     val type=when {
+        record.isNativePlaylist -> "Playlist · ${record.tracks.size} songs"
         record.source==Source.LOCAL -> "On device"
         artist -> "Artist"
         record.remoteKind==YouTubeKind.PLAYLIST -> "Playlist"
