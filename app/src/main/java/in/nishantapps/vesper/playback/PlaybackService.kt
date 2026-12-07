@@ -36,7 +36,7 @@ object AudioPulse {
     @Volatile var energy: Float = 0f
     @Volatile var bass: Float = 0f
     @Volatile var beat: Float = 0f
-    @Volatile internal var hapticBeat:MusicBeat?=null
+    internal val tactileMailbox=TactileMailbox()
 }
 
 @UnstableApi
@@ -44,7 +44,7 @@ internal class PulseProcessor : BaseAudioProcessor() {
     private var low = 0f
     private var baseline = .02f
     private var envelope = 0f
-    private var transientActive=false
+    private var tactileAnalyzer:TactileAnalyzer?=null
     private var scratch: ByteBuffer = ByteBuffer.allocate(0)
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
@@ -72,8 +72,15 @@ internal class PulseProcessor : BaseAudioProcessor() {
         var total = 0.0
         var bassTotal = 0.0
         var n = 0
+        val tactile=if(AudioPulse.tactileMailbox.enabled) {
+            tactileAnalyzer ?: TactileAnalyzer(inputAudioFormat.sampleRate,inputAudioFormat.channelCount) {
+                AudioPulse.tactileMailbox.offer(it,android.os.SystemClock.elapsedRealtime())
+            }.also { tactileAnalyzer=it }
+        } else { tactileAnalyzer=null;null }
         while (read.remaining() >= 2) {
-            val x = read.short / 32768f
+            val sample=read.short
+            tactile?.sample(sample)
+            val x = sample / 32768f
             low += .025f * (x - low)
             total += (x * x).toDouble()
             bassTotal += abs(low).toDouble()
@@ -84,13 +91,6 @@ internal class PulseProcessor : BaseAudioProcessor() {
             val b = (bassTotal / n).toFloat()
             baseline = baseline * .96f + b * .04f
             val hit = ((b - baseline * 1.18f) * 30f).coerceIn(0f, 1f)
-            // Hysteresis emits a new event only for a transient, not for
-            // every buffer during a sustained bass note.
-            if(hit<.24f)transientActive=false
-            if(hit>=.42f && !transientActive) {
-                transientActive=true
-                AudioPulse.hapticBeat=MusicBeat(android.os.SystemClock.elapsedRealtime(),hit)
-            }
             envelope = maxOf(hit, envelope * .86f)
             AudioPulse.energy = (rms * 3.8f).coerceIn(0f, 1f)
             AudioPulse.bass = (b * 7f).coerceIn(0f, 1f)
@@ -106,8 +106,8 @@ internal class PulseProcessor : BaseAudioProcessor() {
         AudioPulse.energy = 0f
         AudioPulse.bass = 0f
         AudioPulse.beat = 0f
-        AudioPulse.hapticBeat=null
-        transientActive=false
+        AudioPulse.tactileMailbox.clear()
+        tactileAnalyzer=null
     }
 
     override fun onReset() {
@@ -173,7 +173,7 @@ class PlaybackService : MediaSessionService() {
             .setAudioAttributes(AudioAttributes.DEFAULT, true)
             .setHandleAudioBecomingNoisy(true)
             .build()
-        val haptics=MusicHapticsController(applicationContext,{AudioPulse.hapticBeat},{player.isPlaying})
+        val haptics=MusicHapticsController(applicationContext,AudioPulse.tactileMailbox,{player.isPlaying})
         musicHaptics=haptics
         fun applyAudioPreferences() {
             val settings=AudioPreferences.read(audioPrefs)

@@ -626,7 +626,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                                 Column(Modifier.weight(1f).padding(end=12.dp)) {
                                     Text("Music haptics",color=Ink,fontSize=15.sp)
                                     Text("Experimental",color=Accent,fontSize=11.sp)
-                                    Text(if(supported)"Short vibrations follow bass transients while Vesper is open. Uses extra battery."
+                                    Text(if(supported)"Feel the music as changing vibration intensity and texture while Vesper is open. Uses extra battery."
                                         else "This device has no supported vibration motor.",color=Muted,fontSize=12.sp)
                                 }
                                 if(supported)LiquidGlassSwitch(checked=m.soundSettings.musicHaptics,
