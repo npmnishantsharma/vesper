@@ -65,7 +65,8 @@ data class YouTubeWatchEndpoint(
 data class YouTubeNextPage(
     val title: String?, val tracks: List<Track>, val currentIndex: Int?,
     val lyrics: YouTubeEndpoint?, val related: YouTubeEndpoint?, val continuation: String?,
-    val endpoint: YouTubeWatchEndpoint? = null
+    val endpoint: YouTubeWatchEndpoint? = null,
+    val automix: YouTubeWatchEndpoint? = null
 )
 data class YouTubeTranscriptCue(val startOffsetMs: Long, val durationMs: Long, val text: String)
 data class YouTubeAccountInfo(val name: String, val email: String?, val channelHandle: String?)
@@ -403,32 +404,7 @@ class InnerTubeClient(context: Context) {
             continuation?.let { put("continuation", it) }
         }
         val doc = post("next", body)
-        val panel = findObject(doc, "playlistPanelRenderer") ?: findObject(doc, "playlistPanelContinuation")
-        val items = mutableListOf<Track>()
-        panel?.optJSONArray("contents")?.let { contents ->
-            for (index in 0 until contents.length()) {
-                val item = contents.optJSONObject(index)?.optJSONObject("playlistPanelVideoRenderer") ?: continue
-                trackFromPanel(item)?.let(items::add)
-            }
-        }
-        val selected = panel?.optJSONArray("contents")?.let { contents ->
-            (0 until contents.length()).indexOfFirst { contents.optJSONObject(it)?.optJSONObject("playlistPanelVideoRenderer")?.optBoolean("selected") == true }
-        }?.takeIf { it >= 0 }
-        val tabs = findObject(doc, "watchNextTabbedResultsRenderer")?.optJSONArray("tabs")
-        fun endpointAt(index: Int): YouTubeEndpoint? {
-            val browse = tabs?.optJSONObject(index)?.optJSONObject("tabRenderer")?.optJSONObject("endpoint")?.optJSONObject("browseEndpoint")
-            val id = browse?.optString("browseId")?.takeIf { it.isNotBlank() } ?: return null
-            return YouTubeEndpoint(id, browse.optString("params").ifBlank { null })
-        }
-        YouTubeNextPage(
-            title = findObject(doc, "musicQueueHeaderRenderer")?.optJSONObject("subtitle")?.let(::readText),
-            tracks = items,
-            currentIndex = selected,
-            lyrics = endpointAt(1),
-            related = endpointAt(2),
-            continuation = panel?.let(::continuationOf),
-            endpoint = endpoint
-        )
+        parseNextPage(doc, endpoint)
     }
     suspend fun queue(videoIds: List<String>, playlistId: String? = null): JSONObject = withContext(Dispatchers.IO) {
         if (videoIds.size > 1000) throw IllegalArgumentException("YouTube Music queue accepts at most 1000 video IDs.")
@@ -778,6 +754,54 @@ class InnerTubeClient(context: Context) {
                 if (title.isNotBlank()) result += YouTubeMoodGenre(title, endpoint, thumbnail(button))
             }
             return result.distinctBy { it.endpoint }
+        }
+
+        internal fun parseNextPage(doc:JSONObject, endpoint:YouTubeWatchEndpoint):YouTubeNextPage {
+            val panel=findObject(doc,"playlistPanelRenderer") ?: findObject(doc,"playlistPanelContinuation")
+            val items=mutableListOf<Track>()
+            var selected:Int?=null
+            var automix:YouTubeWatchEndpoint?=null
+            val contents=panel?.optJSONArray("contents")
+            if(contents!=null) for(i in 0 until contents.length()) {
+                val row=contents.optJSONObject(i) ?: continue
+                val direct=row.optJSONObject("playlistPanelVideoRenderer")
+                val wrapper=row.optJSONObject("playlistPanelVideoWrapperRenderer")
+                val renderer=direct ?: wrapper?.optJSONObject("primaryRenderer")?.optJSONObject("playlistPanelVideoRenderer")
+                if(renderer!=null) {
+                    val track=trackFromPanel(renderer) ?: continue
+                    if(renderer.optBoolean("selected")) selected=items.size
+                    items+=track
+                }
+                val mix=row.optJSONObject("automixPreviewVideoRenderer")
+                if(mix!=null && automix==null) {
+                    val navigation=findObject(mix,"automixPlaylistVideoRenderer")?.optJSONObject("navigationEndpoint")
+                        ?: mix.optJSONObject("navigationEndpoint")
+                    automix=watchEndpoint(navigation)
+                }
+            }
+            // Some continuation responses wrap rows in appendContinuationItemsAction.
+            val appended=findObject(doc,"appendContinuationItemsAction")?.optJSONArray("continuationItems")
+            if(panel==null && appended!=null) for(i in 0 until appended.length()) {
+                val row=appended.optJSONObject(i) ?: continue
+                val renderer=row.optJSONObject("playlistPanelVideoRenderer")
+                    ?: row.optJSONObject("playlistPanelVideoWrapperRenderer")?.optJSONObject("primaryRenderer")
+                        ?.optJSONObject("playlistPanelVideoRenderer")
+                renderer?.let(::trackFromPanel)?.let(items::add)
+            }
+            val tabs=findObject(doc,"watchNextTabbedResultsRenderer")?.optJSONArray("tabs")
+            fun endpointAt(index:Int):YouTubeEndpoint? {
+                val browse=tabs?.optJSONObject(index)?.optJSONObject("tabRenderer")?.optJSONObject("endpoint")?.optJSONObject("browseEndpoint")
+                val id=browse?.optString("browseId")?.takeIf { it.isNotBlank() } ?: return null
+                return YouTubeEndpoint(id,browse.optString("params").ifBlank { null })
+            }
+            return YouTubeNextPage(
+                title=findObject(doc,"musicQueueHeaderRenderer")?.optJSONObject("subtitle")?.let(::readText),
+                tracks=items.distinctBy { it.id },
+                currentIndex=selected?.let { items.getOrNull(it)?.id }?.let { id -> items.distinctBy { it.id }.indexOfFirst { it.id==id } },
+                lyrics=endpointAt(1),related=endpointAt(2),
+                continuation=panel?.let(::continuationOf) ?: if(appended!=null) continuationOf(doc) else null,
+                endpoint=endpoint,automix=automix
+            )
         }
 
         internal fun trackFromPanel(renderer: JSONObject): Track? {

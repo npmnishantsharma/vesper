@@ -782,7 +782,7 @@ private fun HomeShelf(section: YouTubeSection, layout: HomeLayout, compact: Bool
 
 @Composable
 private fun HomeShelfCard(r: Record, m: RoomModel, modifier: Modifier, compact: Boolean, showSubtitles: Boolean, showPlayButtons: Boolean, wide: Boolean = false) {
-    Column(modifier.clickable { m.open(r) }) {
+    Column(modifier.songClickable(m,r) { m.open(r) }) {
         val artist = r.remoteKind == YouTubeKind.ARTIST
         // Use one artwork height for all cards in the current layout, even mixed artist/album shelves.
         Box(Modifier.fillMaxWidth().aspectRatio(if (wide) 1.65f else 1f), contentAlignment = Alignment.Center) {
@@ -805,7 +805,7 @@ private fun HomeShelfCard(r: Record, m: RoomModel, modifier: Modifier, compact: 
 
 @Composable
 private fun HomeShelfRow(r: Record, compact: Boolean, m: RoomModel, showSubtitles: Boolean, showPlayButtons: Boolean) {
-    Row(Modifier.fillMaxWidth().height(if (compact) 57.dp else 68.dp).clickable { m.open(r) }.padding(horizontal = 3.dp),
+    Row(Modifier.fillMaxWidth().height(if (compact) 57.dp else 68.dp).songClickable(m,r) { m.open(r) }.padding(horizontal = 3.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Cover(r, Modifier.size(if (compact) 42.dp else 50.dp).clip(RoundedCornerShape(9.dp)))
         Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
@@ -813,7 +813,10 @@ private fun HomeShelfRow(r: Record, compact: Boolean, m: RoomModel, showSubtitle
             if (showSubtitles) Text(r.artist, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         val artist = r.remoteKind == YouTubeKind.ARTIST
-        if (showPlayButtons || artist) GlassIcon(if (artist) RecordIcons.Chevron else RecordIcons.Play, if (artist) "Open artist" else "Play " + r.title,
+        if (r.playsDirectlyOnTap()) IconButton(onClick={m.openSongMenu(r)},modifier=Modifier.size(36.dp)) {
+            Icon(RecordIcons.More,"Song options",tint=Muted)
+        }
+        else if (showPlayButtons || artist) GlassIcon(if (artist) RecordIcons.Chevron else RecordIcons.Play, if (artist) "Open artist" else "Play " + r.title,
             size = 38) { if (artist) m.open(r) else m.play(r) }
     }
 }
@@ -849,13 +852,14 @@ internal fun BrowseScreen(m: RoomModel, state: LazyListState, bottomClearance: D
         if (m.remoteBrowseLoading && page == null) item { LinearProgressIndicator(Modifier.fillMaxWidth(), color = Accent) }
         m.remoteBrowseError?.let { error -> item { Text(error, color = Muted, fontSize = 13.sp) } }
         items(page?.records.orEmpty(), key = { it.id }) { record ->
-            Row(Modifier.fillMaxWidth().height(72.dp).glass(14).clickable { m.open(record) }.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().height(72.dp).glass(14).songClickable(m,record) { m.open(record) }.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Cover(record, Modifier.size(56.dp).clip(RoundedCornerShape(8.dp)))
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                     Text(record.title, color = Ink, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(record.artist, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                Icon(RecordIcons.Chevron, null, tint = Muted)
+                if(record.playsDirectlyOnTap()) IconButton(onClick={m.openSongMenu(record)}) { Icon(RecordIcons.More,"Song options",tint=Muted) }
+                else Icon(RecordIcons.Chevron, null, tint = Muted)
             }
         }
         if (page?.continuation != null) item {
@@ -876,7 +880,7 @@ private fun HomeHeading(title:String,subtitle:String,modifier:Modifier=Modifier)
 
 @Composable
 private fun Spotlight(r:Record,m:RoomModel,about:()->Unit,contentGutter:Dp=gutter) {
-    Box(Modifier.padding(horizontal=contentGutter).fillMaxWidth().height(265.dp).clip(RoundedCornerShape(28.dp)).clickable { m.open(r) }) {
+    Box(Modifier.padding(horizontal=contentGutter).fillMaxWidth().height(265.dp).clip(RoundedCornerShape(28.dp)).songClickable(m,r) { m.open(r) }) {
         Cover(r,Modifier.matchParentSize(),r.title)
         Box(Modifier.matchParentSize().background(Brush.verticalGradient(0f to Color.Black.copy(alpha=.2f),.32f to Color.Transparent,.65f to Color.Black.copy(alpha=.55f),1f to Color(0xf5100d13))))
         Row(Modifier.align(Alignment.TopStart).fillMaxWidth().padding(14.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -930,7 +934,7 @@ private fun ArtworkRail(title:String,subtitle:String,records:List<Record>,m:Room
 
 @Composable
 private fun HomeSong(r:Record,title:String,m:RoomModel) {
-    Row(Modifier.fillMaxWidth().height(67.dp).clickable { m.open(r) }.padding(horizontal=2.dp),verticalAlignment=Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().height(67.dp).songClickable(m,r) { m.open(r) }.padding(horizontal=2.dp),verticalAlignment=Alignment.CenterVertically) {
         Cover(r,Modifier.size(50.dp).clip(RoundedCornerShape(8.dp)))
         Column(Modifier.weight(1f).padding(horizontal=12.dp)) {
             Text(title,color=Ink,fontSize=14.sp,fontWeight=FontWeight.Medium,maxLines=1,overflow=TextOverflow.Ellipsis)

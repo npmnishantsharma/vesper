@@ -57,6 +57,7 @@ internal fun PlayerLyrics(m:RoomModel, modifier:Modifier=Modifier) {
     val text=m.lyricsFor(track.id).orEmpty()
     val cues=m.captionsFor(track.id)
     var preferTimed by rememberSaveable { mutableStateOf(true) }
+    var settings by rememberSaveable { mutableStateOf(false) }
     val timed=cues.isNotEmpty() && (preferTimed || text.isBlank())
     val loading=m.lyricsLoadingFor(track.id) || m.captionsLoadingFor(track.id) || m.syncedLoadingFor(track.id)
     val source=m.timingSource(track.id)
@@ -71,19 +72,43 @@ internal fun PlayerLyrics(m:RoomModel, modifier:Modifier=Modifier) {
             } else if(text.isNotBlank() && loading) {
                 Text("Checking timing…",color=Muted,fontSize=11.sp)
             }
+            IconButton(onClick={settings=!settings},modifier=Modifier.size(36.dp)) {
+                Icon(RecordIcons.Settings,"Lyrics settings",tint=Ink,modifier=Modifier.size(20.dp))
+            }
+        }
+        AnimatedVisibility(settings) {
+            Column(Modifier.fillMaxWidth().glass(18).padding(10.dp)) {
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                    Text("Text size",Modifier.weight(1f),color=Ink,fontSize=12.sp)
+                    TextButton(onClick={m.changeLyricsFont(m.lyricsFontSize-2)}) { Text("A−") }
+                    Text("${m.lyricsFontSize}",color=Muted,fontSize=12.sp)
+                    TextButton(onClick={m.changeLyricsFont(m.lyricsFontSize+2)}) { Text("A+") }
+                }
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                    Text("Focus current line",Modifier.weight(1f),color=Ink,fontSize=12.sp)
+                    Switch(checked=m.lyricsFocus,onCheckedChange=m::changeLyricsFocus)
+                }
+                if(timed) Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                    Text("Timing",Modifier.weight(1f),color=Ink,fontSize=12.sp)
+                    TextButton(onClick={m.changeLyricsOffset(m.lyricsOffsetMs-250)}) { Text("−") }
+                    TextButton(onClick={m.changeLyricsOffset(0L)}) { Text("${m.lyricsOffsetMs} ms") }
+                    TextButton(onClick={m.changeLyricsOffset(m.lyricsOffsetMs+250)}) { Text("+") }
+                }
+                TextButton(onClick={settings=false},modifier=Modifier.align(Alignment.End)) { Text("Done") }
+            }
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             key(track.id,timed,if(timed) source else "") {
                 when {
-                    timed -> TimedLyricViewport(cues,m.position,Modifier.fillMaxSize()) { cue ->
-                        if(m.duration>0) m.seek((cue.startOffsetMs.toFloat()/m.duration).coerceIn(0f,1f))
+                    timed -> TimedLyricViewport(cues,m.position+m.lyricsOffsetMs,Modifier.fillMaxSize(),m.lyricsFontSize,m.lyricsFocus) { cue ->
+                        if(m.duration>0) m.seek(((cue.startOffsetMs-m.lyricsOffsetMs).toFloat()/m.duration).coerceIn(0f,1f))
                     }
                     text.isNotBlank() -> {
                         val lines=remember(text) { text.lineSequence().map(String::trim).filter(String::isNotBlank).toList() }
                         LazyColumn(Modifier.fillMaxSize().lyricEdges(),contentPadding=PaddingValues(top=20.dp,bottom=36.dp),
                             verticalArrangement=Arrangement.spacedBy(19.dp)) {
                             itemsIndexed(lines) { _,line ->
-                                Text(line,color=Ink.copy(alpha=.88f),fontSize=28.sp,lineHeight=34.sp,fontWeight=FontWeight.Bold)
+                                Text(line,color=Ink.copy(alpha=.88f),fontSize=m.lyricsFontSize.sp,lineHeight=(m.lyricsFontSize+6).sp,fontWeight=FontWeight.Bold)
                             }
                         }
                     }
@@ -94,8 +119,8 @@ internal fun PlayerLyrics(m:RoomModel, modifier:Modifier=Modifier) {
                             Text("Loading lyrics…",color=Muted)
                         } else {
                             Icon(RecordIcons.Lyrics,null,Modifier.size(38.dp),tint=Muted)
-                            Text(if(record.remoteKind==null) "No lyrics for this local track" else "Lyrics unavailable",color=Ink,fontWeight=FontWeight.Medium)
-                            if(record.remoteKind!=null) TextButton(onClick={m.loadRemotePlaybackContext(force=true);m.loadTranscript(force=true)}) {
+                            Text("Lyrics unavailable",color=Ink,fontWeight=FontWeight.Medium)
+                            TextButton(onClick={if(record.remoteKind!=null) { m.loadRemotePlaybackContext(force=true);m.loadTranscript(force=true) } else m.loadSyncedLyrics(force=true)}) {
                                 Text("Try again")
                             }
                         }
@@ -107,7 +132,7 @@ internal fun PlayerLyrics(m:RoomModel, modifier:Modifier=Modifier) {
 }
 
 @Composable
-private fun TimedLyricViewport(cues:List<YouTubeTranscriptCue>,position:Long,modifier:Modifier,onSeek:(YouTubeTranscriptCue)->Unit) {
+private fun TimedLyricViewport(cues:List<YouTubeTranscriptCue>,position:Long,modifier:Modifier,fontSize:Int,focus:Boolean,onSeek:(YouTubeTranscriptCue)->Unit) {
     val state=rememberLazyListState()
     var following by remember { mutableStateOf(true) }
     val active=activePlaybackCue(cues,position)
@@ -129,11 +154,11 @@ private fun TimedLyricViewport(cues:List<YouTubeTranscriptCue>,position:Long,mod
             verticalArrangement=Arrangement.spacedBy(21.dp)) {
             itemsIndexed(cues,key={i,cue->"${cue.startOffsetMs}-$i"}) { i,cue ->
                 val selected=i==active || (active<0 && i==0)
-                val color by animateColorAsState(if(selected || !following)Ink else Ink.copy(alpha=if(i<active).30f else .42f),
+                val color by animateColorAsState(if(selected || !following || !focus)Ink else Ink.copy(alpha=if(i<active).30f else .42f),
                     tween(340),label="lyric emphasis")
-                val blur by animateDpAsState(if(selected || !following)0.dp else 1.6.dp,tween(340),label="lyric focus")
+                val blur by animateDpAsState(if(selected || !following || !focus)0.dp else 1.6.dp,tween(340),label="lyric focus")
                 Text(cue.text,Modifier.fillMaxWidth().clickable { onSeek(cue);following=true }.blur(blur),
-                    color=color,fontSize=29.sp,lineHeight=35.sp,fontWeight=FontWeight.Bold)
+                    color=color,fontSize=fontSize.sp,lineHeight=(fontSize+6).sp,fontWeight=FontWeight.Bold)
             }
         }
         AnimatedVisibility(!following,Modifier.align(Alignment.BottomCenter).padding(bottom=8.dp),enter=fadeIn(),exit=fadeOut()) {

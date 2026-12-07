@@ -156,11 +156,11 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
     LaunchedEffect(m.searchInput, m.searchTab, m.playlistSearchFilter, m.source) { searchScroll.scrollToItem(0) }
     LaunchedEffect(m.message) { m.message?.let { message=it; m.message=null } }
     LaunchedEffect(message) { if(message!=null) { delay(2800);message=null } }
-    BackHandler(m.screen!=Screen.HOME || sheet!=null || homeEditing || confirmHomeReset) {
-        if(confirmHomeReset) confirmHomeReset=false else if(sheet!=null) sheet=null else if(homePicker) homePicker=false else if(homeEditing) homeEditing=false else m.back()
+    BackHandler(m.screen!=Screen.HOME || sheet!=null || m.songMenu!=null || homeEditing || confirmHomeReset) {
+        if(m.songMenu!=null) m.closeSongMenu() else if(confirmHomeReset) confirmHomeReset=false else if(sheet!=null) sheet=null else if(homePicker) homePicker=false else if(homeEditing) homeEditing=false else m.back()
     }
     val showChrome=m.screen in listOf(Screen.HOME,Screen.SEARCH,Screen.LIBRARY,Screen.BROWSE,Screen.SETTINGS)
-    val bottomModalOpen = sheet!=null || showAccountLogin
+    val bottomModalOpen = sheet!=null || m.songMenu!=null || showAccountLogin
     val searchKeyboardVisible=m.screen==Screen.SEARCH && WindowInsets.ime.getBottom(LocalDensity.current)>0
     val showMini = !editingHome && !bottomModalOpen && !searchKeyboardVisible && miniRecord != null && (showChrome || m.screen == Screen.ALBUM)
     val miniVisibility=remember { MutableTransitionState(showMini) }
@@ -239,16 +239,19 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
     val activePopup=when {
         showAccountLogin -> "login"
         confirmHomeReset -> "reset"
+        m.songMenu!=null -> "song-menu"
         sheet!=null -> "sheet:"+sheet
         editingHome && homePicker -> "widgets"
         editingHome && homeMenu!=null -> "layout"
         else -> null
     }
     var lastPopup by remember { mutableStateOf<String?>(null) }
+    var lastSong by remember { mutableStateOf<SongMenuTarget?>(null) }
     var lastMenu by remember { mutableStateOf<HomeMenuAnchor?>(null) }
     SideEffect {
         if(activePopup!=null) lastPopup=activePopup
         if(homeMenu!=null) lastMenu=homeMenu
+        m.songMenu?.let { lastSong=it }
     }
     val modalVisibility=remember { MutableTransitionState(false) }
     modalVisibility.targetState=activePopup!=null
@@ -268,6 +271,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
             "reset" -> confirmHomeReset=false
             "widgets" -> homePicker=false
             "layout" -> homeMenu=null
+            "song-menu" -> m.closeSongMenu()
             else -> sheet=null
         }
     }
@@ -442,6 +446,14 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                     if (!m.youtubeAccountConnected) m.cancelYoutubeLogin()
                     showAccountLogin=false
                 }
+                "song-menu" -> (m.songMenu ?: lastSong)?.let { target ->
+                    GlassBottomSheet("Song options",blurred,bounds,m::closeSongMenu,bottomAnimation) {
+                        SongMenuContent(m,target,m::closeSongMenu,if(m.screen==Screen.PLAYER) ({ m.closeSongMenu();sheet="Player options" }) else null)
+                    }
+                }
+                "sheet:Queue" -> GlassBottomSheet("Queue",blurred,bounds,{sheet=null},bottomAnimation,flushBottom=true) {
+                    EditableQueue(m)
+                }
                 "sheet:Clear listening history" -> GlassConfirmDialog(
                     title="Clear listening history?",message="Remove your recent listening history from Vesper on this device?",
                     confirmText="Clear",dismissText="Cancel",backdropBlurred=blurred,onBounds=bounds,
@@ -499,20 +511,6 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                             }
                         }
                         "Playback settings" -> PlaybackOptions(m)
-                        "Queue" -> {
-                            (m.remoteQueueTracks.ifEmpty { m.currentRecord?.tracks.orEmpty() }).forEachIndexed { i,t ->
-                                Row(Modifier.fillMaxWidth().clickable {
-                                    if (m.currentRecord?.remoteKind != null) m.playRemoteTrack(t) else m.currentRecord?.let { m.play(it,i) }
-                                    sheet=null
-                                }.padding(vertical=12.dp),verticalAlignment=Alignment.CenterVertically){
-                                    Icon(if(i==m.trackIndex)RecordIcons.Equalizer else RecordIcons.Note,null,tint=Accent)
-                                    Spacer(Modifier.width(12.dp));Text(t.title,Modifier.weight(1f),color=Ink);Text(time(t.seconds*1000L),color=Muted,fontSize=12.sp)
-                                }
-                            }
-                            if (m.remoteQueueContinuation != null) TextButton(onClick=m::loadMoreRemoteQueue, enabled=!m.remoteQueueLoading) {
-                                Text(if(m.remoteQueueLoading) "Loading…" else "Load more queue")
-                            }
-                        }
                         "Saved records" -> {
                             val saved=m.records.filter { it.id in m.liked }
                             if(saved.isEmpty()) Text("No saved records yet.",color=Muted)

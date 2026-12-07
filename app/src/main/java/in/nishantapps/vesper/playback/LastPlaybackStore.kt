@@ -39,7 +39,7 @@ internal class LastPlaybackStore(private val context: Context) {
         val scope = playbackScope(context)
         val snapshot = playbackFromItems(
             (maxOf(0, index - 60) until minOf(player.mediaItemCount, index + 90)).map(player::getMediaItemAt),
-            active.mediaId, player.currentPosition, player.shuffleModeEnabled, player.repeatMode, scope
+            active.mediaId, player.currentPosition, player.shuffleModeEnabled, player.repeatMode, scope, minOf(index,60)
         ) ?: return
         val duration = player.duration
         val enriched = if (duration > 0 && duration / 1000L <= Int.MAX_VALUE) {
@@ -53,7 +53,12 @@ internal class LastPlaybackStore(private val context: Context) {
     }
 
     fun clearRemote() {
-        val kind = runCatching { JSONObject(prefs.getString("queue", "{}") ?: "{}").optBoolean("remote") }.getOrDefault(true)
+        val kind = runCatching {
+            val doc=JSONObject(prefs.getString("queue", "{}") ?: "{}")
+            doc.optBoolean("remote") || (doc.optJSONArray("tracks")?.let { a ->
+                (0 until a.length()).any { a.optJSONObject(it)?.optString("id")?.startsWith("yt-track-")==true }
+            } ?: false)
+        }.getOrDefault(true)
         val edit = prefs.edit().remove("pigment")
         if (kind) edit.remove("queue")
         edit.apply()
@@ -76,90 +81,104 @@ internal class LastPlaybackStore(private val context: Context) {
 }
 
 internal fun playbackItem(context: Context, record: Record, track: Track): MediaItem? {
-    val uri = if (record.remoteKind != null) track.remoteMediaUri() ?: return null else Uri.parse(track.uri)
-    val extras = Bundle().apply {
-        putString("vesper.record", record.id)
-        putString("vesper.kind", record.remoteKind?.name)
-        putString("vesper.remoteId", record.remoteId)
-        putString("vesper.remoteParams", record.remoteParams)
-        putString("vesper.scope", playbackScope(context))
-        putInt("vesper.seconds", track.seconds)
-        putString("vesper.albumArt", record.artworkUri(context)?.toString())
-        putString("vesper.albumArtist", record.artist)
+    val remote=track.isRemoteTrack
+    val uri=if(remote) track.remoteMediaUri() ?: return null
+        else Uri.parse(track.uri).takeIf { it.scheme=="content" || it.scheme=="file" } ?: return null
+    val origin=track.queueOrigin(record)
+    val artwork=track.artUri ?: origin.artUri
+    val extras=Bundle().apply {
+        putString("vesper.record",origin.id)
+        putString("vesper.kind",origin.kind?.name)
+        putString("vesper.remoteId",origin.remoteId)
+        putString("vesper.remoteParams",origin.params)
+        putString("vesper.scope",playbackScope(context))
+        putInt("vesper.seconds",track.seconds)
+        putString("vesper.albumArt",origin.artUri)
+        putString("vesper.albumArtist",origin.artist)
     }
     return MediaItem.Builder().setMediaId(track.id).setUri(uri).setMediaMetadata(
-        MediaMetadata.Builder().setTitle(track.title).setArtist(track.artist ?: record.artist)
-            .setAlbumTitle(record.title).setArtworkUri(track.artUri?.let(Uri::parse) ?: record.artworkUri(context))
+        MediaMetadata.Builder().setTitle(track.title).setArtist(track.artist ?: origin.artist)
+            .setAlbumTitle(origin.title).setArtworkUri(artwork?.let(Uri::parse)
+                ?: record.artworkUri(context).takeIf { origin.id==record.id && record.art!=0 })
             .setExtras(extras).build()
     ).build()
 }
 
-internal fun playbackFromItems(items: List<MediaItem>, activeId: String, position: Long,
-    shuffled: Boolean, repeatMode: Int, scope: String): LastPlayback? {
-    val active = items.firstOrNull { it.mediaId == activeId } ?: return null
-    val metadata = active.mediaMetadata
-    val extra = metadata.extras
-    val remote = activeId.startsWith("yt-track-")
-    if (remote && extra?.getString("vesper.scope") != scope) return null
-    val recordId = extra?.getString("vesper.record") ?: activeId
-    val tracks = items.mapNotNull { item ->
-        val id = item.mediaId
-        val md = item.mediaMetadata
-        val videoId = id.removePrefix("yt-track-")
-        val uri = if (remote) {
-            if (!id.startsWith("yt-track-") || !videoId.matches(Regex("[A-Za-z0-9_-]{11}")) ||
-                md.extras?.getString("vesper.scope") != scope) return@mapNotNull null
-            "https://music.youtube.com/watch?v=$videoId"
-        } else {
-            item.localConfiguration?.uri?.takeIf { it.scheme == "content" || it.scheme == "file" }
-                ?.toString() ?: return@mapNotNull null
-        }
-        Track(md.title?.toString() ?: "Track", md.extras?.getInt("vesper.seconds") ?: 0,
-            uri, id, md.artworkUri?.toString(), md.artist?.toString())
+internal fun playbackFromItems(items:List<MediaItem>,activeId:String,position:Long,
+    shuffled:Boolean,repeatMode:Int,scope:String,activeIndex:Int?=null):LastPlayback? {
+    val active=activeIndex?.let(items::getOrNull)?.takeIf { it.mediaId==activeId }
+        ?: items.firstOrNull { it.mediaId==activeId } ?: return null
+    // Never rebind an old remote entry to the current account, even with local audio active.
+    if(items.any { it.mediaId.startsWith("yt-track-") && it.mediaMetadata.extras?.getString("vesper.scope")!=scope }) return null
+    val tracks=items.map { item ->
+        val id=item.mediaId
+        val md=item.mediaMetadata
+        val extra=md.extras
+        val remote=id.startsWith("yt-track-")
+        val video=id.removePrefix("yt-track-")
+        val uri=if(remote) {
+            if(!video.matches(Regex("[A-Za-z0-9_-]{11}"))) return null
+            "https://music.youtube.com/watch?v=$video"
+        } else item.localConfiguration?.uri?.takeIf { it.scheme=="content" || it.scheme=="file" }?.toString() ?: return null
+        val kind=if(remote) runCatching { YouTubeKind.valueOf(extra?.getString("vesper.kind").orEmpty()) }
+            .getOrDefault(YouTubeKind.SONG) else null
+        val title=md.title?.toString() ?: "Track"
+        val origin=QueueTrackOrigin(extra?.getString("vesper.record") ?: id,
+            md.albumTitle?.toString() ?: title,extra?.getString("vesper.albumArtist") ?: md.artist?.toString().orEmpty(),
+            extra?.getString("vesper.albumArt"),kind,
+            if(remote)extra?.getString("vesper.remoteId") ?: video else null,
+            if(remote)extra?.getString("vesper.remoteParams") else null)
+        Track(title,extra?.getInt("vesper.seconds") ?: 0,uri,id,md.artworkUri?.toString(),md.artist?.toString(),origin)
     }
-    val index = tracks.indexOfFirst { it.id == activeId }
-    if (index < 0) return null
-    val kind = if (remote) runCatching { YouTubeKind.valueOf(extra?.getString("vesper.kind").orEmpty()) }
-        .getOrDefault(YouTubeKind.SONG) else null
-    val record = Record(recordId, metadata.albumTitle?.toString() ?: tracks[index].title,
-        extra?.getString("vesper.albumArtist") ?: tracks[index].artist.orEmpty(),
-        if (remote) Source.YOUTUBE else Source.LOCAL, "Last played",
-        artUri = extra?.getString("vesper.albumArt") ?: tracks[index].artUri, tracks = tracks,
-        remoteKind = kind, remoteId = extra?.getString("vesper.remoteId") ?: if (remote) activeId.removePrefix("yt-track-") else null,
-        remoteParams=extra?.getString("vesper.remoteParams"))
-    return LastPlayback(record, index, position.coerceAtLeast(0), shuffled, repeatMode, scope)
+    val index=activeIndex?.takeIf { tracks.getOrNull(it)?.id==activeId } ?: items.indexOf(active)
+    if(index !in tracks.indices)return null
+    val track=tracks[index]
+    val o=track.origin ?: return null
+    val record=Record(o.id,o.title,o.artist,if(track.isRemoteTrack)Source.YOUTUBE else Source.LOCAL,"Last played",
+        artUri=o.artUri ?: track.artUri,tracks=tracks,remoteKind=o.kind,remoteId=o.remoteId,remoteParams=o.params)
+    return LastPlayback(record,index,position.coerceAtLeast(0),shuffled,repeatMode,scope)
 }
 
 internal object LastPlaybackCodec {
     fun encode(value: LastPlayback): JSONObject {
         val r = value.record
-        return JSONObject().put("scope", value.scope).put("remote", r.remoteKind != null)
+        return JSONObject().put("scope", value.scope).put("remote", r.hasRemoteTracks).put("rootRemote",r.remoteKind!=null)
             .put("id", r.id).put("title", r.title).put("artist", r.artist).put("art", r.artUri)
             .put("kind", r.remoteKind?.name).put("remoteId", r.remoteId).put("params",r.remoteParams)
             .put("index", value.index).put("position", value.position).put("shuffle", value.shuffled)
             .put("repeat", value.repeatMode).put("tracks", JSONArray().apply {
                 r.tracks.forEach { t ->
                     put(JSONObject().put("id", t.id).put("title", t.title).put("seconds", t.seconds)
-                        .put("uri", if (r.remoteKind == null) t.uri else null).put("art", t.artUri).put("artist", t.artist))
+                        .put("uri", if (!t.isRemoteTrack) t.uri else null).put("art", t.artUri).put("artist", t.artist)
+                        .put("origin",t.queueOrigin(r).let { o -> JSONObject().put("id",o.id).put("title",o.title)
+                            .put("artist",o.artist).put("art",o.artUri).put("kind",o.kind?.name)
+                            .put("remoteId",o.remoteId).put("params",o.params) }))
                 }
             })
     }
 
     fun decode(obj: JSONObject, scope: String): LastPlayback? {
-        val remote = obj.optBoolean("remote")
-        if (remote && obj.optString("scope") != scope) return null
         val array = obj.optJSONArray("tracks") ?: return null
         if (array.length() !in 1..150) return null
+        val hasRemote=(0 until array.length()).any { array.optJSONObject(it)?.optString("id")?.startsWith("yt-track-")==true }
+        if((hasRemote || obj.optBoolean("remote")) && obj.optString("scope")!=scope)return null
+        val remote=obj.optBoolean("rootRemote",obj.optBoolean("remote"))
         fun JSONObject.optional(key: String) = optString(key).takeIf { it.isNotBlank() && it != "null" }
         val tracks = (0 until array.length()).map { i ->
             val t = array.getJSONObject(i)
             val id = t.getString("id")
-            val uri = if (remote) {
+            val trackRemote=id.startsWith("yt-track-")
+            val uri = if (trackRemote) {
                 val video = id.removePrefix("yt-track-")
                 if (!id.startsWith("yt-track-") || !video.matches(Regex("[A-Za-z0-9_-]{11}"))) return null
                 "https://music.youtube.com/watch?v=$video"
             } else t.optString("uri").takeIf { it.startsWith("content://") || it.startsWith("file://") } ?: return null
-            Track(t.getString("title"), t.optInt("seconds").coerceAtLeast(0), uri, id, t.optional("art"), t.optional("artist"))
+            val origin=t.optJSONObject("origin")?.let { o ->
+                val kind=if(trackRemote)runCatching { YouTubeKind.valueOf(o.optString("kind")) }.getOrDefault(YouTubeKind.SONG) else null
+                QueueTrackOrigin(o.getString("id"),o.getString("title"),o.getString("artist"),o.optional("art"),
+                    kind,if(trackRemote)o.optional("remoteId") else null,if(trackRemote)o.optional("params") else null)
+            }
+            Track(t.getString("title"), t.optInt("seconds").coerceAtLeast(0), uri, id, t.optional("art"), t.optional("artist"),origin)
         }
         val index = obj.optInt("index", -1)
         if (index !in tracks.indices) return null

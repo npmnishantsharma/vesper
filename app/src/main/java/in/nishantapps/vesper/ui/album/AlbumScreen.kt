@@ -164,10 +164,10 @@ internal fun AlbumScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->U
             items(r.tracks.size, key={ index -> r.tracks[index].id + "-" + index }) { index ->
                 val t = r.tracks[index]
                 Column {
-                Row(Modifier.fillMaxWidth().height(53.dp).clickable { m.play(r,index) },verticalAlignment=Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().height(53.dp).songClickable(m,r,t) { m.play(r,index) },verticalAlignment=Alignment.CenterVertically) {
                     Text((index+1).toString().padStart(2,'0'),modifier=Modifier.width(34.dp),fontSize=12.sp,color=Accent)
                     Column(Modifier.weight(1f)){Text(t.title,color=Ink,fontSize=16.sp,fontWeight=FontWeight.Medium,maxLines=1,overflow=TextOverflow.Ellipsis);Text(r.artist,fontSize=11.sp,color=Muted)}
-                    IconButton(onClick={more("Album options")}){Icon(RecordIcons.More,"Track options",tint=Muted)}
+                    IconButton(onClick={m.openSongMenu(r,t)}){Icon(RecordIcons.More,"Track options",tint=Muted)}
                 }
                 if(index < r.tracks.lastIndex) HorizontalDivider(color=Ink.copy(alpha=.055f))
                 }
@@ -182,7 +182,7 @@ internal fun AlbumScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->U
                     }
                 }
                 items(section.records, key = { it.id }) { item ->
-                    Row(Modifier.fillMaxWidth().height(64.dp).clickable {
+                    Row(Modifier.fillMaxWidth().height(64.dp).songClickable(m,item) {
                         if (item.remoteKind == YouTubeKind.SONG) m.play(item) else m.open(item)
                     }.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Cover(item, Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)))

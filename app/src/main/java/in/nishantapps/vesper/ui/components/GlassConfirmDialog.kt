@@ -5,6 +5,9 @@ package `in`.nishantapps.vesper.ui.components
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
@@ -41,7 +44,7 @@ internal enum class GlassPlacement { CENTER, BOTTOM, ANCHORED, FULL }
 internal fun GlassModalSurface(
     title:String,placement:GlassPlacement,backdropBlurred:Boolean,onBounds:(Rect)->Unit,
     onDismiss:()->Unit, anchor:Offset?=null,dismissOutside:Boolean=true,
-    surfaceAnimation:Modifier=Modifier,
+    surfaceAnimation:Modifier=Modifier, flushBottom:Boolean=false,
     content:@Composable ColumnScope.()->Unit
 ) {
     val density=LocalDensity.current
@@ -61,15 +64,17 @@ internal fun GlassModalSurface(
         Box(Modifier.matchParentSize().background(Color.Black.copy(alpha=.30f))
             .pointerInput(dismissOutside) { detectTapGestures { if(dismissOutside)dismiss() } }
             .clearAndSetSemantics {})
-        BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)
-            .imePadding().padding(if(placement==GlassPlacement.FULL)10.dp else 16.dp)
+        val flush=flushBottom && placement==GlassPlacement.BOTTOM
+        BoxWithConstraints(Modifier.fillMaxSize()
+            .windowInsetsPadding(if(flush) WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal) else WindowInsets.safeDrawing)
+            .imePadding().padding(if(flush)0.dp else if(placement==GlassPlacement.FULL)10.dp else 16.dp)
             .onGloballyPositioned { viewportOrigin=it.positionInRoot() },
             contentAlignment=when(placement) {
                 GlassPlacement.BOTTOM -> Alignment.BottomCenter
                 GlassPlacement.ANCHORED -> Alignment.TopStart
                 else -> Alignment.Center
             }) {
-            val width=minOf(maxWidth,when(placement) {
+            val width=if(flush)maxWidth else minOf(maxWidth,when(placement) {
                 GlassPlacement.CENTER -> 360.dp
                 GlassPlacement.ANCHORED -> 310.dp
                 else -> 520.dp
@@ -85,13 +90,20 @@ internal fun GlassModalSurface(
             val anchored=if(placement==GlassPlacement.ANCHORED)
                 Modifier.offset(x=x.coerceIn(0.dp,(maxWidth-width).coerceAtLeast(0.dp)),
                     y=y.coerceIn(0.dp,(maxHeight-limit).coerceAtLeast(0.dp))) else Modifier
+            val shape=if(flush)RoundedCornerShape(topStart=28.dp,topEnd=28.dp) else RoundedCornerShape(28.dp)
+            val material=if(flush) Modifier.clip(shape)
+                .background(Night.copy(alpha=if(backdropBlurred).50f else .90f))
+                .background(Brush.verticalGradient(listOf(Color.White.copy(alpha=.065f),Color.White.copy(alpha=.025f))))
+                .border(1.dp,Color.White.copy(alpha=.10f),shape)
+                else Modifier.frostedChrome(28,backdropBlurred)
             Column(anchored.then(surfaceAnimation)
                 .offset { IntOffset(0,drag.roundToInt()) }
                 .width(width).heightIn(max=limit)
-                .then(if(placement==GlassPlacement.FULL)Modifier.height(limit) else Modifier)
+                .then(if(placement==GlassPlacement.FULL || flush)Modifier.height(limit) else Modifier)
                 .onGloballyPositioned { onBounds(Rect(it.positionInRoot(),Size(it.size.width.toFloat(),it.size.height.toFloat()))) }
-                .shadow(18.dp,RoundedCornerShape(28.dp),clip=false)
-                .frostedChrome(28,backdropBlurred)
+                .shadow(18.dp,shape,clip=false)
+                .then(material)
+                .then(if(flush)Modifier.navigationBarsPadding() else Modifier)
                 .pointerInput(Unit) { detectTapGestures {} }
                 .semantics { paneTitle=title }) {
                 if(placement==GlassPlacement.BOTTOM) {
@@ -118,9 +130,9 @@ internal fun GlassModalSurface(
 
 @Composable
 internal fun GlassBottomSheet(title:String,backdropBlurred:Boolean,onBounds:(Rect)->Unit,
-    onDismiss:()->Unit,surfaceAnimation:Modifier=Modifier,content:@Composable ColumnScope.()->Unit) {
+    onDismiss:()->Unit,surfaceAnimation:Modifier=Modifier,flushBottom:Boolean=false,content:@Composable ColumnScope.()->Unit) {
     GlassModalSurface(title,GlassPlacement.BOTTOM,backdropBlurred,onBounds,onDismiss,
-        surfaceAnimation=surfaceAnimation,content=content)
+        surfaceAnimation=surfaceAnimation,flushBottom=flushBottom,content=content)
 }
 
 @Composable

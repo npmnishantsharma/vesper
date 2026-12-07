@@ -82,7 +82,7 @@ internal fun PlayerScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->
     val nativeLoading=m.lyricsLoadingFor(track.id)
     val durationReady=m.duration>0 || track.seconds>0
     LaunchedEffect(lyricsMode,track.id,m.youtubeAccountRevision,nativeLoading,durationReady) {
-        if(lyricsMode && r.remoteKind!=null && !nativeLoading && durationReady) m.loadSyncedLyrics()
+        if(lyricsMode && !nativeLoading && durationReady) m.loadSyncedLyrics()
     }
     BackHandler(lyricsMode && m.screen==Screen.PLAYER) { lyricsMode=false }
     val transition=updateTransition(lyricsMode,label="vinyl to lyrics")
@@ -96,7 +96,7 @@ internal fun PlayerScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->
                 Modifier.align(Alignment.CenterStart),size=42) {
                 if(lyricsMode) lyricsMode=false else m.back()
             }
-            GlassIcon(RecordIcons.More,"Player options",Modifier.align(Alignment.CenterEnd),size=42) { more("Player options") }
+            GlassIcon(RecordIcons.More,"Song options",Modifier.align(Alignment.CenterEnd),size=42) { m.openSongMenu(record,track) }
         }
         Spacer(Modifier.height(8.dp))
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
@@ -165,7 +165,8 @@ internal fun PlayerScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->
                         letterSpacing=(-1.6f*(1f-progress)).sp,maxLines=1,overflow=TextOverflow.Ellipsis)
                     Text(r.artist,color=Muted,fontSize=(17f-4f*progress).sp,maxLines=1,overflow=TextOverflow.Ellipsis)
                 }
-                GlassIcon(RecordIcons.Heart,"Save record",size=42,selected=r.id in m.liked){m.toggleLike(r)}
+                val song=SongMenuTarget(record,track).song
+                GlassIcon(RecordIcons.Heart,"Save song",size=42,selected=song.id in m.liked){m.toggleLike(song)}
             }
         }
         // Common fixed controls in both modes; the wheel is the seek control.

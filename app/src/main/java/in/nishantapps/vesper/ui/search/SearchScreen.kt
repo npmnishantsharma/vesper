@@ -193,12 +193,12 @@ internal fun SearchScreen(m:RoomModel,scroll:LazyListState,bottomClearance:Dp,to
                     }
                 }
                 items(suggestions.records.distinctBy { it.id }.take(3),key={"suggest-record:"+it.id}) { record ->
-                    SearchResultRow(record){open(record)}
+                    SearchResultRow(record,m=m){open(record)}
                 }
             }
             if(local.isNotEmpty()) {
                 item("local-title"){SearchHeading("On your device")}
-                items(local,key={"local:"+it.id}){record->SearchResultRow(record){open(record)}}
+                items(local,key={"local:"+it.id}){record->SearchResultRow(record,m=m){open(record)}}
             }
             if(blank) {
                 val moods=m.remoteExplore?.moodsAndGenres.orEmpty().distinctBy { it.endpoint }.take(24)
@@ -241,7 +241,7 @@ internal fun SearchScreen(m:RoomModel,scroll:LazyListState,bottomClearance:Dp,to
                     }
                 }
             } else {
-                items(results,key={"result:"+it.id}){record->SearchResultRow(record,video=tab==4 && !blank){open(record)}}
+                items(results,key={"result:"+it.id}){record->SearchResultRow(record,video=tab==4 && !blank,m=m){open(record)}}
             }
             if(results.isNotEmpty() && (loading || m.searchContinuation!=null || error!=null)) {
                 item("more-results") {
@@ -273,7 +273,7 @@ internal fun SearchFilterChip(label:String,active:Boolean,onClick:()->Unit) {
 }
 
 @Composable
-internal fun SearchResultRow(record:Record,video:Boolean=false,onClick:()->Unit) {
+internal fun SearchResultRow(record:Record,video:Boolean=false,m:RoomModel?=null,onClick:()->Unit) {
     val artist=record.remoteKind==YouTubeKind.ARTIST
     val song=record.playsDirectlyOnTap()
     val kind=when {
@@ -285,14 +285,15 @@ internal fun SearchResultRow(record:Record,video:Boolean=false,onClick:()->Unit)
         else -> "Song"
     }
     val subtitle=if(artist || record.artist.isBlank())kind else "$kind · ${record.artist}"
-    Row(Modifier.fillMaxWidth().height(74.dp).glass(18,.65f).clickable(onClick=onClick).padding(horizontal=9.dp),
+    Row(Modifier.fillMaxWidth().height(74.dp).glass(18,.65f).then(if(m!=null) Modifier.songClickable(m,record,onClick=onClick) else Modifier.clickable(onClick=onClick)).padding(horizontal=9.dp),
         verticalAlignment=Alignment.CenterVertically) {
         Cover(record,Modifier.size(54.dp).clip(if(artist)CircleShape else RoundedCornerShape(10.dp)))
         Column(Modifier.weight(1f).padding(horizontal=12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
             Text(record.title,color=Ink,fontSize=15.sp,fontWeight=FontWeight.Medium,maxLines=1,minLines=1,overflow=TextOverflow.Ellipsis)
             Text(subtitle,color=Muted,fontSize=12.sp,maxLines=1,minLines=1,overflow=TextOverflow.Ellipsis)
         }
-        if(song)GlassIcon(RecordIcons.Play,"Play "+record.title,size=36,onClick=onClick)
+        if(song && m!=null) IconButton(onClick={m.openSongMenu(record)},modifier=Modifier.size(40.dp)) { Icon(RecordIcons.More,"Song options",tint=Muted) }
+        else if(song)GlassIcon(RecordIcons.Play,"Play "+record.title,size=36,onClick=onClick)
         else Icon(RecordIcons.Chevron,null,Modifier.size(21.dp),tint=Muted)
     }
 }

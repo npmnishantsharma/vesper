@@ -306,13 +306,13 @@ private fun LazyListScope.libraryLayoutItems(group:LibraryGroup,layout:HomeLayou
     when(layout) {
         HomeLayout.AUTO,HomeLayout.VERTICAL -> {
             items(records,key={"library:"+key+":"+it.id}) { record ->
-                SearchResultRow(record){m.open(record)}
+                SearchResultRow(record,m=m){m.open(record)}
             }
         }
         HomeLayout.GRID -> {
             items(records.chunked(2),key={"grid:"+key+":"+it.first().id}) { pair ->
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                    pair.forEach { record -> LibraryArtworkCard(record,Modifier.weight(1f)){m.open(record)} }
+                    pair.forEach { record -> LibraryArtworkCard(record,Modifier.weight(1f),m=m){m.open(record)} }
                     if(pair.size==1)Spacer(Modifier.weight(1f))
                 }
             }
@@ -327,7 +327,7 @@ private fun LazyListScope.libraryLayoutItems(group:LibraryGroup,layout:HomeLayou
                 items(records.chunked(4),key={it.first().id}) { page ->
                     Column(Modifier.width(300.dp).height((74.dp+6.dp)*pageSize-6.dp),
                         verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                        page.forEach { record -> SearchResultRow(record){m.open(record)} }
+                        page.forEach { record -> SearchResultRow(record,m=m){m.open(record)} }
                     }
                 }
             }
@@ -335,7 +335,7 @@ private fun LazyListScope.libraryLayoutItems(group:LibraryGroup,layout:HomeLayou
         HomeLayout.FEATURE -> {
             item("feature:"+key) {
                 val record=records.first()
-                LibraryArtworkCard(record,Modifier.fillMaxWidth(),ratio=1.45f){m.open(record)}
+                LibraryArtworkCard(record,Modifier.fillMaxWidth(),ratio=1.45f,m=m){m.open(record)}
             }
             if(records.size>1)item("feature-rail:"+key) {
                 LibraryArtworkRail(records.drop(1),150.dp,1f,m)
@@ -348,7 +348,7 @@ private fun LazyListScope.libraryLayoutItems(group:LibraryGroup,layout:HomeLayou
 private fun LibraryArtworkRail(records:List<Record>,width:Dp,ratio:Float,m:RoomModel,compact:Boolean=false) {
     LazyRow(horizontalArrangement=Arrangement.spacedBy(if(compact)8.dp else 12.dp)) {
         items(records,key={it.id}){record ->
-            LibraryArtworkCard(record,Modifier.width(width),ratio,compact=compact){m.open(record)}
+            LibraryArtworkCard(record,Modifier.width(width),ratio,compact=compact,m=m){m.open(record)}
         }
     }
 }
@@ -390,7 +390,7 @@ private fun LibraryHeading(label:String,count:Int?,onLayout:(()->Unit)?=null,onV
 }
 
 @Composable
-private fun LibraryArtworkCard(record:Record,modifier:Modifier,ratio:Float=1f,compact:Boolean=false,onClick:()->Unit) {
+private fun LibraryArtworkCard(record:Record,modifier:Modifier,ratio:Float=1f,compact:Boolean=false,m:RoomModel?=null,onClick:()->Unit) {
     val artist=record.remoteKind==YouTubeKind.ARTIST
     val type=when {
         record.source==Source.LOCAL -> "On device"
@@ -399,7 +399,7 @@ private fun LibraryArtworkCard(record:Record,modifier:Modifier,ratio:Float=1f,co
         record.remoteKind==YouTubeKind.ALBUM -> "Album"
         else -> "Song"
     }
-    Column(modifier.glass(18,.70f).clickable(onClick=onClick).padding(if(compact)6.dp else 8.dp),
+    Column(modifier.glass(18,.70f).then(if(m!=null)Modifier.songClickable(m,record,onClick=onClick) else Modifier.clickable(onClick=onClick)).padding(if(compact)6.dp else 8.dp),
         verticalArrangement=Arrangement.spacedBy(if(compact)4.dp else 6.dp)) {
         Box(Modifier.fillMaxWidth().aspectRatio(ratio),contentAlignment=Alignment.Center) {
             if(artist)Cover(record,Modifier.fillMaxHeight().aspectRatio(1f).clip(CircleShape))

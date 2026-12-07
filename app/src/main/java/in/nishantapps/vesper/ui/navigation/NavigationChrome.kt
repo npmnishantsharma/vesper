@@ -1,5 +1,6 @@
 package `in`.nishantapps.vesper.ui.navigation
 
+import `in`.nishantapps.vesper.R
 import `in`.nishantapps.vesper.core.model.*
 import `in`.nishantapps.vesper.core.state.*
 import `in`.nishantapps.vesper.ui.components.*
@@ -54,6 +55,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -75,6 +77,28 @@ internal fun HomeEditControl(icon:ImageVector,label:String,selected:Boolean,
     }
 }
 
+/** Recolor the actual launcher vector without flattening its glass gradients. */
+@Composable
+private fun VesperWordmarkEmblem(modifier:Modifier=Modifier) {
+    val accent=Accent
+    val filter=remember(accent) {
+        // Map original luminance to the animated artwork hue. Retain alpha, shadow
+        // depth and specular highlights instead of using a flat Icon tint.
+        val highlight=lerp(accent,Color.White,.30f)
+        val r=highlight.red
+        val g=highlight.green
+        val b=highlight.blue
+        ColorFilter.colorMatrix(ColorMatrix(floatArrayOf(
+            .2126f*r,.7152f*r,.0722f*r,0f,0f,
+            .2126f*g,.7152f*g,.0722f*g,0f,0f,
+            .2126f*b,.7152f*b,.0722f*b,0f,0f,
+            0f,0f,0f,1f,0f
+        )))
+    }
+    Image(painter=painterResource(R.drawable.ic_vesper),contentDescription=null,
+        modifier=modifier,colorFilter=filter)
+}
+
 @Composable
 internal fun Header(modifier:Modifier=Modifier,glass:Boolean,
     backdropBlurred:Boolean,onBounds:(Rect)->Unit) {
@@ -86,7 +110,7 @@ internal fun Header(modifier:Modifier=Modifier,glass:Boolean,
                 Box(Modifier.fillMaxSize().shadow(8.dp,RoundedCornerShape(26.dp),clip=false).frostedChrome(26,backdropBlurred))
             }
             Row(Modifier.height(52.dp).padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically) {
-                Icon(RecordIcons.Logo,null,tint=Accent,modifier=Modifier.size(26.dp))
+                VesperWordmarkEmblem(Modifier.size(36.dp))
                 Spacer(Modifier.width(4.dp))
                 Text("vesper.",color=Ink,fontSize=19.sp,fontWeight=FontWeight.SemiBold,maxLines=1)
             }
