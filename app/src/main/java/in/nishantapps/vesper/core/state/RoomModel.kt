@@ -1326,6 +1326,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     var duration by mutableLongStateOf((currentRecord?.tracks?.getOrNull(trackIndex)?.seconds ?: 0)*1000L); private set
     var shuffle by mutableStateOf(false); private set
     var repeat by mutableStateOf(false); private set
+    internal var repeatOne by mutableStateOf(false); private set
     var message by mutableStateOf<String?>(null)
     private var detailOrigin = Screen.HOME
     private var playerOrigin = Screen.HOME
@@ -1409,7 +1410,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         buffering=c.playWhenReady && c.playbackState==Player.STATE_BUFFERING
         position=c.currentPosition.coerceAtLeast(0)
         duration=if(c.duration>0) c.duration else (currentRecord?.tracks?.getOrNull(trackIndex)?.seconds ?: 0)*1000L
-        shuffle=c.shuffleModeEnabled; repeat=c.repeatMode!=Player.REPEAT_MODE_OFF
+        shuffle=c.shuffleModeEnabled; repeat=c.repeatMode!=Player.REPEAT_MODE_OFF; repeatOne=c.repeatMode==Player.REPEAT_MODE_ONE
     }
     private var settingsOrigin=Screen.HOME
     fun navigate(to: Screen) {

@@ -96,7 +96,7 @@ internal fun PlayerScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->
     val seek by rememberUpdatedState<(Float)->Unit>(m::seek)
     Column(Modifier.fillMaxSize().padding(horizontal=20.dp),horizontalAlignment=Alignment.CenterHorizontally) {
         Box(Modifier.fillMaxWidth().height(48.dp)) {
-            GlassIcon(RecordIcons.Down,if(lyricsMode)"Close lyrics" else "Go back",
+            GlassIcon(if(lyricsMode)RecordIcons.Close else RecordIcons.Down,if(lyricsMode)"Close lyrics" else "Minimize player",
                 Modifier.align(Alignment.CenterStart),size=42) {
                 if(lyricsMode) lyricsMode=false else m.back()
             }
@@ -170,7 +170,8 @@ internal fun PlayerScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->
                     Text(r.artist,color=Muted,fontSize=(17f-4f*progress).sp,maxLines=1,overflow=TextOverflow.Ellipsis)
                 }
                 val song=SongMenuTarget(record,track).song
-                GlassIcon(RecordIcons.Heart,"Save song",size=42,selected=song.id in m.liked){m.toggleLike(song)}
+                GlassIcon(if(song.id in m.liked)RecordIcons.HeartFilled else RecordIcons.Heart,
+                    if(song.id in m.liked)"Remove saved song" else "Save song",size=42,selected=song.id in m.liked){m.toggleLike(song)}
             }
         }
         // Common fixed controls in both modes; the wheel is the seek control.
@@ -185,12 +186,13 @@ internal fun PlayerScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->
             }
         }
         Row(Modifier.fillMaxWidth().height(68.dp),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
-            IconButton(onClick=m::toggleShuffle){Icon(RecordIcons.Shuffle,"Shuffle",tint=if(m.shuffle)Accent else Ink)}
+            IconButton(onClick=m::toggleShuffle){Icon(RecordIcons.Shuffle,if(m.shuffle)"Shuffle on" else "Shuffle off",tint=if(m.shuffle)Accent else Ink)}
             IconButton(onClick=m::previous){Icon(RecordIcons.Previous,"Previous",Modifier.size(29.dp),tint=Ink)}
             GlassIcon(if(m.playing||m.buffering)RecordIcons.Pause else RecordIcons.Play,
                 if(m.playing||m.buffering)"Pause" else "Play",size=64,selected=m.playing||m.buffering,onClick=m::toggle)
             IconButton(onClick=m::next){Icon(RecordIcons.Next,"Next",Modifier.size(29.dp),tint=Ink)}
-            IconButton(onClick=m::toggleRepeat){Icon(RecordIcons.Repeat,"Repeat",tint=if(m.repeat)Accent else Ink)}
+            IconButton(onClick=m::toggleRepeat){Icon(if(m.repeatOne)RecordIcons.RepeatOne else RecordIcons.Repeat,
+                if(m.repeatOne)"Repeat one" else if(m.repeat)"Repeat all" else "Repeat off",tint=if(m.repeat)Accent else Ink)}
         }
         Row(Modifier.fillMaxWidth().height(56.dp),verticalAlignment=Alignment.CenterVertically,
             horizontalArrangement=Arrangement.SpaceEvenly) {

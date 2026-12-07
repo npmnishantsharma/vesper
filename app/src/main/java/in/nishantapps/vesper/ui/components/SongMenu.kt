@@ -45,11 +45,11 @@ internal fun SongMenuContent(m:RoomModel,target:SongMenuTarget,dismiss:()->Unit,
         SongAction(RecordIcons.Play,"Play now") { dismiss();m.play(song) }
         SongAction(RecordIcons.Next,"Play next") { dismiss();m.enqueueSong(target,true) }
         SongAction(RecordIcons.Queue,"Add to queue") { dismiss();m.enqueueSong(target,false) }
-        if(onPlaylist!=null)SongAction(RecordIcons.Add,"Add to playlist") { onPlaylist(target) }
-        SongAction(RecordIcons.Heart,if(song.id in m.liked)"Remove from your shelf" else "Save song") { m.toggleLike(song);dismiss() }
+        if(onPlaylist!=null)SongAction(RecordIcons.PlaylistAdd,"Add to playlist") { onPlaylist(target) }
+        SongAction(if(song.id in m.liked)RecordIcons.HeartFilled else RecordIcons.Heart,if(song.id in m.liked)"Remove from your shelf" else "Save song") { m.toggleLike(song);dismiss() }
         if(song.remoteKind!=null) {
-            SongAction(RecordIcons.Shuffle,"Start radio") { dismiss();m.playRemoteEndpoint(YouTubeWatchEndpoint(song.remoteId.orEmpty())) }
-            SongAction(RecordIcons.File,"Share song") {
+            SongAction(RecordIcons.Radio,"Start radio") { dismiss();m.playRemoteEndpoint(YouTubeWatchEndpoint(song.remoteId.orEmpty())) }
+            SongAction(RecordIcons.Share,"Share song") {
                 dismiss()
                 val intent=Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,"https://music.youtube.com/watch?v="+song.remoteId)
                 context.startActivity(Intent.createChooser(intent,"Share song"))
