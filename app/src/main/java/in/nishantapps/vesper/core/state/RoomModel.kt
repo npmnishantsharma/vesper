@@ -8,6 +8,7 @@ import `in`.nishantapps.vesper.data.catalog.*
 import `in`.nishantapps.vesper.data.home.*
 import `in`.nishantapps.vesper.data.playlists.*
 import `in`.nishantapps.vesper.playback.*
+import `in`.nishantapps.vesper.playback.audio.*
 import `in`.nishantapps.vesper.playback.history.*
 import `in`.nishantapps.vesper.playback.lyrics.*
 import `in`.nishantapps.vesper.ui.home.*
@@ -1309,6 +1310,12 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     var playing by mutableStateOf(false); private set
     var buffering by mutableStateOf(false); private set
     var remotePlaybackError by mutableStateOf<String?>(null); private set
+    private val soundPrefs=audioPreferences(app)
+    internal var soundSettings by mutableStateOf(AudioPreferences.read(soundPrefs)); private set
+    internal fun updateSoundSettings(next:AudioPreferences) {
+        soundSettings=next
+        next.save(soundPrefs)
+    }
     var playbackSpeed by mutableFloatStateOf(prefs.getFloat("audio_speed",1f).coerceIn(.5f,2f)); private set
     var playbackPitch by mutableFloatStateOf(prefs.getFloat("audio_pitch",1f).coerceIn(.75f,1.25f)); private set
     var sleepSeconds by mutableIntStateOf(0); private set

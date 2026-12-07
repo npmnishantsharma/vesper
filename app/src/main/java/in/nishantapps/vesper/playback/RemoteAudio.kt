@@ -8,6 +8,7 @@ import java.io.IOException
 import java.net.URI
 import java.util.Locale
 import com.metrolist.innertubex.sabr.SabrBootstrap
+import com.metrolist.innertubex.extraction.AudioQuality
 
 internal class RemoteAudioUnavailable(message: String) : IOException(message)
 
@@ -31,6 +32,7 @@ internal enum class AudioTransport { DIRECT, HLS, RANGED, SABR }
 internal interface DirectAudioProvider : AutoCloseable {
     val sessionRevision: Long
     fun resolveAudio(videoId: String): RemoteAudioStream
+    fun resolveAudio(videoId:String,quality:AudioQuality):RemoteAudioStream=resolveAudio(videoId)
     override fun close() = Unit
 }
 
@@ -134,13 +136,13 @@ internal class DirectAudioCache(
     private val capacity: Int = 32
 ) {
     private data class Entry(val stream: RemoteAudioStream, val deadline: Long)
-    private val cache = LinkedHashMap<String, Entry>(16, .75f, true)
+    private val cache = LinkedHashMap<Pair<String,AudioQuality>, Entry>(16, .75f, true)
     private var accountRevision = Long.MIN_VALUE
 
     init { require(capacity > 0) }
 
     @Synchronized
-    fun resolve(videoId: String): RemoteAudioStream {
+    fun resolve(videoId: String,quality:AudioQuality=AudioQuality.HIGH): RemoteAudioStream {
         if (!videoId.matches(Regex("[A-Za-z0-9_-]{11}"))) {
             throw RemoteAudioUnavailable("Invalid track ID.")
         }
@@ -149,9 +151,10 @@ internal class DirectAudioCache(
             cache.clear()
             accountRevision = revision
         }
-        cache[videoId]?.takeIf { it.deadline > nowMillis() }?.let { return it.stream }
-        cache.remove(videoId)
-        val result = provider.resolveAudio(videoId)
+        val key=videoId to quality
+        cache[key]?.takeIf { it.deadline > nowMillis() }?.let { return it.stream }
+        cache.remove(key)
+        val result = provider.resolveAudio(videoId,quality)
         if (revision != provider.sessionRevision) {
             throw RemoteAudioUnavailable("Account changed. Retry playback.")
         }
@@ -161,7 +164,7 @@ internal class DirectAudioCache(
         val stream = result.copy(headers = safeMediaHeaders(result.headers))
         val ttl = (stream.ttlSeconds.coerceIn(0L, 1800L) - 30L).coerceAtLeast(0L)
         if (ttl > 0) {
-            cache[videoId] = Entry(stream, nowMillis() + ttl * 1000L)
+            cache[key] = Entry(stream, nowMillis() + ttl * 1000L)
             while (cache.size > capacity) cache.remove(cache.keys.first())
         }
         return stream
@@ -175,7 +178,7 @@ internal class DirectAudioCache(
 
     @Synchronized
     fun invalidate(videoId: String) {
-        cache.remove(videoId)
+        cache.keys.removeAll { it.first==videoId }
     }
 }
 

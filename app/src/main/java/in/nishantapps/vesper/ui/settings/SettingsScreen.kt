@@ -85,7 +85,7 @@ internal fun SettingsScreen(
                 m.hideIdleNavigation,m::updateHideIdleNavigation)
         }
         SettingsGroup("Playback") {
-            SettingsLink("Playback settings","Speed, pitch and sleep timer",playback)
+            SettingsLink("Playback settings","Quality, equalizer, stereo balance and playback controls",playback)
         }
         SettingsGroup("Library") {
             Row(Modifier.fillMaxWidth().padding(16.dp),horizontalArrangement=Arrangement.SpaceBetween) {

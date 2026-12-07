@@ -75,4 +75,18 @@ class DirectAudioCacheTest {
         cache.resolve("lmnopqrstuv")
         assertEquals(4, provider.calls)
     }
+    @Test fun cacheSeparatesQualityAndInvalidatesAllVariants() {
+        val provider=FakeProvider(RemoteAudioStream(url,120L))
+        val cache=DirectAudioCache(provider,{0L})
+        val low=com.metrolist.innertubex.extraction.AudioQuality.LOW
+        cache.resolve(id)
+        cache.resolve(id,low)
+        cache.resolve(id,low)
+        cache.resolve(id)
+        assertEquals(2,provider.calls)
+        cache.invalidate(id)
+        cache.resolve(id,low)
+        cache.resolve(id)
+        assertEquals(4,provider.calls)
+    }
 }

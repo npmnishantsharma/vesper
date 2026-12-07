@@ -1,6 +1,8 @@
 package `in`.nishantapps.vesper.playback
 
 import `in`.nishantapps.vesper.BuildConfig
+import `in`.nishantapps.vesper.playback.audio.resolvedQuality
+import com.metrolist.innertubex.extraction.AudioQuality
 
 import android.content.Context
 import android.net.Uri
@@ -84,12 +86,14 @@ private class RemoteMediaSource(
     private var failure: IOException? = null
     private var store: SabrByteStore? = null
     private var generation = 0
+    private var quality=AudioQuality.HIGH
 
     override fun getMediaItem(): MediaItem = item
     override fun prepareSourceInternal(listener: TransferListener?) {
         super.prepareSourceInternal(listener)
         failure = null
         val token = ++generation
+        quality=resolvedQuality(context)
         val handler = Handler(checkNotNull(Looper.myLooper()))
         val worker = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         scope = worker
@@ -99,7 +103,7 @@ private class RemoteMediaSource(
                     throw RemoteAudioUnavailable("The music account changed. Select the song again.")
                 val id = item.localConfiguration?.uri?.lastPathSegment
                     ?: throw RemoteAudioUnavailable("Invalid track ID.")
-                runInterruptible { cache.resolve(id) }
+                runInterruptible { cache.resolve(id,quality) }
             }
             handler.post {
                 if (token != generation) return@post
@@ -138,7 +142,7 @@ private class RemoteMediaSource(
             }
             AudioTransport.RANGED -> DataSource.Factory {
                 val id = requireNotNull(item.localConfiguration?.uri?.lastPathSegment)
-                RangeAudioSource(http, stream, { cache.resolve(id) }, { cache.invalidate(id) })
+                RangeAudioSource(http, stream, { cache.resolve(id,quality) }, { cache.invalidate(id) })
             }
             else -> DataSource.Factory {
                 val id = requireNotNull(item.localConfiguration?.uri?.lastPathSegment)
@@ -149,7 +153,7 @@ private class RemoteMediaSource(
                     override fun addTransferListener(listener: TransferListener) { listeners.add(listener); delegate?.addTransferListener(listener) }
                     private var refreshedOnReject = false
                     override fun open(spec: DataSpec): Long {
-                        var current = cache.resolve(id)
+                        var current = cache.resolve(id,quality)
                         if (!sameAudioFormat(stream, current)) throw RemoteAudioUnavailable("The audio transport changed. Retry playback.")
                         val source = ValidatedHttpSource(http.createDataSource(), current.headers, false)
                         delegate = source
@@ -162,7 +166,7 @@ private class RemoteMediaSource(
                             debugPlayback("media_inline_refresh_" + e.status)
                             source.close()
                             cache.invalidate(id)
-                            current = cache.resolve(id)
+                            current = cache.resolve(id,quality)
                             if (!sameAudioFormat(stream, current)) throw RemoteAudioUnavailable("The audio transport changed. Retry playback.")
                             val retry = ValidatedHttpSource(http.createDataSource(), current.headers, false)
                             delegate = retry

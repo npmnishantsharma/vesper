@@ -158,10 +158,10 @@ internal fun parseAudioFormats(array: org.json.JSONArray?): List<Format> {
 }
 
 /** Metrolist policy: original audio track first, non-DRC preferred, then quality/bitrate. */
-internal fun selectPreferredAudioFormat(formats: List<Format>): Format? {
+internal fun selectPreferredAudioFormat(formats: List<Format>,quality:AudioQuality=AudioQuality.HIGH): Format? {
     val clear = formats.filter { !it.url.isNullOrBlank() && isAllowedMediaUrl(it.url.orEmpty()) }
     val nonDrc = clear.filter { !it.isDrc }.ifEmpty { clear }
-    return selectBestAudioFormat(nonDrc, AudioQuality.HIGH, requireUrl = true)
+    return selectBestAudioFormat(nonDrc, quality, requireUrl = true)
 }
 
 /** iOS Producer only exposes muxed itag 18 (video/mp4 containing AAC); never accept video otherwise. */
@@ -175,12 +175,13 @@ internal fun nativeAudioStreamFromPlayer(
     player: JSONObject,
     spec: YouTubeClient,
     allowMuxed: Boolean = false,
-    cpn: String = generateClientPlaybackNonce()
+    cpn: String = generateClientPlaybackNonce(),
+    quality:AudioQuality=AudioQuality.HIGH
 ): RemoteAudioStream? {
     if (playbackAccessFailure(player) != null) return null
     val data = player.optJSONObject("streamingData") ?: return null
     val ttl = data.optString("expiresInSeconds").toLongOrNull()?.coerceIn(0L, 1800L) ?: 120L
-    val chosen = (selectPreferredAudioFormat(parseAudioFormats(data.optJSONArray("adaptiveFormats")))
+    val chosen = (selectPreferredAudioFormat(parseAudioFormats(data.optJSONArray("adaptiveFormats")),quality)
         ?: if (allowMuxed) selectMuxedAudioFormat(parseAudioFormats(data.optJSONArray("formats"))) else null)
         ?: return null
     val chosenMimeType = chosen.mimeType
@@ -325,12 +326,14 @@ internal class InnerTubeXAudioProvider(private val catalog: InnerTubeClient) : D
         }
     }
 
-    override fun resolveAudio(videoId: String): RemoteAudioStream = runBlocking(Dispatchers.IO) {
+    override fun resolveAudio(videoId:String)=resolveAudio(videoId,AudioQuality.HIGH)
+
+    override fun resolveAudio(videoId: String,quality:AudioQuality): RemoteAudioStream = runBlocking(Dispatchers.IO) {
         debugPlayback("resolve_start")
         if (!videoId.matches(Regex("[A-Za-z0-9_-]{11}"))) throw RemoteAudioUnavailable("Invalid track ID.")
         if (catalog.hasConnectedAccount) {
             debugPlayback("access_check_connected_account")
-            return@runBlocking resolveConnectedAudio(videoId, catalog.sessionRevision)
+            return@runBlocking resolveConnectedAudio(videoId, catalog.sessionRevision,quality)
         }
         val cpn = generateClientPlaybackNonce()
         var lastFailure: RemoteAudioUnavailable? = null
@@ -350,7 +353,7 @@ internal class InnerTubeXAudioProvider(private val catalog: InnerTubeClient) : D
             if (catalog.hasConnectedAccount) throw RemoteAudioUnavailable("Account changed. Retry playback.")
             val denial = playbackAccessFailure(ios)
             if (denial == null) {
-                nativeAudioStreamFromPlayer(ios, NativePlayerSpecs.IOS, cpn = cpn)?.let { stream ->
+                nativeAudioStreamFromPlayer(ios, NativePlayerSpecs.IOS, cpn = cpn,quality=quality)?.let { stream ->
                     debugPlayback("resolved_direct itag=" + stream.itag)
                     debugPlayback("stream_url=" + redactedStreamUrl(stream.url))
                     return@runBlocking stream
@@ -371,7 +374,7 @@ internal class InnerTubeXAudioProvider(private val catalog: InnerTubeClient) : D
             extractor.extract(
                 videoId = videoId,
                 hints = playbackContentHints(),
-                audioQuality = AudioQuality.HIGH
+                audioQuality = quality
             )
         } catch (e: CancellationException) {
             throw e
@@ -407,7 +410,7 @@ internal class InnerTubeXAudioProvider(private val catalog: InnerTubeClient) : D
             val denial = playbackAccessFailure(producer)
             if (denial != null && denial.first in hardPlaybackDenials) throw RemoteAudioUnavailable(denial.second)
             if (denial == null) {
-                nativeAudioStreamFromPlayer(producer, NativePlayerSpecs.IOS_PRODUCER, allowMuxed = true, cpn = cpn)?.let { stream ->
+                nativeAudioStreamFromPlayer(producer, NativePlayerSpecs.IOS_PRODUCER, allowMuxed = true, cpn = cpn,quality=quality)?.let { stream ->
                     debugPlayback("resolved_muxed itag=" + stream.itag)
                     return@runBlocking stream
                 }
@@ -416,7 +419,7 @@ internal class InnerTubeXAudioProvider(private val catalog: InnerTubeClient) : D
         throw lastFailure ?: RemoteAudioUnavailable("InnerTubeX could not resolve a playable audio stream.")
     }
 
-    private suspend fun resolveConnectedAudio(videoId: String, revision: Long): RemoteAudioStream {
+    private suspend fun resolveConnectedAudio(videoId: String, revision: Long,quality:AudioQuality): RemoteAudioStream {
         val pageSession = catalog.playbackPageSession(revision)
         val accountCookie = catalog.playbackAccountCookie(revision)
         val dataSyncId = normalizedDataSyncId(pageSession.dataSyncId)
@@ -543,7 +546,7 @@ internal class InnerTubeXAudioProvider(private val catalog: InnerTubeClient) : D
                 accountExtractor.extract(
                     videoId = videoId,
                     hints = playbackContentHints(),
-                    audioQuality = AudioQuality.HIGH
+                    audioQuality = quality
                 )
             } catch (e: CancellationException) {
                 throw e

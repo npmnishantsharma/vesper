@@ -4,6 +4,7 @@ import `in`.nishantapps.vesper.*
 import `in`.nishantapps.vesper.core.diagnostics.*
 import `in`.nishantapps.vesper.data.catalog.*
 import `in`.nishantapps.vesper.playback.history.*
+import `in`.nishantapps.vesper.playback.audio.*
 
 import android.app.PendingIntent
 import android.content.Context
@@ -109,6 +110,8 @@ class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
     private var audioProvider: DirectAudioProvider? = null
     private lateinit var lastPlayback: LastPlaybackStore
+    private lateinit var audioPrefs:android.content.SharedPreferences
+    private var audioListener:android.content.SharedPreferences.OnSharedPreferenceChangeListener?=null
     private val checkpointHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val checkpoint = object : Runnable {
         override fun run() {
@@ -119,11 +122,13 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
+        audioPrefs=audioPreferences(applicationContext)
+        val tone=ToneProcessor(AudioPreferences.read(audioPrefs))
         val factory = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
                 context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean
             ): AudioSink = DefaultAudioSink.Builder(context)
-                .setAudioProcessors(arrayOf(PulseProcessor()))
+                .setAudioProcessors(arrayOf(PulseProcessor(),tone))
                 .setEnableFloatOutput(false)
                 .setEnableAudioTrackPlaybackParams(false)
                 .build()
@@ -156,6 +161,15 @@ class PlaybackService : MediaSessionService() {
             .setAudioAttributes(AudioAttributes.DEFAULT, true)
             .setHandleAudioBecomingNoisy(true)
             .build()
+        fun applyAudioPreferences() {
+            val settings=AudioPreferences.read(audioPrefs)
+            tone.preferences=settings
+            player.skipSilenceEnabled=settings.skipSilence
+        }
+        applyAudioPreferences()
+        audioListener=android.content.SharedPreferences.OnSharedPreferenceChangeListener { _,_ ->
+            checkpointHandler.post { if(session!=null)applyAudioPreferences() }
+        }.also(audioPrefs::registerOnSharedPreferenceChangeListener)
         lastPlayback = LastPlaybackStore(applicationContext)
         // Restore the queue but do not prepare or autoplay on launch.
         lastPlayback.read()?.let { saved ->
@@ -242,6 +256,8 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         checkpointHandler.removeCallbacks(checkpoint)
+        audioListener?.let(audioPrefs::unregisterOnSharedPreferenceChangeListener)
+        audioListener=null
         session?.let { lastPlayback.save(it.player); it.player.release(); it.release() }
         session = null
         audioProvider?.close()
