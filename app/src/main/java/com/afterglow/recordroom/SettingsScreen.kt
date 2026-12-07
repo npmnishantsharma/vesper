@@ -17,7 +17,7 @@ import androidx.compose.ui.unit.sp
 @Composable
 internal fun SettingsScreen(
     m:RoomModel, scroll:ScrollState, topClearance:Dp,bottomClearance:Dp,
-    account:()->Unit,customize:()->Unit,playback:()->Unit,about:()->Unit,resetHome:()->Unit
+    account:()->Unit,customize:()->Unit,playback:()->Unit,about:()->Unit,resetHome:()->Unit,background:()->Unit
 ) {
     val options=m.homePreferences
     Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal=20.dp)
@@ -72,6 +72,8 @@ internal fun SettingsScreen(
             SettingsLink("Reset Home layout","Restore the default shelf order and visibility",resetHome)
         }
         SettingsGroup("Appearance & motion") {
+            SettingsLink("Background",m.backgroundPreferences.mode.label,background)
+            SettingsDivider()
             SettingsToggle("Motion-reactive fluid","Respond to the movement of your phone",m.motionBackground,m::updateMotionBackground)
             SettingsDivider()
             SettingsToggle("Auto-hide navigation","Hide the navigation after 5 seconds of inactivity while playing",

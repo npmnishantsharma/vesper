@@ -295,8 +295,8 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
             .onGloballyPositioned { feedOrigin = it.positionInRoot() }
             .then(if(lensEffect != null) Modifier.graphicsLayer { renderEffect = lensEffect } else Modifier)) {
             Box(Modifier.fillMaxSize()) {
-            InkFluidBackground(themeRecord,m.playing,m.youtubeAccountRevision,Modifier.fillMaxSize(),
-                motionEnabled=m.motionBackground,prepared=prepared)
+            AppBackground(themeRecord,m.playing,m.youtubeAccountRevision,prepared,m.backgroundPreferences,
+                motionEnabled=m.motionBackground,modifier=Modifier.fillMaxSize())
             AnimatedContent(targetState=m.screen,modifier=Modifier.fillMaxSize(),transitionSpec={
                 if (initialState==Screen.LOADING && targetState==Screen.ALBUM) {
                     fadeIn(tween(630)) togetherWith fadeOut(tween(420,delayMillis=80))
@@ -334,7 +334,8 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                                 Screen.SETTINGS -> SettingsScreen(m,settingsScroll,topClearance,chromeClearance,
                                     account={sheet="YouTube Music account"},
                                     customize={m.navigate(Screen.HOME);homeEditing=true},
-                                    playback={sheet="Playback settings"},about={sheet="About"},resetHome={confirmHomeReset=true})
+                                    playback={sheet="Playback settings"},about={sheet="About"},resetHome={confirmHomeReset=true},
+                                    background={sheet="Background"})
                             }
                         }
                     }
@@ -429,6 +430,10 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                     title="Clear listening history?",message="Remove your recent listening history from Afterglow on this device?",
                     confirmText="Clear",dismissText="Cancel",backdropBlurred=blurred,onBounds=bounds,
                     onDismiss={sheet=null},onConfirm={m.clearListeningHistory();sheet=null})
+                "sheet:Background" -> GlassBottomSheet("Background",blurred,bounds,{sheet=null},bottomAnimation) {
+                    BackgroundSettings(m.backgroundPreferences,prepared?.pigment,
+                        onApply={m.updateBackgroundPreferences(it);sheet=null})
+                }
                 "sheet:Library layout" -> GlassBottomSheet("Library layout",blurred,bounds,{sheet=null},bottomAnimation) {
                     LayoutChoiceContent(libraryLayoutTarget.label,m.libraryViews.choice(libraryLayoutTarget),
                         onChoose={choice->m.updateLibraryLayout(libraryLayoutTarget,choice);sheet=null},

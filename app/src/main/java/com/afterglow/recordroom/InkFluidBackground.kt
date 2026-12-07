@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -264,7 +265,11 @@ internal class InkFluid(private val w: Int = 80, private val h: Int = 144) {
         return true
     }
 
-    fun frame(): ImageBitmap = Bitmap.createBitmap(pixels(),w,h,Bitmap.Config.ARGB_8888).asImageBitmap()
+    fun frame(darkAmount:Float=0f): ImageBitmap {
+        val output=pixels()
+        if(darkAmount>.001f)for(i in output.indices)output[i]=darkLiquidColor(output[i],darkAmount)
+        return Bitmap.createBitmap(output,w,h,Bitmap.Config.ARGB_8888).asImageBitmap()
+    }
 }
 
 internal class PreparedFluid(val key: String,val scope: String,val pigment: FluidPigment, val seed: FloatArray, val fromArtwork:Boolean)
@@ -312,13 +317,16 @@ internal fun rememberPreparedFluid(record: Record?, revision: Long): PreparedFlu
 /** Mounted once above the navigation state machine. */
 @Composable
 internal fun InkFluidBackground(record: Record?, active: Boolean, revision: Long,
-    modifier: Modifier = Modifier, motionEnabled:Boolean=true, prepared:PreparedFluid?=null) {
+    modifier: Modifier = Modifier, motionEnabled:Boolean=true, prepared:PreparedFluid?=null,
+    darkAmount:Float=0f,renderingEnabled:Boolean=true) {
     val context=LocalContext.current.applicationContext
     val scope=remember(revision) { playbackScope(context) }
     val key=fluidArtworkKey(record,revision)
     val currentPigment by rememberUpdatedState(prepared?.takeIf { it.scope==scope })
     val requestedKey by rememberUpdatedState(key)
     val playing by rememberUpdatedState(active)
+    val currentDark by rememberUpdatedState(darkAmount)
+    val rendering by rememberUpdatedState(renderingEnabled)
     var frame by remember(scope) { mutableStateOf<ImageBitmap?>(null) }
     val motionScale = androidx.compose.ui.platform.LocalContext.current.resources.configuration
     // Respect the system animator duration setting. At zero use a stationary image.
@@ -326,7 +334,7 @@ internal fun InkFluidBackground(record: Record?, active: Boolean, revision: Long
         runCatching { android.provider.Settings.Global.getFloat(context.contentResolver,
             android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,1f)==0f }.getOrDefault(false)
     }
-    val deviceMotion = rememberFluidMotion(motionEnabled && !reduced && record != null)
+    val deviceMotion = rememberFluidMotion(renderingEnabled && motionEnabled && !reduced && record != null)
     val checkpointStore=remember(context) { FluidCheckpointStore(context) }
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     val saves=remember(scope) { Channel<FluidSave>(Channel.CONFLATED) }
@@ -366,6 +374,7 @@ internal fun InkFluidBackground(record: Record?, active: Boolean, revision: Long
         var lastSaved=0L
         var transitioning=false
         var previous: PreparedFluid? = null
+        var previousDark=-1f
         var appliedKey: String?=null
         val initialKey=requestedKey
         val restored=initialKey?.let { withContext(Dispatchers.IO) { checkpointStore.read(scope,it) } }
@@ -375,20 +384,25 @@ internal fun InkFluidBackground(record: Record?, active: Boolean, revision: Long
                     engine.restore(restored)
                     liveKey.set(initialKey)
                     if(reduced) engine.finishTransition()
-                    engine.frame()
+                    engine.frame(currentDark)
                 }
             }
             transitioning=engine.transitioning
             appliedKey=initialKey
         }
         while(true) {
+            if(!resumed || !rendering) {
+                last=0L
+                snapshotFlow { resumed && rendering }.first { it }
+            }
             val now=withFrameNanos { it }
-            if(!resumed) { last=0L; continue }
+            if(!resumed || !rendering) { last=0L; continue }
             val next=currentPigment
             if(next==null && appliedKey==null && !transitioning) { last=0L; continue }
             if(last!=0L && now-last<40_000_000L) continue
             // A restored field stays visible while the matching artwork palette is being read.
-            if(previous===next && (reduced || (next==null && appliedKey==null && !transitioning)) && last!=0L) continue
+            val tone=currentDark
+            if(previous===next && previousDark==tone && (reduced || (next==null && appliedKey==null && !transitioning)) && last!=0L) continue
             val dt=if(last==0L) .04f else ((now-last)/1e9f).coerceIn(.001f,.075f)
             last=now
             val beat=if(playing) max(AudioPulse.beat,AudioPulse.bass*.35f) else 0f
@@ -415,13 +429,15 @@ internal fun InkFluidBackground(record: Record?, active: Boolean, revision: Long
                     }
                     lastSaved=now
                 }
-                engine.frame().also { transitioning=engine.transitioning }
+                engine.frame(tone).also { transitioning=engine.transitioning }
                 }
             }
             previous=next
+            previousDark=tone
         }
     }
-    Box(modifier.background(Brush.verticalGradient(listOf(Color(0xff30242e),Color(0xff19151e),Color.Black)))) {
+    Box(modifier.background(Brush.verticalGradient(listOf(Color(0xff30242e),Color(0xff19151e),Color.Black)
+        .map { Color(darkLiquidColor(it.toArgb(),darkAmount)) }))) {
         Canvas(Modifier.fillMaxSize().blur(5.dp)) {
             frame?.let { drawImage(it,dstSize=IntSize(size.width.toInt().coerceAtLeast(1),size.height.toInt().coerceAtLeast(1)),
                 filterQuality=FilterQuality.Medium) }

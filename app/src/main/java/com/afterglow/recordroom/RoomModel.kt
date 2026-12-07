@@ -796,6 +796,12 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         homePreferences=value
         homePrefs.edit().putString("settings",value.encode()).apply()
     }
+    internal var backgroundPreferences by mutableStateOf(BackgroundPreferences.decode(
+        prefs.getString("background_preferences",null))); private set
+    internal fun updateBackgroundPreferences(value:BackgroundPreferences) {
+        backgroundPreferences=value
+        prefs.edit().putString("background_preferences",value.encode()).apply()
+    }
     var motionBackground by mutableStateOf(prefs.getBoolean("motion_background",true)); private set
     fun updateMotionBackground(value:Boolean) {
         motionBackground=value
