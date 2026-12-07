@@ -5,6 +5,9 @@ import `in`.nishantapps.vesper.core.model.*
 import `in`.nishantapps.vesper.core.state.*
 import `in`.nishantapps.vesper.data.home.*
 import `in`.nishantapps.vesper.playback.*
+import `in`.nishantapps.vesper.playback.audio.EqPreset
+import `in`.nishantapps.vesper.playback.audio.HapticsVisibility
+import `in`.nishantapps.vesper.playback.audio.musicVibrator
 import `in`.nishantapps.vesper.ui.account.*
 import `in`.nishantapps.vesper.ui.album.*
 import `in`.nishantapps.vesper.ui.components.*
@@ -89,6 +92,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        HapticsVisibility.setForeground(true)
+    }
+    override fun onPause() {
+        HapticsVisibility.setForeground(false)
+        super.onPause()
+    }
+
     private fun hideStatusBar() {
         WindowCompat.getInsetsController(window, window.decorView).apply {
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -142,6 +154,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
     val chooseCover:(Record)->Unit={ coverFor=it;cover.launch(arrayOf("image/*")) }
     var sheet by remember { mutableStateOf<String?>(null) }
     var playlistSong by remember { mutableStateOf<SongMenuTarget?>(null) }
+    var playlistSort by remember(m.selected?.id) { mutableStateOf(PlaylistSort.MANUAL) }
     var libraryLayoutTarget by remember { mutableStateOf(LibraryLayoutTarget.ALL) }
     var confirmHomeReset by remember { mutableStateOf(false) }
     var showAccountLogin by remember { mutableStateOf(false) }
@@ -159,6 +172,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
     val searchScroll = rememberLazyListState()
     val libraryScroll = rememberLazyListState()
     val settingsScroll = rememberScrollState()
+    val playbackOptionsScroll = rememberScrollState()
     val browseScroll = rememberLazyListState()
     val miniRecord = m.currentRecord?.takeIf { !it.isDemo && it.tracks.getOrNull(m.trackIndex) != null }
     // Only reserve room at the end of scrollable content, never shrink its viewport.
@@ -176,7 +190,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
         if(m.songMenu!=null) m.closeSongMenu() else if(confirmHomeReset) confirmHomeReset=false else if(sheet!=null) sheet=null else if(homePicker) homePicker=false else if(homeEditing) homeEditing=false else m.back()
     }
     val showChrome=m.screen in listOf(Screen.HOME,Screen.SEARCH,Screen.LIBRARY,Screen.BROWSE,Screen.SETTINGS)
-    val bottomModalOpen = sheet!=null || m.songMenu!=null || showAccountLogin
+    val bottomModalOpen = sheet!=null || m.songMenu!=null || showAccountLogin || confirmHomeReset || homePicker || homeMenu!=null
     val searchKeyboardVisible=m.screen==Screen.SEARCH && WindowInsets.ime.getBottom(LocalDensity.current)>0
     val showMini = !editingHome && !bottomModalOpen && !searchKeyboardVisible && miniRecord != null && (showChrome || m.screen == Screen.ALBUM)
     val miniVisibility=remember { MutableTransitionState(showMini) }
@@ -288,6 +302,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
             "widgets" -> homePicker=false
             "layout" -> homeMenu=null
             "song-menu" -> m.closeSongMenu()
+            "sheet:Equalizer preset" -> sheet="Playback settings"
             else -> sheet=null
         }
     }
@@ -369,7 +384,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                                 Screen.LOADING -> LoadingScreen(m,artHandoff)
                                 Screen.ALBUM -> {
                                     val r=m.selected
-                                    if(r?.isNativePlaylist==true)NativePlaylistScreen(m,r,{sheet=it},if(miniRecord!=null)78.dp else 0.dp)
+                                    if(r?.isNativePlaylist==true)NativePlaylistScreen(m,r,{sheet=it},if(miniRecord!=null)78.dp else 0.dp,playlistSort)
                                     else AlbumScreen(m,chooseCover,{ sheet=it },if(miniRecord != null) 78.dp else 0.dp)
                                 }
                                 Screen.PLAYER -> PlayerScreen(m,chooseCover,{sheet=it})
@@ -445,42 +460,40 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
             val bottomAnimation=Modifier.animateEnterExit(
                 enter=slideInVertically(tween(330,easing=FastOutSlowInEasing)){it},
                 exit=slideOutVertically(tween(250,easing=FastOutSlowInEasing)){it})
-            when(shownPopup) {
-                "reset" -> GlassConfirmDialog(
+            VesperSheet(shownPopup ?: "sheet:Options",blurred,bounds,::dismissPopup,bottomAnimation,
+                dismissible=shownPopup!="login") { popup ->
+            when(popup) {
+                "reset" -> GlassConfirmContent(
                     title="Reset Home layout?",
                     message="This restores default layouts and hidden shelves. Your saved music and account are unchanged.",
                     confirmText="Reset",dismissText="Cancel",
-                    backdropBlurred=blurred,onBounds=bounds,
                     onDismiss={confirmHomeReset=false},
                     onConfirm={m.updateHomePreferences(HomePreferences());confirmHomeReset=false})
-                "widgets" -> GlassBottomSheet("Add widgets",blurred,bounds,{homePicker=false},bottomAnimation) {
+                "widgets" -> {
                     HomeWidgetPickerContent(m){homePicker=false}
                 }
                 "layout" -> (homeMenu ?: lastMenu)?.let { menu ->
                     homeSections(m).firstOrNull { it.homeKey()==menu.key }?.let { section ->
-                        GlassModalSurface("Choose layout",GlassPlacement.ANCHORED,blurred,bounds,
-                            {homeMenu=null},anchor=menu.point) {
-                            HomeLayoutPopupContent(m,section){homeMenu=null}
-                        }
+                        HomeLayoutPopupContent(m,section){homeMenu=null}
                     }
                 }
-                "login" -> if(showAccountLogin) YouTubeLoginScreen(m,blurred,bounds) {
+                "login" -> YouTubeLoginScreen(m) {
                     if (!m.youtubeAccountConnected) m.cancelYoutubeLogin()
                     showAccountLogin=false
                 }
                 "song-menu" -> (m.songMenu ?: lastSong)?.let { target ->
-                    GlassBottomSheet("Song options",blurred,bounds,m::closeSongMenu,bottomAnimation) {
+                    Box(Modifier.fillMaxWidth()) {
                         SongMenuContent(m,target,m::closeSongMenu,
                             if(m.screen==Screen.PLAYER) ({ m.closeSongMenu();sheet="Player options" }) else null,
                             onPlaylist={playlistSong=it;m.closeSongMenu();sheet="Add to playlist"})
                     }
                 }
                 "sheet:Add to playlist" -> playlistSong?.let { target ->
-                    GlassBottomSheet("Add to playlist",blurred,bounds,{sheet=null},bottomAnimation) {
+                    Box(Modifier.fillMaxWidth()) {
                         AddToPlaylistContent(m,target,onNew={sheet="New playlist"},onDone={sheet=null})
                     }
                 }
-                "sheet:New playlist" -> GlassBottomSheet("New playlist",blurred,bounds,{sheet=null},bottomAnimation) {
+                "sheet:New playlist" -> Box(Modifier.fillMaxWidth()) {
                     PlaylistEditor(m,song=playlistSong,onDone={id->
                         sheet=null
                         if(playlistSong==null)m.nativePlaylistRecords.firstOrNull { it.id==id }?.let(m::open)
@@ -488,12 +501,12 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                     },onCancel={sheet=null;playlistSong=null})
                 }
                 "sheet:Playlist songs" -> m.selected?.takeIf { it.isNativePlaylist }?.let { r ->
-                    GlassBottomSheet("Add songs",blurred,bounds,{sheet=null},bottomAnimation,flushBottom=true) {
+                    Box(Modifier.fillMaxWidth()) {
                         QueueSongPicker(m,true,{sheet=null},playlistId=r.id)
                     }
                 }
                 "sheet:Playlist options" -> m.selected?.takeIf { it.isNativePlaylist }?.let { r ->
-                    GlassBottomSheet("Playlist options",blurred,bounds,{sheet=null},bottomAnimation) {
+                    Box(Modifier.fillMaxWidth()) {
                         PlaylistOptions(r,{sheet="Edit playlist"},{sheet=null;chooseCover(r)},{sheet="Delete playlist"},
                             onExport={sheet="Export playlist"},
                             onSync=if(m.canRefreshPlaylist(r.id))({sheet=null;m.refreshLinkedPlaylist(r.id)}) else null,
@@ -501,7 +514,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                     }
                 }
                 "sheet:Export playlist" -> m.selected?.takeIf { it.isNativePlaylist }?.let { r ->
-                    GlassBottomSheet("Export playlist",blurred,bounds,{sheet=null},bottomAnimation) {
+                    Box(Modifier.fillMaxWidth()) {
                         Column(Modifier.fillMaxWidth().padding(horizontal=22.dp).padding(bottom=22.dp),
                             verticalArrangement=Arrangement.spacedBy(8.dp)) {
                             Headline("Export playlist",28)
@@ -513,7 +526,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                         }
                     }
                 }
-                "sheet:Sync playlists" -> GlassBottomSheet("Sync playlists",blurred,bounds,{sheet=null},bottomAnimation) {
+                "sheet:Sync playlists" -> Box(Modifier.fillMaxWidth()) {
                     val scope=rememberCoroutineScope()
                     Column(Modifier.fillMaxWidth().heightIn(max=440.dp).padding(horizontal=22.dp).padding(bottom=22.dp)) {
                         Headline("YouTube Music playlists",26)
@@ -537,38 +550,51 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                     }
                 }
                 "sheet:Edit playlist" -> m.nativePlaylists.firstOrNull { it.id==m.selected?.id }?.let { p ->
-                    GlassBottomSheet("Edit playlist",blurred,bounds,{sheet=null},bottomAnimation) {
+                    Box(Modifier.fillMaxWidth()) {
                         PlaylistEditor(m,existing=p,onDone={sheet=null},onCancel={sheet=null})
                     }
                 }
                 "sheet:Delete playlist" -> m.selected?.takeIf { it.isNativePlaylist }?.let { r ->
-                    GlassConfirmDialog(title="Delete playlist?",message="Delete ${r.title}? Your songs and current queue will not be deleted.",
-                        confirmText="Delete",dismissText="Cancel",backdropBlurred=blurred,onBounds=bounds,
+                    GlassConfirmContent(title="Delete playlist?",message="Delete ${r.title}? Your songs and current queue will not be deleted.",
+                        confirmText="Delete",dismissText="Cancel",
                         onDismiss={sheet=null},onConfirm={sheet=null;m.deletePlaylist(r.id)})
                 }
-                "sheet:Queue" -> GlassBottomSheet("Queue",blurred,bounds,{sheet=null},bottomAnimation,flushBottom=true) {
+                "sheet:Queue" -> Box(Modifier.fillMaxWidth()) {
                     EditableQueue(m)
                 }
-                "sheet:Clear listening history" -> GlassConfirmDialog(
+                "sheet:Clear listening history" -> GlassConfirmContent(
                     title="Clear listening history?",message="Remove your recent listening history from Vesper on this device?",
-                    confirmText="Clear",dismissText="Cancel",backdropBlurred=blurred,onBounds=bounds,
+                    confirmText="Clear",dismissText="Cancel",
                     onDismiss={sheet=null},onConfirm={m.clearListeningHistory();sheet=null})
-                "sheet:Background" -> GlassBottomSheet("Background",blurred,bounds,{sheet=null},bottomAnimation) {
+                "sheet:Equalizer preset" -> SheetChoices("Equalizer preset",
+                    EqPreset.entries.filter { it!=EqPreset.CUSTOM }.map { it.label },
+                    m.soundSettings.preset.label, onChoose={label ->
+                        EqPreset.entries.firstOrNull { it.label==label }?.let { preset ->
+                            m.updateSoundSettings(m.soundSettings.copy(preset=preset,bands=preset.bands))
+                        }
+                        sheet="Playback settings"
+                    })
+                "sheet:Playlist sort" -> SheetChoices("Sort playlist",
+                    PlaylistSort.entries.map { it.label },playlistSort.label,onChoose={label ->
+                        PlaylistSort.entries.firstOrNull { it.label==label }?.let { playlistSort=it }
+                        sheet=null
+                    })
+                "sheet:Background" -> Box(Modifier.fillMaxWidth()) {
                     BackgroundSettings(m.backgroundPreferences,prepared?.pigment,
                         onApply={m.updateBackgroundPreferences(it);sheet=null})
                 }
-                "sheet:Library layout" -> GlassBottomSheet("Library layout",blurred,bounds,{sheet=null},bottomAnimation) {
+                "sheet:Library layout" -> Box(Modifier.fillMaxWidth()) {
                     LayoutChoiceContent(libraryLayoutTarget.label,m.libraryViews.choice(libraryLayoutTarget),
                         onChoose={choice->m.updateLibraryLayout(libraryLayoutTarget,choice);sheet=null},
                         description=if(libraryLayoutTarget==LibraryLayoutTarget.ALL)
                             "Choose a layout for all sections except dated History" else "Choose a layout for this section")
                 }
-                else -> if(shownPopup?.startsWith("sheet:")==true) {
-                    val name=shownPopup.removePrefix("sheet:")
+                else -> if(popup.startsWith("sheet:")) {
+                    val name=popup.removePrefix("sheet:")
                     val r=if(m.screen==Screen.PLAYER)m.currentRecord?.let { q -> q.tracks.getOrNull(m.trackIndex)?.let { t -> q.forQueueTrack(t) } } ?:m.selected else m.selected
-                    GlassBottomSheet(name,blurred,bounds,{sheet=null},bottomAnimation) {
+                    Box(Modifier.fillMaxWidth()) {
                         key(name) {
-                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=22.dp).padding(bottom=28.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.fillMaxWidth().verticalScroll(if(name=="Playback settings")playbackOptionsScroll else rememberScrollState()).padding(horizontal=22.dp).padding(bottom=28.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                     Headline(name,28)
                     when(name) {
                         "YouTube Music account" -> {
@@ -594,6 +620,19 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                         "Player options" -> {
                             Text(r?.title.orEmpty(),color=Ink,maxLines=1,overflow=TextOverflow.Ellipsis)
                             TextButton(onClick={sheet="Playback settings"}) { Text("Playback settings") }
+                            HorizontalDivider(color=Ink.copy(alpha=.08f))
+                            val supported=remember(context){musicVibrator(context)!=null}
+                            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f).padding(end=12.dp)) {
+                                    Text("Music haptics",color=Ink,fontSize=15.sp)
+                                    Text("Experimental",color=Accent,fontSize=11.sp)
+                                    Text(if(supported)"Short vibrations follow bass transients while Vesper is open. Uses extra battery."
+                                        else "This device has no supported vibration motor.",color=Muted,fontSize=12.sp)
+                                }
+                                if(supported)LiquidGlassSwitch(checked=m.soundSettings.musicHaptics,
+                                    onCheckedChange={m.updateSoundSettings(m.soundSettings.copy(musicHaptics=it))})
+                                else Switch(checked=false,onCheckedChange=null,enabled=false)
+                            }
                             if(r?.remoteKind!=null) {
                                 TextButton(onClick={sheet="YouTube Music account"}) { Text("YouTube Music account") }
                                 if(m.remoteRelatedRecords.isNotEmpty()) TextButton(onClick={sheet="Related music"}) { Text("Related music") }
@@ -605,7 +644,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                                 RecordRow(item,item.artist,{sheet=null;m.open(item)})
                             }
                         }
-                        "Playback settings" -> PlaybackOptions(m)
+                        "Playback settings" -> PlaybackOptions(m,onChoosePreset={sheet="Equalizer preset"})
                         "Saved records" -> {
                             val saved=m.records.filter { it.id in m.liked }
                             if(saved.isEmpty()) Text("No saved records yet.",color=Muted)
@@ -637,6 +676,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                     }
                 }
             }
+        }
         }
         // Registered after child screen handlers: a modal always owns the Back action.
         BackHandler(modalLens) { dismissPopup() }

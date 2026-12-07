@@ -21,14 +21,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private enum class PlaylistSort(val label:String) { MANUAL("Custom order"), TITLE("Title"), ARTIST("Artist") }
+internal enum class PlaylistSort(val label:String) { MANUAL("Custom order"), TITLE("Title"), ARTIST("Artist") }
 
 @Composable
-internal fun NativePlaylistScreen(m:RoomModel,record:Record,more:(String)->Unit,bottomClearance:Dp) {
+internal fun NativePlaylistScreen(m:RoomModel,record:Record,more:(String)->Unit,bottomClearance:Dp,sort:PlaylistSort) {
     val p=m.nativePlaylists.firstOrNull { it.id==record.id } ?: return
     var query by remember(record.id) { mutableStateOf("") }
-    var sort by remember(record.id) { mutableStateOf(PlaylistSort.MANUAL) }
-    var sortMenu by remember { mutableStateOf(false) }
     val visible=remember(record.tracks,query,sort) {
         val tracks=record.tracks.filter { t -> query.isBlank() ||
             t.title.contains(query.trim(),true) || t.artist.orEmpty().contains(query.trim(),true) }
@@ -70,14 +68,7 @@ internal fun NativePlaylistScreen(m:RoomModel,record:Record,more:(String)->Unit,
             trailingIcon={if(query.isNotEmpty())IconButton(onClick={query=""}){Icon(RecordIcons.Close,"Clear search")}})
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
             Text(if(sort==PlaylistSort.MANUAL && query.isBlank())"Drag to reorder · Hold for options" else "${visible.size} songs",Modifier.weight(1f),color=Muted,fontSize=11.sp)
-            Box {
-                TextButton(onClick={sortMenu=true}){Text(sort.label,color=Ink)}
-                DropdownMenu(expanded=sortMenu,onDismissRequest={sortMenu=false}) {
-                    PlaylistSort.entries.forEach { option ->
-                        DropdownMenuItem(text={Text(option.label)},onClick={sort=option;sortMenu=false})
-                    }
-                }
-            }
+            TextButton(onClick={more("Playlist sort")}) { Text(sort.label,color=Ink) }
         }
         if(visible.isEmpty())Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center) {
             Text(if(record.tracks.isEmpty())"Add some songs to get started." else "No matching songs.",color=Muted)

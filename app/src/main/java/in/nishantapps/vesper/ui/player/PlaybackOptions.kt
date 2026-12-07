@@ -14,9 +14,8 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 
 @Composable
-internal fun PlaybackOptions(m: RoomModel) {
+internal fun PlaybackOptions(m: RoomModel,onChoosePreset:()->Unit) {
     val audio=m.soundSettings
-    var choosePreset by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(9.dp)) {
         Text("Streaming quality",color=Ink,fontSize=17.sp,fontWeight=FontWeight.Medium)
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
@@ -33,16 +32,7 @@ internal fun PlaybackOptions(m: RoomModel) {
         if(audio.equalizer) {
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                 Text("Preset",Modifier.weight(1f),color=Muted)
-                Box {
-                    TextButton(onClick={choosePreset=true}) { Text(audio.preset.label) }
-                    DropdownMenu(expanded=choosePreset,onDismissRequest={choosePreset=false}) {
-                        EqPreset.entries.filter{it!=EqPreset.CUSTOM}.forEach { p ->
-                            DropdownMenuItem(text={Text(p.label)},onClick={
-                                m.updateSoundSettings(audio.copy(preset=p,bands=p.bands));choosePreset=false
-                            })
-                        }
-                    }
-                }
+                TextButton(onClick=onChoosePreset) { Text(audio.preset.label) }
             }
             eqFrequencies.forEachIndexed { i,hz ->
                 val gain=audio.bands.getOrElse(i){0}

@@ -36,6 +36,7 @@ object AudioPulse {
     @Volatile var energy: Float = 0f
     @Volatile var bass: Float = 0f
     @Volatile var beat: Float = 0f
+    @Volatile internal var hapticBeat:MusicBeat?=null
 }
 
 @UnstableApi
@@ -43,6 +44,7 @@ internal class PulseProcessor : BaseAudioProcessor() {
     private var low = 0f
     private var baseline = .02f
     private var envelope = 0f
+    private var transientActive=false
     private var scratch: ByteBuffer = ByteBuffer.allocate(0)
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
@@ -82,6 +84,13 @@ internal class PulseProcessor : BaseAudioProcessor() {
             val b = (bassTotal / n).toFloat()
             baseline = baseline * .96f + b * .04f
             val hit = ((b - baseline * 1.18f) * 30f).coerceIn(0f, 1f)
+            // Hysteresis emits a new event only for a transient, not for
+            // every buffer during a sustained bass note.
+            if(hit<.24f)transientActive=false
+            if(hit>=.42f && !transientActive) {
+                transientActive=true
+                AudioPulse.hapticBeat=MusicBeat(android.os.SystemClock.elapsedRealtime(),hit)
+            }
             envelope = maxOf(hit, envelope * .86f)
             AudioPulse.energy = (rms * 3.8f).coerceIn(0f, 1f)
             AudioPulse.bass = (b * 7f).coerceIn(0f, 1f)
@@ -97,6 +106,8 @@ internal class PulseProcessor : BaseAudioProcessor() {
         AudioPulse.energy = 0f
         AudioPulse.bass = 0f
         AudioPulse.beat = 0f
+        AudioPulse.hapticBeat=null
+        transientActive=false
     }
 
     override fun onReset() {
@@ -109,6 +120,7 @@ internal class PulseProcessor : BaseAudioProcessor() {
 class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
     private var audioProvider: DirectAudioProvider? = null
+    private var musicHaptics:MusicHapticsController?=null
     private lateinit var lastPlayback: LastPlaybackStore
     private lateinit var audioPrefs:android.content.SharedPreferences
     private var audioListener:android.content.SharedPreferences.OnSharedPreferenceChangeListener?=null
@@ -161,10 +173,13 @@ class PlaybackService : MediaSessionService() {
             .setAudioAttributes(AudioAttributes.DEFAULT, true)
             .setHandleAudioBecomingNoisy(true)
             .build()
+        val haptics=MusicHapticsController(applicationContext,{AudioPulse.hapticBeat},{player.isPlaying})
+        musicHaptics=haptics
         fun applyAudioPreferences() {
             val settings=AudioPreferences.read(audioPrefs)
             tone.preferences=settings
             player.skipSilenceEnabled=settings.skipSilence
+            haptics.setEnabled(settings.musicHaptics)
         }
         applyAudioPreferences()
         audioListener=android.content.SharedPreferences.OnSharedPreferenceChangeListener { _,_ ->
@@ -185,6 +200,9 @@ class PlaybackService : MediaSessionService() {
             private var recordedItem: androidx.media3.common.MediaItem? = null
             private var recordedIndex = -1
             override fun onEvents(player: androidx.media3.common.Player, events: androidx.media3.common.Player.Events) {
+                if(events.contains(androidx.media3.common.Player.EVENT_POSITION_DISCONTINUITY) ||
+                    events.contains(androidx.media3.common.Player.EVENT_MEDIA_ITEM_TRANSITION))haptics.reset()
+                else haptics.refresh()
                 if(player.currentMediaItem!=recordedItem || player.currentMediaItemIndex!=recordedIndex) {
                     recordedItem=null
                     recordedIndex=-1
@@ -258,6 +276,7 @@ class PlaybackService : MediaSessionService() {
         checkpointHandler.removeCallbacks(checkpoint)
         audioListener?.let(audioPrefs::unregisterOnSharedPreferenceChangeListener)
         audioListener=null
+        musicHaptics?.close();musicHaptics=null
         session?.let { lastPlayback.save(it.player); it.player.release(); it.release() }
         session = null
         audioProvider?.close()

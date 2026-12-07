@@ -23,7 +23,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.draw.clip
 
 private val loginHosts = setOf(
@@ -73,7 +72,7 @@ private fun visibleBlockedDestination(uri: Uri): String {
 }
 
 @Composable
-internal fun YouTubeLoginScreen(model: RoomModel, backdropBlurred:Boolean,onBounds:(Rect)->Unit,onClose: () -> Unit) {
+internal fun YouTubeLoginScreen(model: RoomModel,onClose: () -> Unit) {
     var host by remember { mutableStateOf("accounts.google.com") }
     var onMusicPage by remember { mutableStateOf(false) }
     var navigationError by remember { mutableStateOf<String?>(null) }
@@ -81,8 +80,6 @@ internal fun YouTubeLoginScreen(model: RoomModel, backdropBlurred:Boolean,onBoun
     var capturingSession by remember { mutableStateOf(false) }
     LaunchedEffect(model.youtubeAccountConnected) { if (model.youtubeAccountConnected) onClose() }
 
-    GlassModalSurface("Connect YouTube Music",GlassPlacement.FULL,backdropBlurred,onBounds,
-        {if(!model.youtubeAccountBusy)onClose()},dismissOutside=false) {
         Column(
             Modifier.fillMaxSize()
                 .padding(horizontal = 16.dp, vertical = 10.dp),
@@ -209,5 +206,4 @@ internal fun YouTubeLoginScreen(model: RoomModel, backdropBlurred:Boolean,onBoun
                 else "If Google rejects embedded sign-in, close this window. Vesper does not override Google's verification.",
                 color = Muted, fontSize = 11.sp)
         }
-    }
 }
