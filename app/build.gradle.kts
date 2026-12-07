@@ -3,10 +3,10 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 android {
-    namespace = "com.afterglow.recordroom"
+    namespace = "in.nishantapps.vesper"
     compileSdk = 37
     defaultConfig {
-        applicationId = "com.afterglow.recordroom"
+        applicationId = "in.nishantapps.vesper"
         minSdk = 26
         targetSdk = 35
         versionCode = 1

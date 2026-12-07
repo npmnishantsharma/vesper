@@ -19,7 +19,7 @@ class ServerTest(unittest.TestCase):
         self.thread.start()
         self.url = f"http://127.0.0.1:{self.server.server_port}/v1/errors"
         self.event = {"id": str(uuid.uuid4()), "component": "playback", "operation": "player_error",
-            "error_type": "PlaybackException", "frames": ["com.afterglow.recordroom.PlaybackService.onCreate:99"],
+            "error_type": "PlaybackException", "frames": ["in.nishantapps.vesper.playback.PlaybackService.onCreate:99"],
             "android_sdk": 35, "app_version": "0.1.0", "code": 2004}
 
     def tearDown(self):

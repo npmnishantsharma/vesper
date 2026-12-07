@@ -1,4 +1,4 @@
-"""Afterglow development diagnostics. No third-party dependencies."""
+"""Vesper development diagnostics. No third-party dependencies."""
 import argparse
 from contextlib import closing
 import json
@@ -14,7 +14,7 @@ MAX_BODY = 8192
 MAX_ROWS = 5000
 COMPONENTS = {"playback", "artwork", "catalog", "account", "library", "app"}
 TOKEN = re.compile(r"[A-Za-z0-9_.$<>-]{1,120}")
-FRAME = re.compile(r"com\.afterglow\.recordroom\.[A-Za-z0-9_.$<>-]{1,180}:\d{1,6}")
+FRAME = re.compile(r"in\.nishantapps\.vesper\.[A-Za-z0-9_.$<>-]{1,180}:\d{1,6}")
 REQUIRED = {"id", "component", "operation", "error_type", "frames", "android_sdk", "app_version"}
 OPTIONAL = {"code"}
 
@@ -184,7 +184,7 @@ def main():
                 print(json.dumps({"received_at": received, **json.loads(payload)}, indent=2))
             return
     with ThreadingHTTPServer(("127.0.0.1", args.port), handler_for(args.db)) as server:
-        print(f"Afterglow dashboard: http://127.0.0.1:{args.port}/", flush=True)
+        print(f"Vesper dashboard: http://127.0.0.1:{args.port}/", flush=True)
         print(f"Error receiver: http://127.0.0.1:{args.port}/v1/errors", flush=True)
         print(f"Database: {args.db}", flush=True)
         try:

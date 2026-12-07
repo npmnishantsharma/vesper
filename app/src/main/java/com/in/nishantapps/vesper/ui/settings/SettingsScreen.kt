@@ -1,0 +1,141 @@
+package `in`.nishantapps.vesper.ui.settings
+
+import `in`.nishantapps.vesper.BuildConfig
+import `in`.nishantapps.vesper.core.model.*
+import `in`.nishantapps.vesper.core.state.*
+import `in`.nishantapps.vesper.ui.components.*
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+@Composable
+internal fun SettingsScreen(
+    m:RoomModel, scroll:ScrollState, topClearance:Dp,bottomClearance:Dp,
+    account:()->Unit,customize:()->Unit,playback:()->Unit,about:()->Unit,resetHome:()->Unit,background:()->Unit
+) {
+    val options=m.homePreferences
+    Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal=20.dp)
+        .padding(top=topClearance+8.dp,bottom=bottomClearance+24.dp),
+        verticalArrangement=Arrangement.spacedBy(20.dp)) {
+        Headline("Settings",38)
+        SettingsGroup("Account") {
+            val info=m.youtubeAccountInfo
+            Row(Modifier.fillMaxWidth().padding(14.dp),verticalAlignment=Alignment.CenterVertically) {
+                Box(Modifier.size(52.dp).glass(26),contentAlignment=Alignment.Center) {
+                    ProviderIcon(Source.YOUTUBE,Modifier.size(27.dp))
+                }
+                Column(Modifier.weight(1f).padding(start=12.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
+                    Text(if(m.youtubeAccountConnected) info?.name ?: m.youtubeAccountName ?: "YouTube Music"
+                        else "YouTube Music",color=Ink,fontSize=17.sp,fontWeight=FontWeight.Medium,
+                        maxLines=1,overflow=TextOverflow.Ellipsis)
+                    if(m.youtubeAccountConnected) {
+                        info?.email?.takeIf { it.isNotBlank() }?.let {
+                            Text(it,color=Muted,fontSize=12.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+                        }
+                        info?.channelHandle?.takeIf { it.isNotBlank() }?.let {
+                            Text(it,color=Muted,fontSize=12.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                        }
+                    }
+                    Text(when {
+                        m.youtubeAccountBusy -> "Checking account…"
+                        m.youtubeAccountConnected -> "Connected"
+                        m.youtubeAccountSaved -> "Saved account · reconnect if needed"
+                        else -> "Not connected"
+                    },color=if(m.youtubeAccountConnected)Accent else Muted,fontSize=12.sp)
+                }
+            }
+            SettingsDivider()
+            SettingsLink(if(m.youtubeAccountSaved || m.youtubeAccountConnected)"Manage account" else "Sign in",
+                "YouTube Music",account)
+        }
+        SettingsGroup("Home customization") {
+            SettingsLink("Customize Home","Reorder shelves, change layouts and manage widgets",customize)
+            SettingsDivider()
+            SettingsToggle("Compact cards","Fit more artwork on screen",options.compact) {
+                m.updateHomePreferences(m.homePreferences.copy(compact=it))
+            }
+            SettingsDivider()
+            SettingsToggle("Artist names and subtitles","Show secondary text on Home",options.showSubtitles) {
+                m.updateHomePreferences(m.homePreferences.copy(showSubtitles=it))
+            }
+            SettingsDivider()
+            SettingsToggle("Play buttons","Show quick playback controls on cards",options.showPlayButtons) {
+                m.updateHomePreferences(m.homePreferences.copy(showPlayButtons=it))
+            }
+            SettingsDivider()
+            SettingsLink("Reset Home layout","Restore the default shelf order and visibility",resetHome)
+        }
+        SettingsGroup("Appearance & motion") {
+            SettingsLink("Background",m.backgroundPreferences.mode.label,background)
+            SettingsDivider()
+            SettingsToggle("Motion-reactive fluid","Respond to the movement of your phone",m.motionBackground,m::updateMotionBackground)
+            SettingsDivider()
+            SettingsToggle("Auto-hide navigation","Hide the navigation after 5 seconds of inactivity while playing",
+                m.hideIdleNavigation,m::updateHideIdleNavigation)
+        }
+        SettingsGroup("Playback") {
+            SettingsLink("Playback settings","Speed, pitch and sleep timer",playback)
+        }
+        SettingsGroup("Library") {
+            Row(Modifier.fillMaxWidth().padding(16.dp),horizontalArrangement=Arrangement.SpaceBetween) {
+                Text("Saved records",color=Ink);Text(m.liked.size.toString(),color=Muted)
+            }
+            SettingsDivider()
+            Row(Modifier.fillMaxWidth().padding(16.dp),horizontalArrangement=Arrangement.SpaceBetween) {
+                Text("Imported songs",color=Ink);Text(m.localRecords.sumOf { it.tracks.size }.toString(),color=Muted)
+            }
+        }
+        SettingsGroup("About") {
+            SettingsLink("Vesper","Version "+BuildConfig.VERSION_NAME,about)
+        }
+    }
+
+}
+
+@Composable
+private fun SettingsGroup(title:String,content:@Composable ColumnScope.()->Unit) {
+    Column(verticalArrangement=Arrangement.spacedBy(9.dp)) {
+        Text(title,Modifier.padding(start=4.dp),color=Ink,fontSize=18.sp,fontWeight=FontWeight.Medium)
+        Column(Modifier.fillMaxWidth().glass(22),content=content)
+    }
+}
+
+@Composable
+private fun SettingsDivider() {
+    HorizontalDivider(Modifier.padding(horizontal=14.dp),color=Ink.copy(alpha=.08f))
+}
+
+@Composable
+private fun SettingsLink(title:String,subtitle:String,onClick:()->Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick=onClick).padding(horizontal=15.dp,vertical=14.dp),
+        verticalAlignment=Alignment.CenterVertically) {
+        Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+            Text(title,color=Ink,fontSize=16.sp,fontWeight=FontWeight.Medium)
+            Text(subtitle,color=Muted,fontSize=12.sp,lineHeight=16.sp)
+        }
+        Icon(RecordIcons.Chevron,null,Modifier.size(19.dp),tint=Muted)
+    }
+}
+
+@Composable
+private fun SettingsToggle(title:String,subtitle:String,checked:Boolean,onChange:(Boolean)->Unit) {
+    Row(Modifier.fillMaxWidth().padding(horizontal=15.dp,vertical=12.dp),
+        verticalAlignment=Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end=12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+            Text(title,color=Ink,fontSize=16.sp,fontWeight=FontWeight.Medium)
+            Text(subtitle,color=Muted,fontSize=12.sp,lineHeight=16.sp)
+        }
+        LiquidGlassSwitch(checked=checked,onCheckedChange=onChange,modifier=Modifier.semantics { contentDescription=title })
+    }
+}

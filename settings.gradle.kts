@@ -15,5 +15,5 @@ dependencyResolutionManagement {
         }
     }
 }
-rootProject.name = "Afterglow"
+rootProject.name = "Vesper"
 include(":app")
