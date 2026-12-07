@@ -94,10 +94,9 @@ internal fun PlayerLyrics(m:RoomModel, modifier:Modifier=Modifier,visible:Boolea
     }
     val loading=m.lyricsLoadingFor(track.id) || m.captionsLoadingFor(track.id) ||
         m.syncedLoadingFor(track.id) || m.wordLyricsLoadingFor(track.id)
-    val source=rich?.provider?.label ?: m.timingSource(track.id)
     val fontSize=29
     Box(modifier) {
-        key(track.id,timed,if(timed)source else "") {
+        key(track.id,timed) {
             when {
                 timed -> TimedLyricViewport(cues,clock,Modifier.fillMaxSize(),fontSize,rich) { cue ->
                     if(m.duration>0)m.seek((cue.startOffsetMs.toFloat()/m.duration).coerceIn(0f,1f))
@@ -148,8 +147,8 @@ private fun TimedLyricViewport(cues:List<YouTubeTranscriptCue>,position:State<Lo
     }
     BoxWithConstraints(modifier) {
         val topOffset=with(LocalDensity.current){(maxHeight*.19f).roundToPx()}
-        LaunchedEffect(anchor,following,topOffset) {
-            if(following) state.animateScrollToItem(anchor.coerceAtLeast(0),-topOffset)
+        LaunchedEffect(anchor,following,topOffset,cues) {
+            if(following) state.animateScrollToItem(anchor.coerceIn(0,cues.lastIndex.coerceAtLeast(0)),-topOffset)
         }
         LazyColumn(Modifier.fillMaxSize().lyricEdges().nestedScroll(gesture),state=state,
             contentPadding=PaddingValues(top=20.dp,bottom=maxHeight*.65f),
@@ -157,11 +156,13 @@ private fun TimedLyricViewport(cues:List<YouTubeTranscriptCue>,position:State<Lo
             itemsIndexed(cues,key={i,cue->"${cue.startOffsetMs}-$i"}) { i,cue ->
                 val selected=i==active
                 val mutedColor=Ink.copy(alpha=if(i<anchor).30f else .42f)
-                val animatedColor by animateColorAsState(if(selected || (!following && active>=0))Ink else mutedColor,
+                // Manual browsing only pauses automatic scrolling. The playback clock
+                // remains the sole source of emphasis, including during a user's drag.
+                val animatedColor by animateColorAsState(if(selected)Ink else mutedColor,
                     tween(340),label="lyric emphasis")
                 // Clear immediately when no vocal interval is active.
                 val color=if(active<0)mutedColor else animatedColor
-                val blur by animateDpAsState(if(selected || !following)0.dp else 1.6.dp,tween(340),label="lyric focus")
+                val blur by animateDpAsState(if(selected)0.dp else 1.6.dp,tween(340),label="lyric focus")
                 val line=rich?.lines?.getOrNull(i)
                 Column(Modifier.fillMaxWidth().clickable { onSeek(cue);following=true }.blur(blur)) {
                     if(i==active && line!=null && line.words.isNotEmpty()) {
