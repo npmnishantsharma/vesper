@@ -184,6 +184,12 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     private val paletteCache = android.util.LruCache<String, List<Color>>(100)
     private var prefetchJob: Job? = null
     private var detailJob: Job? = null
+    var recentSearches by mutableStateOf<List<String>>(emptyList()); private set
+    fun rememberSearch(input:String) {
+        recentSearches=updatedSearchHistory(recentSearches,input)
+    }
+    fun removeRecentSearch(value:String) { recentSearches=recentSearches.filterNot { it.equals(value,true) } }
+    fun clearRecentSearches() { recentSearches=emptyList() }
     var searchInput by mutableStateOf("")
     var searchTab by mutableIntStateOf(5)
     var playlistSearchFilter by mutableIntStateOf(0); private set
@@ -217,6 +223,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         exploreNeedsRefresh = false
         homeSnapshots.clear()
         searchGeneration++
+        recentSearches=emptyList()
         prefetchJob?.cancel()
         detailJob?.cancel()
         pendingPlay?.cancel()

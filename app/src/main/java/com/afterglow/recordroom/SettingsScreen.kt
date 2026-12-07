@@ -6,6 +6,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -15,10 +17,9 @@ import androidx.compose.ui.unit.sp
 @Composable
 internal fun SettingsScreen(
     m:RoomModel, scroll:ScrollState, topClearance:Dp,bottomClearance:Dp,
-    account:()->Unit,customize:()->Unit,playback:()->Unit,about:()->Unit
+    account:()->Unit,customize:()->Unit,playback:()->Unit,about:()->Unit,resetHome:()->Unit
 ) {
     val options=m.homePreferences
-    var confirmReset by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal=20.dp)
         .padding(top=topClearance+8.dp,bottom=bottomClearance+24.dp),
         verticalArrangement=Arrangement.spacedBy(20.dp)) {
@@ -68,7 +69,7 @@ internal fun SettingsScreen(
                 m.updateHomePreferences(m.homePreferences.copy(showPlayButtons=it))
             }
             SettingsDivider()
-            SettingsLink("Reset Home layout","Restore the default shelf order and visibility",{confirmReset=true})
+            SettingsLink("Reset Home layout","Restore the default shelf order and visibility",resetHome)
         }
         SettingsGroup("Appearance & motion") {
             SettingsToggle("Motion-reactive fluid","Respond to the movement of your phone",m.motionBackground,m::updateMotionBackground)
@@ -92,11 +93,7 @@ internal fun SettingsScreen(
             SettingsLink("Afterglow","Version "+BuildConfig.VERSION_NAME,about)
         }
     }
-    if(confirmReset) AlertDialog(onDismissRequest={confirmReset=false},
-        title={Text("Reset Home layout?")},
-        text={Text("This restores default layouts and hidden shelves. Your saved music and account are unchanged.")},
-        confirmButton={TextButton(onClick={m.updateHomePreferences(HomePreferences());confirmReset=false}) {Text("Reset")}},
-        dismissButton={TextButton(onClick={confirmReset=false}) {Text("Cancel")}})
+
 }
 
 @Composable
@@ -132,9 +129,6 @@ private fun SettingsToggle(title:String,subtitle:String,checked:Boolean,onChange
             Text(title,color=Ink,fontSize=16.sp,fontWeight=FontWeight.Medium)
             Text(subtitle,color=Muted,fontSize=12.sp,lineHeight=16.sp)
         }
-        Switch(checked=checked,onCheckedChange=onChange,colors=SwitchDefaults.colors(
-            checkedThumbColor=Night,checkedTrackColor=Accent,
-            uncheckedThumbColor=Muted,uncheckedTrackColor=Ink.copy(alpha=.10f),
-            uncheckedBorderColor=Ink.copy(alpha=.18f)))
+        LiquidGlassSwitch(checked=checked,onCheckedChange=onChange,modifier=Modifier.semantics { contentDescription=title })
     }
 }

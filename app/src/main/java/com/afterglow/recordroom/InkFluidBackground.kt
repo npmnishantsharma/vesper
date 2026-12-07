@@ -267,16 +267,19 @@ internal class InkFluid(private val w: Int = 80, private val h: Int = 144) {
     fun frame(): ImageBitmap = Bitmap.createBitmap(pixels(),w,h,Bitmap.Config.ARGB_8888).asImageBitmap()
 }
 
-private class PreparedFluid(val key: String,val scope: String,val pigment: FluidPigment, val seed: FloatArray)
+internal class PreparedFluid(val key: String,val scope: String,val pigment: FluidPigment, val seed: FloatArray, val fromArtwork:Boolean)
 private data class FluidSave(val key: String,val state: FluidCheckpoint)
 
-/** Mounted once above the navigation state machine. */
+private fun fluidArtworkKey(record:Record?,revision:Long):String? =
+    record?.let { "${if(it.remoteKind!=null) revision else "local"}:${it.art}:${it.artUri.orEmpty()}" }
+
+/** Shared artwork preparation for the fluid renderer and adaptive UI palette. */
 @Composable
-internal fun InkFluidBackground(record: Record?, active: Boolean, revision: Long, modifier: Modifier = Modifier, motionEnabled:Boolean=true) {
+internal fun rememberPreparedFluid(record: Record?, revision: Long): PreparedFluid? {
     val context = LocalContext.current.applicationContext
     val store = remember(context) { LastPlaybackStore(context) }
     val scope=remember(revision) { playbackScope(context) }
-    val key = record?.let { "${if(it.remoteKind!=null) revision else "local"}:${it.art}:${it.artUri.orEmpty()}" }
+    val key = fluidArtworkKey(record,revision)
     val pigmentCache = remember(revision) { android.util.LruCache<String, PreparedFluid>(16) }
     val cached = remember(key) { key?.let { pigmentCache.get(it) } }
     val prepared by produceState(cached, key, scope) {
@@ -296,13 +299,23 @@ internal fun InkFluidBackground(record: Record?, active: Boolean, revision: Long
             FluidPigment(colors,IntArray(144) { colors[it * colors.size / 144] })
         } else null
         if (chosen != null) {
-            val ready = withContext(Dispatchers.Default) { PreparedFluid(key,scope,chosen, InkFluid.prepareField(chosen)) }
+            val ready = withContext(Dispatchers.Default) { PreparedFluid(key,scope,chosen, InkFluid.prepareField(chosen),next!=null) }
             pigmentCache.put(key,ready)
             value=ready
             if(next!=null && saved==null && !record.isDemo && (record.remoteKind==null || YouTubeSession(context).revision==revision))
                 store.savePigment(key,next)
         }
     }
+    return prepared?.takeIf { it.scope==scope }
+}
+
+/** Mounted once above the navigation state machine. */
+@Composable
+internal fun InkFluidBackground(record: Record?, active: Boolean, revision: Long,
+    modifier: Modifier = Modifier, motionEnabled:Boolean=true, prepared:PreparedFluid?=null) {
+    val context=LocalContext.current.applicationContext
+    val scope=remember(revision) { playbackScope(context) }
+    val key=fluidArtworkKey(record,revision)
     val currentPigment by rememberUpdatedState(prepared?.takeIf { it.scope==scope })
     val requestedKey by rememberUpdatedState(key)
     val playing by rememberUpdatedState(active)

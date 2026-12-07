@@ -8,7 +8,6 @@ import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -19,8 +18,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.draw.clip
 
 private val loginHosts = setOf(
     "accounts.google.com", "music.youtube.com", "www.youtube.com",
@@ -69,7 +68,7 @@ private fun visibleBlockedDestination(uri: Uri): String {
 }
 
 @Composable
-internal fun YouTubeLoginScreen(model: RoomModel, onClose: () -> Unit) {
+internal fun YouTubeLoginScreen(model: RoomModel, backdropBlurred:Boolean,onBounds:(Rect)->Unit,onClose: () -> Unit) {
     var host by remember { mutableStateOf("accounts.google.com") }
     var onMusicPage by remember { mutableStateOf(false) }
     var navigationError by remember { mutableStateOf<String?>(null) }
@@ -77,11 +76,10 @@ internal fun YouTubeLoginScreen(model: RoomModel, onClose: () -> Unit) {
     var capturingSession by remember { mutableStateOf(false) }
     LaunchedEffect(model.youtubeAccountConnected) { if (model.youtubeAccountConnected) onClose() }
 
-    Dialog(onDismissRequest = { if (!model.youtubeAccountBusy) onClose() }, properties = DialogProperties(
-        usePlatformDefaultWidth = false, dismissOnClickOutside = false
-    )) {
+    GlassModalSurface("Connect YouTube Music",GlassPlacement.FULL,backdropBlurred,onBounds,
+        {if(!model.youtubeAccountBusy)onClose()},dismissOutside=false) {
         Column(
-            Modifier.fillMaxSize().background(Night).windowInsetsPadding(WindowInsets.safeDrawing)
+            Modifier.fillMaxSize()
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -171,7 +169,7 @@ internal fun YouTubeLoginScreen(model: RoomModel, onClose: () -> Unit) {
                         loadUrl(MUSIC_LOGIN_URL)
                     }
                 },
-                modifier = Modifier.fillMaxWidth().weight(1f),
+                modifier = Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(16.dp)),
                 onReset = null,
                 onRelease = { view -> webView = null; view.stopLoading(); view.destroy() }
             )

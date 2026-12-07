@@ -15,6 +15,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -44,7 +45,8 @@ import kotlin.math.*
 
 val Ink = Color(0xfffcf7f3)
 val Muted = Color(0xffc2b8bc)
-val Accent = Color(0xfff1b7a5)
+val Accent: Color
+    @Composable get() = MaterialTheme.colorScheme.primary
 val Night = Color(0xff121016)
 
 fun Modifier.glass(radius: Int = 26, strength: Float = 1f): Modifier {

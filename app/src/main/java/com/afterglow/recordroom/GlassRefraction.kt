@@ -15,19 +15,20 @@ import androidx.compose.ui.unit.dp
  * The glass controls themselves are composited afterwards, so glyphs stay sharp.
  */
 @Composable
-internal fun rememberGlassRefraction(nav: Rect?, mini: Rect?, header: Rect?, drag: Rect?, addWidget: Rect?, done: Rect?, enabled: Boolean): RenderEffect? {
+internal fun rememberGlassRefraction(nav: Rect?, mini: Rect?, header: Rect?, drag: Rect?, addWidget: Rect?, done: Rect?, dialog: Rect?, enabled: Boolean): RenderEffect? {
     val density = LocalDensity.current
     val divergence = with(density) { 5.dp.toPx() }
     val blurRadius = with(density) { 28.dp.toPx() }
     val dragRadius = with(density) { 24.dp.toPx() }
-    return remember(nav, mini, header, drag, addWidget, done, enabled, divergence, blurRadius, dragRadius) {
-        if (!enabled || Build.VERSION.SDK_INT < 33 || (nav == null && mini == null && header == null && drag == null && addWidget == null && done == null)) null
-        else runCatching { createGlassRefraction(nav, mini, header, drag, addWidget, done, divergence, blurRadius, dragRadius) }.getOrNull()
+    val dialogRadius = with(density) { 28.dp.toPx() }
+    return remember(nav, mini, header, drag, addWidget, done, dialog, enabled, divergence, blurRadius, dragRadius, dialogRadius) {
+        if (!enabled || Build.VERSION.SDK_INT < 33 || (nav == null && mini == null && header == null && drag == null && addWidget == null && done == null && dialog == null)) null
+        else runCatching { createGlassRefraction(nav, mini, header, drag, addWidget, done, dialog, divergence, blurRadius, dragRadius, dialogRadius) }.getOrNull()
     }
 }
 
 @RequiresApi(33)
-private fun createGlassRefraction(nav: Rect?, mini: Rect?, header: Rect?, drag: Rect?, addWidget: Rect?, done: Rect?, divergence: Float, blurRadius: Float, dragRadius: Float): RenderEffect {
+private fun createGlassRefraction(nav: Rect?, mini: Rect?, header: Rect?, drag: Rect?, addWidget: Rect?, done: Rect?, dialog: Rect?, divergence: Float, blurRadius: Float, dragRadius: Float, dialogRadius: Float): RenderEffect {
     val shader = android.graphics.RuntimeShader(GLASS_SHADER)
     fun setBounds(name: String, rect: Rect?) {
         shader.setFloatUniform(name, rect?.left ?: 0f, rect?.top ?: 0f,
@@ -39,6 +40,8 @@ private fun createGlassRefraction(nav: Rect?, mini: Rect?, header: Rect?, drag: 
     setBounds("dragRect", drag)
     setBounds("addWidgetRect", addWidget)
     setBounds("doneRect", done)
+    setBounds("dialogRect", dialog)
+    shader.setFloatUniform("dialogRadius", dialogRadius)
     shader.setFloatUniform("dragRadius", dragRadius)
     shader.setFloatUniform("divergence", divergence)
     // GPU blur first; the shader masks and refracts that blurred image. Composite it
@@ -65,6 +68,8 @@ uniform float4 headerRect;
 uniform float4 dragRect;
 uniform float4 addWidgetRect;
 uniform float4 doneRect;
+uniform float4 dialogRect;
+uniform float dialogRadius;
 uniform float dragRadius;
 uniform float divergence;
 
@@ -95,19 +100,19 @@ float coverage(float2 p, float4 b) {
     return 1.0 - smoothstep(-1.0, 0.0, length(p - closest) - r);
 }
 
-float dragCoverage(float2 p) {
-    if (dragRect.z <= 0.0 || dragRect.w <= 0.0) return 0.0;
-    float r = min(dragRadius, min(dragRect.z, dragRect.w)*0.5);
-    float2 q = abs(p - dragRect.xy - dragRect.zw*0.5) - (dragRect.zw*0.5-r);
+float roundedCoverage(float2 p, float4 bounds, float radius) {
+    if (bounds.z <= 0.0 || bounds.w <= 0.0) return 0.0;
+    float r = min(radius, min(bounds.z, bounds.w)*0.5);
+    float2 q = abs(p - bounds.xy - bounds.zw*0.5) - (bounds.zw*0.5-r);
     float d = length(max(q, float2(0.0))) + min(max(q.x,q.y),0.0) - r;
     return 1.0-smoothstep(-1.0,0.0,d);
 }
 
-float2 dragLens(float2 p) {
-    if (dragRect.z <= 0.0 || dragRect.w <= 0.0) return p;
-    float r = min(dragRadius, min(dragRect.z, dragRect.w)*0.5);
-    float2 center=dragRect.xy+dragRect.zw*0.5;
-    float2 inner=max(dragRect.zw*0.5-r,float2(0.0));
+float2 roundedLens(float2 p, float4 bounds, float radius) {
+    if (bounds.z <= 0.0 || bounds.w <= 0.0) return p;
+    float r = min(radius, min(bounds.z, bounds.w)*0.5);
+    float2 center=bounds.xy+bounds.zw*0.5;
+    float2 inner=max(bounds.zw*0.5-r,float2(0.0));
     float2 v=p-center-clamp(p-center,-inner,inner);
     float d=length(v);
     if(d<=0.001 || d>=r) return p;
@@ -115,13 +120,15 @@ float2 dragLens(float2 p) {
 }
 
 half4 main(float2 p) {
-    float mask = max(max(max(coverage(p, navRect), coverage(p, miniRect)), coverage(p, headerRect)),dragCoverage(p));
+    float mask = max(max(max(coverage(p, navRect), coverage(p, miniRect)), coverage(p, headerRect)),roundedCoverage(p, dragRect, dragRadius));
     mask = max(mask, max(coverage(p, addWidgetRect), coverage(p, doneRect)));
+    mask = max(mask, roundedCoverage(p, dialogRect, dialogRadius));
     if (mask <= 0.0) return half4(0.0);
     float2 q = lens(p, navRect);
     q = lens(q, miniRect);
     q = lens(q, headerRect);
-    q = dragLens(q);
+    q = roundedLens(q, dragRect, dragRadius);
+    q = roundedLens(q, dialogRect, dialogRadius);
     q = lens(q, addWidgetRect);
     q = lens(q, doneRect);
     return feed.eval(q) * half(mask);

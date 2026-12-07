@@ -17,7 +17,6 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.zIndex
-import androidx.activity.compose.BackHandler
 import kotlin.math.abs
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateDpAsState
@@ -76,12 +75,37 @@ private fun Record.kindLabel() = when(remoteKind) {
     else -> "Album"
 }
 
+internal fun homeSections(m:RoomModel):List<YouTubeSection> {
+    return buildList<YouTubeSection> {
+        if (m.includesYouTube) {
+            addAll(m.remoteHomeSections)
+            val grouped = m.remoteHomeSections.flatMap { it.records }.map { it.id }.toSet()
+            val remaining = m.remoteHome.filter { it.id !in grouped }
+            if (remaining.isNotEmpty()) add(YouTubeSection("More music", remaining, layout = HomeLayout.CAROUSEL))
+            m.remoteExplore?.let { page ->
+                if (page.newReleaseAlbums.isNotEmpty() && none { it.title.equals("New releases", true) })
+                    add(YouTubeSection("New releases", page.newReleaseAlbums,
+                        YouTubeEndpoint("FEmusic_new_releases_albums"), "Fresh albums from YouTube Music", HomeLayout.CAROUSEL))
+                if (page.moodsAndGenres.isNotEmpty() && none { it.title.equals("Moods and genres", true) })
+                    add(YouTubeSection("Moods and genres", emptyList(), subtitle = "Browse by sound",
+                        layout = HomeLayout.GRID, destinations = page.moodsAndGenres))
+            }
+        }
+        val saved = m.records.filter { it.id in m.liked }
+        if (saved.isNotEmpty()) add(YouTubeSection("Your collection", saved, layout = HomeLayout.GRID))
+        if (m.localRecords.isNotEmpty()) add(YouTubeSection("On your device", m.localRecords, layout = HomeLayout.LIST))
+    }.let { mergeHomeSections(emptyList(), it) }
+}
+
+internal data class HomeMenuAnchor(val key:String,val point:Offset)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, bottomClearance: Dp, topClearance: Dp,
     editing: Boolean, onEditingChange: (Boolean) -> Unit,
     onDragOverlay: (HomeDragOverlay?) -> Unit, viewport: HomeViewportStore,
-    picker: Boolean, onPickerChange: (Boolean) -> Unit) {
+    picker: Boolean, onPickerChange: (Boolean) -> Unit,
+    menu:HomeMenuAnchor?, onMenuChange:(HomeMenuAnchor?)->Unit) {
     var retry by remember { mutableIntStateOf(0) }
     var handledRetry by remember { mutableIntStateOf(0) }
     var refreshing by remember { mutableStateOf(false) }
@@ -96,8 +120,7 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
     val options = m.homePreferences
     val editHorizontal by animateDpAsState(if(editing) HomeEditFrameInset+editInnerPadding else 0.dp,tween(220),label="widget side padding")
     val editVertical by animateDpAsState(if(editing) editInnerPadding else 0.dp,tween(220),label="widget vertical padding")
-    var menuKey by remember { mutableStateOf<String?>(null) }
-    var menuPosition by remember { mutableStateOf(Offset.Zero) }
+    val menuKey=menu?.key
     var dragKey by remember { mutableStateOf<String?>(null) }
     var dragTop by remember { mutableFloatStateOf(0f) }
     var dragHeight by remember { mutableIntStateOf(0) }
@@ -114,12 +137,9 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
         }
     }
     LaunchedEffect(editing) {
-        if (!editing) { menuKey = null; dragKey = null }
+        if (!editing) { onMenuChange(null); dragKey = null }
     }
-    LaunchedEffect(picker) { if(picker) menuKey=null }
-    BackHandler(editing && (menuKey != null || picker)) {
-        menuKey = null; onPickerChange(false)
-    }
+    LaunchedEffect(picker) { if(picker) onMenuChange(null) }
     fun update(value: HomePreferences) {
         m.updateHomePreferences(value)
     }
@@ -144,25 +164,7 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
         HomeLoadingSkeleton(topClearance,bottomClearance,options.compact)
         return
     }
-    val sections = buildList<YouTubeSection> {
-        if (m.includesYouTube) {
-            addAll(m.remoteHomeSections)
-            val grouped = m.remoteHomeSections.flatMap { it.records }.map { it.id }.toSet()
-            val remaining = m.remoteHome.filter { it.id !in grouped }
-            if (remaining.isNotEmpty()) add(YouTubeSection("More music", remaining, layout = HomeLayout.CAROUSEL))
-            m.remoteExplore?.let { page ->
-                if (page.newReleaseAlbums.isNotEmpty() && none { it.title.equals("New releases", true) })
-                    add(YouTubeSection("New releases", page.newReleaseAlbums,
-                        YouTubeEndpoint("FEmusic_new_releases_albums"), "Fresh albums from YouTube Music", HomeLayout.CAROUSEL))
-                if (page.moodsAndGenres.isNotEmpty() && none { it.title.equals("Moods and genres", true) })
-                    add(YouTubeSection("Moods and genres", emptyList(), subtitle = "Browse by sound",
-                        layout = HomeLayout.GRID, destinations = page.moodsAndGenres))
-            }
-        }
-        val saved = m.records.filter { it.id in m.liked }
-        if (saved.isNotEmpty()) add(YouTubeSection("Your collection", saved, layout = HomeLayout.GRID))
-        if (m.localRecords.isNotEmpty()) add(YouTubeSection("On your device", m.localRecords, layout = HomeLayout.LIST))
-    }.let { mergeHomeSections(emptyList(), it) }
+    val sections = homeSections(m)
     val byKey = sections.associateBy { it.homeKey() }
     val keys = sections.map { it.homeKey() }
     val ordered = options.ordered(keys)
@@ -245,7 +247,7 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
             null
         } else {
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-        onPickerChange(false); menuKey = null
+        onPickerChange(false); onMenuChange(null)
         val hit = shelfAt(point.y)
         val key = (hit?.key as? String)?.removePrefix("shelf:")
         if (hit != null && key != null) {
@@ -258,7 +260,7 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
         }
     })
     val latestDrag by rememberUpdatedState<(String, Offset) -> Unit>({ key, point ->
-        if (dragKey == null) { dragKey = key; menuKey = null }
+        if (dragKey == null) { dragKey = key; onMenuChange(null) }
         val delta = point.y - dragFinger
         dragTop += delta
         dragFinger = point.y
@@ -267,8 +269,7 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
     })
     val latestFinish by rememberUpdatedState<(String?, Offset, Boolean, Boolean) -> Unit>({ key, point, moved, canceled ->
         if (!moved && !canceled && key != null) {
-            menuPosition = point
-            menuKey = key
+            onMenuChange(HomeMenuAnchor(key,viewportBounds.topLeft+point))
         }
         dragKey = null
         dragDirection = 0
@@ -305,13 +306,6 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
     SideEffect { latestOverlayCallback(lifted) }
     DisposableEffect(Unit) { onDispose { latestOverlayCallback(null) } }
     BoxWithConstraints(Modifier.fillMaxSize()) {
-    val menuWidth = minOf(310.dp, maxWidth - 24.dp)
-    val menuX = with(density) { menuPosition.x.toDp() - menuWidth / 2 }
-        .coerceIn(12.dp, (maxWidth - menuWidth - 12.dp).coerceAtLeast(12.dp))
-    val usableHeight = (maxHeight - bottomClearance - 76.dp).coerceAtLeast(100.dp)
-    val menuHeight = minOf(380.dp, usableHeight)
-    val menuY = (with(density) { menuPosition.y.toDp() } - 24.dp)
-        .coerceIn(8.dp, (usableHeight - menuHeight + 8.dp).coerceAtLeast(8.dp))
     Box(Modifier.fillMaxSize().onGloballyPositioned {
         val origin = it.positionInRoot()
         viewportBounds = Rect(origin.x,origin.y,origin.x+it.size.width,origin.y+it.size.height)
@@ -348,8 +342,8 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
                 .graphicsLayer { translationY = translation; alpha = if(dragging && lifted != null) 0f else 1f }
                 .semantics { onLongClick(if (editing) "Change shelf layout" else "Enter Home edit mode") {
                     if (editing) {
-                        menuKey = key
-                        menuPosition = Offset(0f, state.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "shelf:$key" }?.let { topOf(it) } ?: 0f)
+                        onMenuChange(HomeMenuAnchor(key,viewportBounds.topLeft+
+                            Offset(viewportBounds.width/2f,state.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "shelf:$key" }?.let { topOf(it) } ?: 0f)))
                     } else enterEdit()
                     true
                 } }) {
@@ -389,66 +383,69 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
         )
     }
     }
-    val selected = menuKey?.let(byKey::get)
-    if (editing && selected != null && dragKey == null) {
-        val key = selected.homeKey()
-        Box(Modifier.fillMaxSize().clickable(indication = null,
-            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }) { menuKey = null })
-        Column(Modifier.offset(x = menuX, y = menuY).width(menuWidth).heightIn(max = menuHeight)
-            .shadow(12.dp, RoundedCornerShape(24.dp), clip = false).frostedChrome(24, false)
-            .verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(selected.title, color = Ink, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(8.dp))
-            Text("Choose layout", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 8.dp))
-            HomeLayout.entries.chunked(2).forEach { pair ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    pair.forEach { choice ->
-                        val active = (options.layouts[key] ?: HomeLayout.AUTO) == choice
-                        Column(Modifier.weight(1f).glass(14, if (active) 1.5f else .75f)
-                            .clickable { update(options.copy(layouts = options.layouts + (key to choice))); menuKey = null }
-                            .padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            LayoutGlyph(choice)
-                            Text(choice.label, color = if (active) Accent else Ink, fontSize = 11.sp, maxLines = 1)
-                        }
-                    }
-                    if (pair.size == 1) Spacer(Modifier.weight(1f))
-                }
-            }
-            TextButton(onClick = { update(options.copy(hidden = options.hidden + key)); menuKey = null }) {
-                Text("Remove widget", color = Accent)
-            }
-        }
-    }
-    if (editing && picker) {
-        Box(Modifier.fillMaxSize().clickable(indication = null,
-            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }) { onPickerChange(false) })
-        Column(Modifier.align(Alignment.BottomCenter).padding(start = 16.dp, end = 16.dp, bottom = bottomClearance + 16.dp)
-            .fillMaxWidth().heightIn(max = minOf(420.dp, usableHeight))
-            .shadow(12.dp, RoundedCornerShape(24.dp), clip = false).frostedChrome(24, false)
-            .padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                var query by remember { mutableStateOf("") }
-                Text("Add widgets", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-                OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth(), singleLine = true,
-                    placeholder = { Text("Find a widget") })
-                val available = ordered.filter { it in options.hidden }.mapNotNull(byKey::get).filter { it.title.contains(query, true) }
-                LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(available, key = { it.homeKey() }) { section ->
-                        Column(Modifier.fillMaxWidth().glass(16).padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(section.title, color = Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            WidgetArtworkPreview(section, options.layouts[section.homeKey()] ?: HomeLayout.AUTO)
-                            TextButton(onClick = { update(options.addWidget(keys, section.homeKey(), options.layouts[section.homeKey()] ?: HomeLayout.AUTO)); onPickerChange(false) }) {
-                                Icon(RecordIcons.AddWidget,"Add widget",tint=Accent)
-                            }
-                        }
-                    }
-                    if (available.isEmpty()) item { Text("No hidden widgets match. Hold a shelf and remove it to add it back later.", color = Muted, fontSize = 13.sp) }
-                    if (m.includesYouTube && m.homeContinuation != null) item {
-                        TextButton(onClick = m::loadMoreHome, enabled = !m.homeMoreLoading) { Text("Load more recommendations") }
-                    }
-                }
-        }
-    }
     }
 }
+
+@Composable
+internal fun HomeLayoutPopupContent(m:RoomModel, selected:YouTubeSection,onDismiss:()->Unit) {
+    val options=m.homePreferences
+    val key=selected.homeKey()
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(12.dp),
+        verticalArrangement=Arrangement.spacedBy(4.dp)) {
+        Text(selected.title, color = Ink, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(8.dp))
+        Text("Choose layout", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 8.dp))
+        HomeLayout.entries.chunked(2).forEach { pair ->
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            pair.forEach { choice ->
+                val active = (options.layouts[key] ?: HomeLayout.AUTO) == choice
+                Column(Modifier.weight(1f).glass(14, if (active) 1.5f else .75f)
+                    .clickable { m.updateHomePreferences(options.copy(layouts = options.layouts + (key to choice))); onDismiss() }
+                    .padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    LayoutGlyph(choice)
+                    Text(choice.label, color = if (active) Accent else Ink, fontSize = 11.sp, maxLines = 1)
+                }
+            }
+            if (pair.size == 1) Spacer(Modifier.weight(1f))
+        }
+        }
+        TextButton(onClick = { m.updateHomePreferences(options.copy(hidden = options.hidden + key)); onDismiss() }) {
+        Text("Remove widget", color = Accent)
+        }
+    }
+}
+
+@Composable
+internal fun HomeWidgetPickerContent(m:RoomModel,onDismiss:()->Unit) {
+    val options=m.homePreferences
+    val sections=homeSections(m)
+    val byKey=sections.associateBy { it.homeKey() }
+    val keys=sections.map { it.homeKey() }
+    val ordered=options.ordered(keys)
+    Column(Modifier.fillMaxWidth().heightIn(max=420.dp).padding(14.dp),
+        verticalArrangement=Arrangement.spacedBy(8.dp)) {
+        var query by remember { mutableStateOf("") }
+        Text("Add widgets", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+        OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth(), singleLine = true,
+            placeholder = { Text("Find a widget") })
+        val available = ordered.filter { it in options.hidden }.mapNotNull(byKey::get).filter { it.title.contains(query, true) }
+        LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(available, key = { it.homeKey() }) { section ->
+                Column(Modifier.fillMaxWidth().glass(16).padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(section.title, color = Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    WidgetArtworkPreview(section, options.layouts[section.homeKey()] ?: HomeLayout.AUTO)
+                    TextButton(onClick = { m.updateHomePreferences(options.addWidget(keys, section.homeKey(), options.layouts[section.homeKey()] ?: HomeLayout.AUTO)); onDismiss() }) {
+                        Icon(RecordIcons.AddWidget,"Add widget",tint=Accent)
+                    }
+                }
+            }
+            if (available.isEmpty()) item { Text("No hidden widgets match. Hold a shelf and remove it to add it back later.", color = Muted, fontSize = 13.sp) }
+            if (m.includesYouTube && m.homeContinuation != null) item {
+                TextButton(onClick = m::loadMoreHome, enabled = !m.homeMoreLoading) { Text("Load more recommendations") }
+            }
+        }
+    }
+}
+
 
 /** One stable viewport-level recognizer: a stationary hold opens the context menu on release,
  * while movement after the hold drags the existing shelf. Taps and ordinary scrolls pass through. */
@@ -654,7 +651,7 @@ private fun HomeLoadingSkeleton(topClearance:Dp,bottomClearance:Dp,compact:Boole
 }
 
 @Composable
-private fun SkeletonBlock(modifier:Modifier,radius:Int,phase:State<Float>) {
+internal fun SkeletonBlock(modifier:Modifier,radius:Int,phase:State<Float>) {
     Box(modifier.glass(radius,.8f)) {
         Canvas(Modifier.matchParentSize()) {
             drawRect(Color.White.copy(alpha=.035f))
