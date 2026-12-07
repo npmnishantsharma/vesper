@@ -1,7 +1,6 @@
-# Afterglow — Record Room
+# Vesper
 
-Native Android recreation of `html-demos/Afterglow-Album-Handoff.html`.
-Kotlin, Jetpack Compose, Material 3 and AndroidX Media3. No WebView or bundled web UI.
+A native Android music player built with Kotlin, Jetpack Compose, Material 3 and AndroidX Media3. The UI is native; WebView is used only for Google sign-in.
 
 ## Build
 
@@ -12,27 +11,59 @@ Open the repository root in Android Studio. Use JDK 21 and Android SDK
 ./gradlew :app:assembleDebug
 ```
 
-The APK is at `app/build/outputs/apk/debug/app-debug.apk`. The
-`extractPrototypeArtwork` task decodes the six original PNG album covers
-directly from the unchanged HTML demo into generated native Android resources.
-No network is required to acquire the artwork.
+The debug APK is at `app/build/outputs/apk/debug/app-debug.apk`.
+
+Application ID and base namespace: `in.nishantapps.vesper`.
+Android treats this as a new app rather than an update to the former package.
+Existing private preferences, account sessions, imported audio permissions, and
+history in the previous installation are not automatically migrated.
+
+## Source organization
+
+Production Kotlin sources live under
+`app/src/main/java/in/nishantapps/vesper/`. Unit tests under
+`app/src/test/java/in/nishantapps/vesper/` mirror feature packages.
+
+| Folder | Responsibility |
+| --- | --- |
+| `core/model` | Music records, tracks and navigation models |
+| `core/state` | Shared ViewModel and app state |
+| `core/diagnostics` | Sanitized debug error reports |
+| `data/account` | YouTube Music account/session management |
+| `data/artwork` | Artwork fetch and cache |
+| `data/catalog` | Remote catalog client and cache |
+| `data/home` | Home snapshots and viewport persistence |
+| `playback` | Media3 service, transport and playback persistence |
+| `playback/history`, `playback/lyrics` | Listening history and synchronized lyrics |
+| `ui/home`, `ui/search`, `ui/library` | Main collection screens |
+| `ui/album`, `ui/player` | Album and player screens |
+| `ui/account`, `ui/settings` | Sign-in and preferences |
+| `ui/theme` | Artwork colors, background modes and fluid simulation |
+| `ui/components`, `ui/navigation` | Reusable glass UI and floating navigation |
+
+The root package contains `MainActivity.kt` and `VesperApplication.kt`.
+Kotlin escapes the keyword `in` with backticks in package declarations and imports;
+the Android package itself is still exactly `in.nishantapps.vesper`.
 
 ## What works
 
-- Listening room, record crate, your shelf, open sleeve, loading and now-spinning screens.
-- Monochrome provider switch only on Home and Search; a source badge on album/player.
-- Spring glass selection lenses, pressed-button motion, native shared artwork handoff.
-- Search and filtering, fixed album controls and a scrolling track list, saved albums, queue, radial seeking, shuffle/repeat.
-- Native YouTube Music provider in the existing app package: public client bootstrap, visitor context, home, album/artist/playlist details, filtered search, continuation pages and remote thumbnails. The internal API is undocumented and availability can change. Playback now uses the hosted [InnerTubeX](https://github.com/MetrolistGroup/innertubex) v0.13.2 GPL-3.0 dependency to check public playability and resolve audio for Media3. The player routes direct, HLS, bounded HTTP range, and experimental SABR streams. SABR uses a private temporary contiguous byte buffer (64 MiB per source), not a persistent offline download; sparse seeks, attestation tokens, automatic transport recovery, and authenticated extraction are not implemented. Signed-in catalog access decisions are still respected; account cookies are not forwarded to the anonymous extractor. Direct/ranged media URLs can be refreshed; HLS/SABR failures may require retry. Live availability is not guaranteed. Spotify remains sample data.
-- Import music from the phone in Your shelf: embedded cover extraction, custom
-  artwork, persisted file access, actual Media3 playback, background media session,
-  and a cover-derived fluid atmosphere affected by decoded PCM bass/energy.
-- The glass finish uses native Compose gradients and specular edges, not the web
-  SVG backdrop displacement renderer. The original HTML remains unchanged.
+- Cache-first customizable Home, search suggestions and filters, and a Library with
+  dated history, imported downloads, saved music and layout preferences.
+- Native Media3 playback, queue, shuffle/repeat, vinyl seek wheel, background
+  media session, and synchronized lyrics when available.
+- Five background modes: Liquid, Dark Liquid, artwork monochrome, custom solid,
+  and custom gradients. Artwork-adaptive accents and sensor-reactive fluid motion.
+- Reusable glass controls, dialogs and bottom sheets, with GPU backdrop refraction
+  on supported Android versions and a frosted fallback.
+- YouTube Music browsing through a Kotlin catalog client and playback through
+  the existing InnerTubeX dependency. Playback availability depends on provider
+  authorization; account cookies are not forwarded to the anonymous extractor.
+  Temporary streaming buffers are not persistent downloads. The Downloads
+  collection supports importing existing audio files.
 
 ## Connect a YouTube Music account
 
-Your shelf → YouTube Music account → Sign in with Google. The app opens Google's
+Settings → Account → Sign in. The app opens Google's
 own sign-in page, then verifies the account through the Music account menu.
 Once connected, the app-private WebView session authenticates Music-origin catalog requests and the account playability check; the separate InnerTubeX extractor remains anonymous;
 there is no password form, cookie import, external credential server, or credential
@@ -68,7 +99,7 @@ adb reverse tcp:8765 tcp:8765
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Use the Spotlight card's About menu → Send test report, or reproduce an error.
+Use Settings → About → Send test report, or reproduce an error.
 The server prints reports as they arrive and stores them in
 `diagnostics/errors.sqlite3`. To read the latest reports:
 
@@ -109,7 +140,7 @@ No public port or external analytics service is needed.
 
 ## Native audio playback
 
-Afterglow uses Media3 for local audio and directly usable authorized audio
+Vesper uses Media3 for local audio and directly usable authorized audio
 streams. No embedded YouTube player is included. If a provider returns
 metadata without a playable audio URL, the native player shows the error
 and offers retry or another track. Provider access and age restrictions
@@ -118,10 +149,8 @@ are not overridden.
 Native playback settings include persistent speed and pitch controls and
 a 15, 30 or 60 minute sleep timer. The timer runs in the app process.
 
-See [Playback access, sessions, and diagnostics](docs/playback-security-and-diagnostics.md)
-for the account, denial, protected-media, URL-redaction, and retry boundaries
-used by the native playback path.
+The native playback path retains provider authorization checks and URL redaction.
 
 ### Playback debugging
 
-Run `adb logcat -s AfterglowPlayback:D ExoPlayerImplInternal:E` while selecting a public track. The debug APK emits fixed stage names such as `resolve_start`, `player_status_OK`, `resolved_sabr`, `transport_prepared_sabr`, `state_ready`, and `is_playing_true`. A non-OK provider status is reported as a sanitized category, not bypassed. No signed URLs or cookies are logged by AfterglowPlayback.
+Run `adb logcat -s VesperPlayback:D ExoPlayerImplInternal:E` while selecting a public track. The debug APK emits fixed stage names such as `resolve_start`, `player_status_OK`, `resolved_sabr`, `transport_prepared_sabr`, `state_ready`, and `is_playing_true`. A non-OK provider status is reported as a sanitized category, not bypassed. No signed URLs or cookies are logged by VesperPlayback.
