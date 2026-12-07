@@ -8,3 +8,5 @@ __pycache__/
 diagnostics/*.sqlite3*
 
 .kotlin/
+diagnostics/*
+diagnostics/static/index.html
