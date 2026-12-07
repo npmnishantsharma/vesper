@@ -760,6 +760,22 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     var liked by mutableStateOf(prefs.getStringSet("liked", emptySet())!!.filterNot { it.startsWith("demo-") }.toSet()); private set
     // Ignore old saved Spotify/Both selections. YouTube Music is the only remote provider.
     val source: Source get() = Source.YOUTUBE
+    private val homePrefs = app.getSharedPreferences("home_layout",0)
+    internal var homePreferences by mutableStateOf(HomePreferences.decode(homePrefs.getString("settings",null))); private set
+    internal fun updateHomePreferences(value:HomePreferences) {
+        homePreferences=value
+        homePrefs.edit().putString("settings",value.encode()).apply()
+    }
+    var motionBackground by mutableStateOf(prefs.getBoolean("motion_background",true)); private set
+    fun updateMotionBackground(value:Boolean) {
+        motionBackground=value
+        prefs.edit().putBoolean("motion_background",value).apply()
+    }
+    var hideIdleNavigation by mutableStateOf(prefs.getBoolean("hide_idle_navigation",true)); private set
+    fun updateHideIdleNavigation(value:Boolean) {
+        hideIdleNavigation=value
+        prefs.edit().putBoolean("hide_idle_navigation",value).apply()
+    }
     var screen by mutableStateOf(Screen.HOME); private set
     var selected by mutableStateOf<Record?>(null); private set
     private val lastPlayback = LastPlaybackStore(app)
@@ -846,7 +862,12 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         duration=if(c.duration>0) c.duration else (currentRecord?.tracks?.getOrNull(trackIndex)?.seconds ?: 0)*1000L
         shuffle=c.shuffleModeEnabled; repeat=c.repeatMode!=Player.REPEAT_MODE_OFF
     }
-    fun navigate(to: Screen) { detailJob?.cancel(); opening++; screen=to }
+    private var settingsOrigin=Screen.HOME
+    fun navigate(to: Screen) {
+        if(to==Screen.SETTINGS && screen!=Screen.SETTINGS) settingsOrigin=screen
+        detailJob?.cancel(); opening++; screen=to
+    }
+
     fun open(record: Record) {
         if (record.isDemo || record.source !in setOf(Source.YOUTUBE, Source.LOCAL)) return
         // A song is a playback action, not a detail destination.
@@ -894,6 +915,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         opening++
         screen= when(screen) {
             Screen.PLAYER -> playerOrigin
+            Screen.SETTINGS -> settingsOrigin
             Screen.BROWSE -> browseOrigin
             Screen.ALBUM, Screen.LOADING -> detailOrigin
             Screen.SEARCH,Screen.LIBRARY -> Screen.HOME

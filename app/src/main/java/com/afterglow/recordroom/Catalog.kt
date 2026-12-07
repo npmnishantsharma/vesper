@@ -5,7 +5,7 @@ import android.net.Uri
 import androidx.compose.ui.graphics.Color
 
 enum class Source(val label: String) { SPOTIFY("Spotify"), YOUTUBE("YouTube Music"), LOCAL("Local audio"), BOTH("Both services") }
-enum class Screen { HOME, SEARCH, LIBRARY, BROWSE, LOADING, ALBUM, PLAYER }
+enum class Screen { HOME, SEARCH, LIBRARY, BROWSE, LOADING, ALBUM, PLAYER, SETTINGS }
 data class Track(val title: String, val seconds: Int, val uri: String, val id: String, val artUri: String? = null, val artist: String? = null)
 data class Record(
     val id: String, val title: String, val artist: String, val source: Source, val genre: String,

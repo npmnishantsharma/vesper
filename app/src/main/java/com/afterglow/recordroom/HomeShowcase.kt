@@ -86,8 +86,7 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
             retry++
         }
     }
-    val prefs = LocalContext.current.getSharedPreferences("home_layout", 0)
-    var options by remember { mutableStateOf(HomePreferences.decode(prefs.getString("settings", null))) }
+    val options = m.homePreferences
     var picker by remember { mutableStateOf(false) }
     var settings by remember { mutableStateOf(false) }
     var menuKey by remember { mutableStateOf<String?>(null) }
@@ -114,8 +113,7 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
         menuKey = null; picker = false; settings = false
     }
     fun update(value: HomePreferences) {
-        options = value
-        prefs.edit().putString("settings", value.encode()).apply()
+        m.updateHomePreferences(value)
     }
     LaunchedEffect(m.source, m.youtubeAccountRevision, retry) {
         val force = retry != handledRetry

@@ -103,6 +103,7 @@ fun RecordRoom(m:RoomModel) {
     val homeScroll = key(m.youtubeAccountRevision) { rememberLazyListState() }
     val searchScroll = rememberLazyListState()
     val libraryScroll = rememberScrollState()
+    val settingsScroll = rememberScrollState()
     val browseScroll = rememberLazyListState()
     val miniRecord = m.currentRecord?.takeIf { !it.isDemo && it.tracks.getOrNull(m.trackIndex) != null }
     // Only reserve room at the end of scrollable content, never shrink its viewport.
@@ -118,13 +119,14 @@ fun RecordRoom(m:RoomModel) {
     BackHandler(m.screen!=Screen.HOME || sheet!=null || homeEditing) {
         if(sheet!=null) sheet=null else if(homeEditing) homeEditing=false else m.back()
     }
-    val showChrome=m.screen in listOf(Screen.HOME,Screen.SEARCH,Screen.LIBRARY,Screen.BROWSE)
+    val showChrome=m.screen in listOf(Screen.HOME,Screen.SEARCH,Screen.LIBRARY,Screen.BROWSE,Screen.SETTINGS)
     val showMini = miniRecord != null && (showChrome || m.screen == Screen.ALBUM)
     val atTop by remember(m.screen) { derivedStateOf {
         when(m.screen) {
             Screen.HOME -> !homeScroll.canScrollBackward
             Screen.SEARCH -> !searchScroll.canScrollBackward
             Screen.LIBRARY -> !libraryScroll.canScrollBackward
+            Screen.SETTINGS -> !settingsScroll.canScrollBackward
             Screen.BROWSE -> !browseScroll.canScrollBackward
             else -> true
         }
@@ -134,6 +136,7 @@ fun RecordRoom(m:RoomModel) {
             Screen.HOME -> homeScroll.isScrollInProgress
             Screen.SEARCH -> searchScroll.isScrollInProgress
             Screen.LIBRARY -> libraryScroll.isScrollInProgress
+            Screen.SETTINGS -> settingsScroll.isScrollInProgress
             Screen.BROWSE -> browseScroll.isScrollInProgress
             else -> false
         }
@@ -169,7 +172,7 @@ fun RecordRoom(m:RoomModel) {
     var interacting by remember { mutableStateOf(false) }
     var activityTick by remember { mutableIntStateOf(0) }
     var navIdle by remember { mutableStateOf(false) }
-    val idleAllowed = showChrome && showMini && m.playing && !homeEditing && sheet == null && !showAccountLogin
+    val idleAllowed = m.hideIdleNavigation && showChrome && showMini && m.playing && !homeEditing && sheet == null && !showAccountLogin
     LaunchedEffect(idleAllowed, interacting, scrolling, activityTick, m.screen, m.searchInput, m.source) {
         navIdle = false
         if (idleAllowed && !interacting && !scrolling) {
@@ -224,7 +227,7 @@ fun RecordRoom(m:RoomModel) {
             val themeRecord = playingRecord?.let { r ->
                 playingTrack?.artUri?.takeIf { it != r.artUri }?.let { r.copy(art=0, artUri=it) } ?: r
             }
-            InkFluidBackground(themeRecord,m.playing,m.youtubeAccountRevision,Modifier.fillMaxSize())
+            InkFluidBackground(themeRecord,m.playing,m.youtubeAccountRevision,Modifier.fillMaxSize(),motionEnabled=m.motionBackground)
             AnimatedContent(targetState=m.screen,modifier=Modifier.fillMaxSize(),transitionSpec={
                 if (initialState==Screen.LOADING && targetState==Screen.ALBUM) {
                     fadeIn(tween(630)) togetherWith fadeOut(tween(420,delayMillis=80))
@@ -256,6 +259,10 @@ fun RecordRoom(m:RoomModel) {
                                 Screen.LOADING -> LoadingScreen(m,artHandoff)
                                 Screen.ALBUM -> AlbumScreen(m,chooseCover,{ sheet=it },if(miniRecord != null) 78.dp else 0.dp)
                                 Screen.PLAYER -> PlayerScreen(m,chooseCover,{sheet=it})
+                                Screen.SETTINGS -> SettingsScreen(m,settingsScroll,topClearance,chromeClearance,
+                                    account={sheet="YouTube Music account"},
+                                    customize={m.navigate(Screen.HOME);homeEditing=true},
+                                    playback={sheet="Playback settings"},about={sheet="About"})
                             }
                         }
                     }
@@ -412,15 +419,15 @@ private fun Header(modifier:Modifier=Modifier,glass:Boolean,
 }
 @Composable
 private fun NavBar(m:RoomModel,route:Screen,modifier:Modifier=Modifier,backdropBlurred:Boolean,onBounds:(Rect)->Unit) {
-    val tabs=listOf(Screen.HOME,Screen.SEARCH,Screen.LIBRARY)
-    val icons=listOf(RecordIcons.Home,RecordIcons.Search,RecordIcons.Library)
+    val tabs=listOf(Screen.HOME,Screen.SEARCH,Screen.LIBRARY,Screen.SETTINGS)
+    val icons=listOf(RecordIcons.Home,RecordIcons.Search,RecordIcons.Library,RecordIcons.Settings)
     // Measure the capsule, not the external top/bottom spacing.
     Box(modifier,contentAlignment=Alignment.Center) {
-        Box(Modifier.width(240.dp).height(56.dp)
+        Box(Modifier.width(292.dp).height(56.dp)
             .onGloballyPositioned { onBounds(Rect(it.positionInRoot(), Size(it.size.width.toFloat(), it.size.height.toFloat()))) }
             .shadow(8.dp,RoundedCornerShape(28.dp),clip=false).frostedChrome(28,backdropBlurred)) {
             BoxWithConstraints(Modifier.fillMaxSize().padding(6.dp)) {
-            val tabWidth=maxWidth/3
+            val tabWidth=maxWidth/tabs.size
             val x by animateDpAsState(tabWidth*tabs.indexOf(route).coerceAtLeast(0),
                 spring(dampingRatio=.75f,stiffness=Spring.StiffnessLow),label="nav lens")
             Box(Modifier.offset(x=x).width(tabWidth).fillMaxHeight().glass(24,1.35f))

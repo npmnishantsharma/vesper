@@ -272,7 +272,7 @@ private data class FluidSave(val key: String,val state: FluidCheckpoint)
 
 /** Mounted once above the navigation state machine. */
 @Composable
-internal fun InkFluidBackground(record: Record?, active: Boolean, revision: Long, modifier: Modifier = Modifier) {
+internal fun InkFluidBackground(record: Record?, active: Boolean, revision: Long, modifier: Modifier = Modifier, motionEnabled:Boolean=true) {
     val context = LocalContext.current.applicationContext
     val store = remember(context) { LastPlaybackStore(context) }
     val scope=remember(revision) { playbackScope(context) }
@@ -313,7 +313,7 @@ internal fun InkFluidBackground(record: Record?, active: Boolean, revision: Long
         runCatching { android.provider.Settings.Global.getFloat(context.contentResolver,
             android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,1f)==0f }.getOrDefault(false)
     }
-    val deviceMotion = rememberFluidMotion(!reduced && record != null)
+    val deviceMotion = rememberFluidMotion(motionEnabled && !reduced && record != null)
     val checkpointStore=remember(context) { FluidCheckpointStore(context) }
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     val saves=remember(scope) { Channel<FluidSave>(Channel.CONFLATED) }
