@@ -161,8 +161,20 @@ class PlaybackService : MediaSessionService() {
                 player.repeatMode = saved.repeatMode
             }
         }
+        val history=ListeningHistory(applicationContext)
         player.addListener(object : androidx.media3.common.Player.Listener {
+            private var recordedItem: androidx.media3.common.MediaItem? = null
+            private var recordedIndex = -1
             override fun onEvents(player: androidx.media3.common.Player, events: androidx.media3.common.Player.Events) {
+                if(player.currentMediaItem!=recordedItem || player.currentMediaItemIndex!=recordedIndex) {
+                    recordedItem=null
+                    recordedIndex=-1
+                }
+                if(player.isPlaying && player.currentMediaItem!=null && recordedItem==null) {
+                    history.record(player)
+                    recordedItem=player.currentMediaItem
+                    recordedIndex=player.currentMediaItemIndex
+                }
                 if (events.contains(androidx.media3.common.Player.EVENT_MEDIA_ITEM_TRANSITION) ||
                     events.contains(androidx.media3.common.Player.EVENT_POSITION_DISCONTINUITY) ||
                     events.contains(androidx.media3.common.Player.EVENT_PLAY_WHEN_READY_CHANGED) ||

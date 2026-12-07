@@ -104,11 +104,13 @@ fun RecordRoom(m:RoomModel) {
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalSharedTransitionApi::class)
 @Composable
 private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedFluid?) {
-    val audio=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){ it?.let(m::importAudio) }
+    val audio=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){ it?.let { uri->m.importAudio(uri) } }
+    val offlineAudio=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){ it?.let { uri->m.importAudio(uri,downloaded=true) } }
     var coverFor by remember { mutableStateOf<Record?>(null) }
     val cover=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){ uri -> val record=coverFor; if(uri!=null && record!=null)m.setCover(record,uri) }
     val chooseCover:(Record)->Unit={ coverFor=it;cover.launch(arrayOf("image/*")) }
     var sheet by remember { mutableStateOf<String?>(null) }
+    var libraryLayoutTarget by remember { mutableStateOf(LibraryLayoutTarget.ALL) }
     var confirmHomeReset by remember { mutableStateOf(false) }
     var showAccountLogin by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
@@ -123,7 +125,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
     var homeHeaderCollapsed by remember(homeViewport) { mutableStateOf(homeViewport.headerCollapsed) }
     val homeScroll = key(m.youtubeAccountRevision) { rememberLazyListState() }
     val searchScroll = rememberLazyListState()
-    val libraryScroll = rememberScrollState()
+    val libraryScroll = rememberLazyListState()
     val settingsScroll = rememberScrollState()
     val browseScroll = rememberLazyListState()
     val miniRecord = m.currentRecord?.takeIf { !it.isDemo && it.tracks.getOrNull(m.trackIndex) != null }
@@ -192,7 +194,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
             }
         }
     }
-    val showHeader = m.screen!=Screen.SEARCH && showChrome && (atTop || !(if(m.screen==Screen.HOME)homeHeaderCollapsed else headerCollapsed) || homeEditing)
+    val showHeader = m.screen !in listOf(Screen.SEARCH,Screen.LIBRARY) && showChrome && (atTop || !(if(m.screen==Screen.HOME)homeHeaderCollapsed else headerCollapsed) || homeEditing)
     val glassHeader = showChrome && !atTop
     val headerVisibility = remember { MutableTransitionState(showHeader) }
     headerVisibility.targetState = showHeader
@@ -321,7 +323,10 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                             when(route) {
                                 Screen.HOME -> HomeScreen(m,homeScroll,{ sheet="About" },homeClearance,topClearance,homeEditing,{ homeEditing=it },{ homeDrag=it },homeViewport,homePicker,{homePicker=it},homeMenu,{homeMenu=it})
                                 Screen.SEARCH -> SearchScreen(m,searchScroll,if(searchKeyboardVisible)0.dp else chromeClearance,topClearance)
-                                Screen.LIBRARY -> LibraryScreen(m,libraryScroll,{ audio.launch(arrayOf("audio/*")) },{ sheet="Saved records" },{ sheet="YouTube Music account" },chromeClearance,topClearance)
+                                Screen.LIBRARY -> LibraryScreen(m,libraryScroll,{ audio.launch(arrayOf("audio/*")) },chromeClearance,topClearance,
+                                    onLayout={target->libraryLayoutTarget=target;sheet="Library layout"},
+                                    importDownload={offlineAudio.launch(arrayOf("audio/*"))},
+                                    clearHistory={sheet="Clear listening history"})
                                 Screen.BROWSE -> BrowseScreen(m,browseScroll,chromeClearance,topClearance)
                                 Screen.LOADING -> LoadingScreen(m,artHandoff)
                                 Screen.ALBUM -> AlbumScreen(m,chooseCover,{ sheet=it },if(miniRecord != null) 78.dp else 0.dp)
@@ -419,6 +424,16 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                 "login" -> if(showAccountLogin) YouTubeLoginScreen(m,blurred,bounds) {
                     if (!m.youtubeAccountConnected) m.cancelYoutubeLogin()
                     showAccountLogin=false
+                }
+                "sheet:Clear listening history" -> GlassConfirmDialog(
+                    title="Clear listening history?",message="Remove your recent listening history from Afterglow on this device?",
+                    confirmText="Clear",dismissText="Cancel",backdropBlurred=blurred,onBounds=bounds,
+                    onDismiss={sheet=null},onConfirm={m.clearListeningHistory();sheet=null})
+                "sheet:Library layout" -> GlassBottomSheet("Library layout",blurred,bounds,{sheet=null},bottomAnimation) {
+                    LayoutChoiceContent(libraryLayoutTarget.label,m.libraryViews.choice(libraryLayoutTarget),
+                        onChoose={choice->m.updateLibraryLayout(libraryLayoutTarget,choice);sheet=null},
+                        description=if(libraryLayoutTarget==LibraryLayoutTarget.ALL)
+                            "Choose a layout for all Library sections" else "Choose a layout for this section")
                 }
                 else -> if(shownPopup?.startsWith("sheet:")==true) {
                     val name=shownPopup.removePrefix("sheet:")
@@ -593,56 +608,6 @@ private fun Primary(label:String,icon:ImageVector=RecordIcons.Play,modifier:Modi
         Text(label,color=Ink,fontSize=15.sp,fontWeight=FontWeight.Medium,maxLines=1)
     }
 }
-@Composable
-private fun LibraryScreen(m:RoomModel,scroll:ScrollState,importAudio:()->Unit,likedSongs:()->Unit,account:()->Unit,bottomClearance:Dp,topClearance:Dp) {
-    LaunchedEffect(m.youtubeAccountConnected, m.youtubeAccountRevision) {
-        if (m.youtubeAccountConnected) m.loadLikedPlaylists()
-    }
-    val liked=m.records.filter { it.id in m.liked }
-    val collected=liked.distinctBy { it.id }
-    Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal=20.dp).padding(top=topClearance),verticalArrangement=Arrangement.spacedBy(15.dp)) {
-        Column {Eyebrow("THE COLLECTION",Muted);Headline("Your shelf.",38);Text("Keep what moves you.",color=Muted,fontSize=15.sp)}
-        Row(Modifier.fillMaxWidth().height(64.dp).glass(20).clickable(onClick=account).padding(10.dp),verticalAlignment=Alignment.CenterVertically) {
-            Box(Modifier.size(45.dp).glass(22),contentAlignment=Alignment.Center){ProviderIcon(Source.YOUTUBE,Modifier.size(24.dp))}
-            Column(Modifier.weight(1f).padding(start=12.dp)) {
-                Text("YouTube Music account",color=Ink,fontSize=16.sp,fontWeight=FontWeight.Medium)
-                Text(if(m.youtubeAccountBusy)"Checking…" else if(m.youtubeAccountConnected)m.youtubeAccountName ?: "Connected" else "Sign in",
-                    color=Muted,fontSize=12.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
-            }
-            Icon(RecordIcons.Chevron,"Manage YouTube Music account",tint=Ink)
-        }
-        Row(Modifier.fillMaxWidth().height(64.dp).glass(20).clickable(onClick=likedSongs).padding(10.dp),verticalAlignment=Alignment.CenterVertically) {
-            Box(Modifier.size(45.dp).glass(24,1.5f).background(Color(0xffad5670).copy(alpha=.25f),CircleShape),contentAlignment=Alignment.Center){Icon(RecordIcons.Heart,null,tint=Ink)}
-            Column(Modifier.weight(1f).padding(start=12.dp)){Text("Saved records",fontSize=18.sp,color=Ink,fontWeight=FontWeight.Medium);Text("${liked.size} saved in Afterglow",fontSize=12.sp,color=Muted)}
-            Icon(RecordIcons.Chevron,"Open saved records",tint=Ink)
-        }
-        Row(verticalAlignment=Alignment.CenterVertically){Text("Collected records",fontSize=23.sp,color=Ink,fontWeight=FontWeight.Medium);Spacer(Modifier.weight(1f));Text("${collected.size} saved",fontSize=13.sp,color=Muted)}
-        if(collected.isEmpty()) Text("Save music to see it here.",color=Muted,fontSize=13.sp)
-        collected.chunked(3).forEach { chunk ->
-            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                chunk.forEach { r->
-                    Column(Modifier.weight(1f).clickable{m.open(r)}) {
-                        Cover(r,Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(7.dp)))
-                        Spacer(Modifier.height(5.dp));Text(r.title,color=Ink,fontSize=13.sp,maxLines=1,overflow=TextOverflow.Ellipsis);Text(r.artist,color=Muted,fontSize=11.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
-                    }
-                }
-                repeat(3-chunk.size){Spacer(Modifier.weight(1f))}
-            }
-        }
-        if(m.remoteLikedPlaylists.isNotEmpty()) {
-            Row(verticalAlignment=Alignment.CenterVertically){Text("Liked playlists",color=Ink,fontSize=23.sp,fontWeight=FontWeight.Medium);Spacer(Modifier.weight(1f));Text("YouTube Music",fontSize=12.sp,color=Muted)}
-            m.remoteLikedPlaylists.forEach { playlist ->
-                RecordRow(playlist,"YouTube Music playlist",{m.open(playlist)})
-            }
-        }
-        Row(verticalAlignment=Alignment.CenterVertically){Text("Local records",color=Ink,fontSize=23.sp,fontWeight=FontWeight.Medium);Spacer(Modifier.weight(1f));GlassIcon(RecordIcons.Add,"Import audio",onClick=importAudio)}
-        m.localRecords.forEach { r->RecordRow(r,"Local audio",{m.open(r)}) }
-        Primary("Import a song",RecordIcons.File,Modifier.fillMaxWidth(),importAudio)
-        if(m.localRecords.isEmpty())Text("Play a song from your phone, with its artwork or a cover you choose.",color=Muted,fontSize=13.sp)
-        Spacer(Modifier.height(bottomClearance+8.dp))
-    }
-}
-
 @Composable
 private fun RecordRow(r:Record,subtitle:String,onClick:()->Unit,title:String=r.title){
     Row(Modifier.fillMaxWidth().height(74.dp).glass(19).clickable(onClick=onClick).padding(8.dp),verticalAlignment=Alignment.CenterVertically){

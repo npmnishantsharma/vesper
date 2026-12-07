@@ -143,6 +143,15 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     var remoteExploreError by mutableStateOf<String?>(null); private set
     var remoteLikedPlaylists by mutableStateOf(emptyList<Record>()); private set
     var remoteLikedPlaylistsLoading by mutableStateOf(false); private set
+    var remoteLikedPlaylistsFailed by mutableStateOf(false); private set
+    private var likedPlaylistsGeneration=0
+    internal var libraryFilter by mutableStateOf(LibraryFilter.ALL)
+    internal var libraryViews by mutableStateOf(LibraryViewPreferences.decode(
+        prefs.getString("library_views",null),prefs.getBoolean("library_grid",false))); private set
+    internal fun updateLibraryLayout(target:LibraryLayoutTarget,layout:HomeLayout) {
+        libraryViews=libraryViews.choose(target,layout)
+        prefs.edit().putString("library_views",libraryViews.encode()).apply()
+    }
     var remoteBrowse by mutableStateOf<YouTubePage?>(null); private set
     var remoteBrowseTitle by mutableStateOf(""); private set
     var remoteBrowseLoading by mutableStateOf(false); private set
@@ -243,8 +252,10 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         remoteExplore = null
         remoteExploreLoading = false
         remoteExploreError = null
+        likedPlaylistsGeneration++
         remoteLikedPlaylists = emptyList()
         remoteLikedPlaylistsLoading = false
+        remoteLikedPlaylistsFailed = false
         remoteBrowse = null
         remoteBrowseTitle = ""
         remoteBrowseLoading = false
@@ -274,6 +285,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         searchContinuation = null
         remoteKnown = remoteKnown.filter { it.id in liked }
         youtubeAccountRevision = youtubeSession.revision
+        clearListeningHistory()
     }
 
     private fun rememberRemote(items: List<Record>) {
@@ -471,13 +483,23 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
 
     suspend fun loadLikedPlaylists() {
         if (!youtubeAccountConnected || remoteLikedPlaylistsLoading) return
+        val generation=++likedPlaylistsGeneration
+        val revision=youtubeAccountRevision
+        fun current()=generation==likedPlaylistsGeneration && revision==youtubeAccountRevision && youtubeAccountConnected
         remoteLikedPlaylistsLoading = true
+        remoteLikedPlaylistsFailed = false
         try {
-            remoteLikedPlaylists = youtube.likedPlaylists()
-            rememberRemote(remoteLikedPlaylists)
+            val playlists=youtube.likedPlaylists()
+            if(current()) {
+                remoteLikedPlaylists=playlists.distinctBy { it.id }
+                rememberRemote(remoteLikedPlaylists)
+            }
         } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
-        catch (error: Exception) { ErrorReporter.report("catalog", "liked_playlists", error) }
-        finally { remoteLikedPlaylistsLoading = false }
+        catch (error: Exception) {
+            ErrorReporter.report("catalog", "liked_playlists", error)
+            if(current())remoteLikedPlaylistsFailed=true
+        }
+        finally { if(generation==likedPlaylistsGeneration)remoteLikedPlaylistsLoading=false }
     }
 
     fun lyricsFor(trackId: String): String? = remoteLyrics.takeIf { playbackExtrasTrackId == trackId }
@@ -785,6 +807,17 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     }
     var screen by mutableStateOf(Screen.HOME); private set
     var selected by mutableStateOf<Record?>(null); private set
+    private val historyStore=ListeningHistory(app)
+    internal var listeningHistory by mutableStateOf(historyStore.read()); private set
+    private val historyListener=android.content.SharedPreferences.OnSharedPreferenceChangeListener { _,_ ->
+        listeningHistory=historyStore.read()
+    }
+    internal fun clearListeningHistory() {
+        historyStore.clear()
+        listeningHistory=emptyList()
+    }
+    internal var downloadedIds by mutableStateOf(prefs.getStringSet("downloaded_audio",emptySet())!!.toSet()); private set
+    internal val downloadedRecords get()=localRecords.filter { it.id in downloadedIds }
     private val lastPlayback = LastPlaybackStore(app)
     private val restoredPlayback = lastPlayback.read()
     var currentRecord by mutableStateOf(restoredPlayback?.record?.let { saved ->
@@ -811,6 +844,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     private var controller: MediaController? = null
     private val future = MediaController.Builder(app, SessionToken(app,ComponentName(app,PlaybackService::class.java))).buildAsync()
     init {
+        historyStore.observe(historyListener)
         prefs.edit().remove("source").putStringSet("liked",liked).apply()
         if (youtubeSession.enabled) verifyYoutubeAccount()
         future.addListener({
@@ -1077,7 +1111,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     }
     fun toggleLike(record:Record) { if (record.remoteKind != null) rememberRemote(listOf(record)); liked=if(record.id in liked) liked-record.id else liked+record.id; prefs.edit().putStringSet("liked",liked).apply(); if (record.remoteKind != null) saveRemoteFavorites() }
 
-    fun importAudio(uri: Uri) {
+    fun importAudio(uri: Uri, downloaded:Boolean=false) {
         viewModelScope.launch {
             val record=withContext(Dispatchers.IO) { runCatching {
                 app.contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -1094,7 +1128,14 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
                 } finally { retriever.release() }
             }.onFailure { ErrorReporter.report("library", "import_audio", it) }.getOrNull() }
             if(record==null) { message="Couldn't import this audio file."; return@launch }
-            localRecords=localRecords+record; saveLocal(); selected=record; detailOrigin=Screen.LIBRARY; screen=Screen.ALBUM
+            val existing=localRecords.firstOrNull { it.tracks.singleOrNull()?.uri==uri.toString() }
+            val imported=existing ?: record
+            if(existing==null) { localRecords=localRecords+imported; saveLocal() }
+            if(downloaded) {
+                downloadedIds=downloadedIds+imported.id
+                prefs.edit().putStringSet("downloaded_audio",downloadedIds).apply()
+            }
+            selected=imported; detailOrigin=Screen.LIBRARY; screen=Screen.ALBUM
         }
     }
     fun setCover(record:Record,uri:Uri) {
@@ -1147,5 +1188,8 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
             Record(id,title,o.getString("artist"),Source.LOCAL,"Local audio",artUri=o.optString("art").ifBlank { null },tracks=listOf(Track(title,o.getInt("seconds"),o.getString("uri"),id)),colors=(0 until c.length()).map { Color(c.getInt(it)) })
         }
     }.getOrDefault(emptyList())
-    override fun onCleared() { MediaController.releaseFuture(future); super.onCleared() }
+    override fun onCleared() {
+        historyStore.unobserve(historyListener)
+        MediaController.releaseFuture(future); super.onCleared()
+    }
 }

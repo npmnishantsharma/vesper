@@ -390,27 +390,41 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
 internal fun HomeLayoutPopupContent(m:RoomModel, selected:YouTubeSection,onDismiss:()->Unit) {
     val options=m.homePreferences
     val key=selected.homeKey()
+    LayoutChoiceContent(selected.title,options.layouts[key] ?: HomeLayout.AUTO,
+        onChoose={choice ->
+            m.updateHomePreferences(options.copy(layouts=options.layouts+(key to choice)))
+            onDismiss()
+        },onRemove={
+            m.updateHomePreferences(options.copy(hidden=options.hidden+key))
+            onDismiss()
+        })
+}
+
+@Composable
+internal fun LayoutChoiceContent(
+    title:String,selected:HomeLayout,onChoose:(HomeLayout)->Unit,
+    onRemove:(()->Unit)?=null,description:String="Choose layout"
+) {
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(12.dp),
         verticalArrangement=Arrangement.spacedBy(4.dp)) {
-        Text(selected.title, color = Ink, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(8.dp))
-        Text("Choose layout", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 8.dp))
+        Text(title,color=Ink,fontWeight=FontWeight.SemiBold,maxLines=1,
+            overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(8.dp))
+        Text(description,color=Muted,fontSize=12.sp,modifier=Modifier.padding(horizontal=8.dp))
         HomeLayout.entries.chunked(2).forEach { pair ->
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            pair.forEach { choice ->
-                val active = (options.layouts[key] ?: HomeLayout.AUTO) == choice
-                Column(Modifier.weight(1f).glass(14, if (active) 1.5f else .75f)
-                    .clickable { m.updateHomePreferences(options.copy(layouts = options.layouts + (key to choice))); onDismiss() }
-                    .padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    LayoutGlyph(choice)
-                    Text(choice.label, color = if (active) Accent else Ink, fontSize = 11.sp, maxLines = 1)
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                pair.forEach { choice ->
+                    val active=selected==choice
+                    Column(Modifier.weight(1f).glass(14,if(active)1.5f else .75f)
+                        .clickable { onChoose(choice) }.padding(8.dp),
+                        verticalArrangement=Arrangement.spacedBy(5.dp)) {
+                        LayoutGlyph(choice)
+                        Text(choice.label,color=if(active)Accent else Ink,fontSize=11.sp,maxLines=1)
+                    }
                 }
+                if(pair.size==1)Spacer(Modifier.weight(1f))
             }
-            if (pair.size == 1) Spacer(Modifier.weight(1f))
         }
-        }
-        TextButton(onClick = { m.updateHomePreferences(options.copy(hidden = options.hidden + key)); onDismiss() }) {
-        Text("Remove widget", color = Accent)
-        }
+        if(onRemove!=null)TextButton(onClick=onRemove){Text("Remove widget",color=Accent)}
     }
 }
 

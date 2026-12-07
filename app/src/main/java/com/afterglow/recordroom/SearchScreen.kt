@@ -257,7 +257,7 @@ private fun SearchHeading(label:String) {
 }
 
 @Composable
-private fun SearchFilterChip(label:String,active:Boolean,onClick:()->Unit) {
+internal fun SearchFilterChip(label:String,active:Boolean,onClick:()->Unit) {
     Row(Modifier.height(40.dp).glass(20,if(active)1.55f else .65f)
         .clickable(role=Role.Tab,onClick=onClick).semantics { selected=active }.padding(horizontal=15.dp),
         verticalAlignment=Alignment.CenterVertically) {
@@ -267,7 +267,7 @@ private fun SearchFilterChip(label:String,active:Boolean,onClick:()->Unit) {
 }
 
 @Composable
-private fun SearchResultRow(record:Record,video:Boolean=false,onClick:()->Unit) {
+internal fun SearchResultRow(record:Record,video:Boolean=false,onClick:()->Unit) {
     val artist=record.remoteKind==YouTubeKind.ARTIST
     val song=record.playsDirectlyOnTap()
     val kind=when {
@@ -292,7 +292,7 @@ private fun SearchResultRow(record:Record,video:Boolean=false,onClick:()->Unit) 
 }
 
 @Composable
-private fun SearchSkeletonRow() {
+internal fun SearchSkeletonRow() {
     val phase=rememberInfiniteTransition(label="search shimmer").animateFloat(-.8f,1.8f,
         infiniteRepeatable(tween(1900,easing=LinearEasing)),label="search shimmer phase")
     Row(Modifier.fillMaxWidth().height(74.dp).glass(18,.65f).padding(horizontal=9.dp),

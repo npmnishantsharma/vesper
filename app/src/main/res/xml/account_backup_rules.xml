@@ -3,4 +3,5 @@
     <exclude domain="root" path="app_webview"/>
     <exclude domain="sharedpref" path="youtube_account.xml"/>
         <exclude domain="sharedpref" path="last_playback.xml"/>
+        <exclude domain="sharedpref" path="listening_history.xml"/>
 </full-backup-content>
