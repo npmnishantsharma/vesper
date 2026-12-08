@@ -182,32 +182,6 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     private val removedQueueIds=mutableSetOf<String>()
     private var queueGeneration=0L
     // Lyrics are automatic. Old customization preferences are deliberately ignored.
-    internal var lyricMode by mutableStateOf(lyricSyncMode(app)); private set
-    internal fun updateLyricMode(mode:LyricSyncMode) {
-        lyricMode=mode
-        saveLyricSyncMode(app,mode)
-    }
-    private val modelDownload= kotlinx.coroutines.flow.MutableStateFlow(LyricModelDownloadState())
-    internal val lyricModelDownload:kotlinx.coroutines.flow.StateFlow<LyricModelDownloadState> get()=modelDownload
-    private var modelDownloadJob:Job?=null
-    internal fun downloadLyricModel() {
-        if(modelDownloadJob?.isActive==true || modelDownload.value.active)return
-        modelDownload.value=LyricModelDownloadState(active=true)
-        modelDownloadJob=viewModelScope.launch {
-            try {
-                LyricModelPack.download(app) { bytes ->
-                    modelDownload.value=LyricModelDownloadState(active=true,received=bytes)
-                }
-                modelDownload.value=LyricModelDownloadState(received=LyricModelPack.totalBytes,message="English model installed.")
-            } catch(cancel:kotlinx.coroutines.CancellationException) {
-                modelDownload.value=LyricModelDownloadState(message="Download cancelled.")
-                throw cancel
-            } catch(error:Exception) {
-                modelDownload.value=LyricModelDownloadState(message="Download failed. Check your connection and available storage, then retry.")
-            }
-        }
-    }
-    internal fun cancelLyricModelDownload() { modelDownloadJob?.cancel() }
     private val lyricsAggregator=LyricsAggregator()
     private val lyricProviderOrder=listOf(LyricsSource.BETTER,LyricsSource.LYRICSPLUS,
         LyricsSource.UNISON,LyricsSource.SIMPMUSIC,LyricsSource.QQ,LyricsSource.KUGOU)
@@ -1306,6 +1280,11 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     internal fun updateHomePreferences(value:HomePreferences) {
         homePreferences=value
         homePrefs.edit().putString("settings",value.encode()).apply()
+    }
+    internal var playerLayout by mutableStateOf(PlayerLayout.decode(prefs.getString("player_layout",null))); private set
+    internal fun updatePlayerLayout(value:PlayerLayout) {
+        playerLayout=value
+        prefs.edit().putString("player_layout",value.name).apply()
     }
     internal var backgroundPreferences by mutableStateOf(BackgroundPreferences.decode(
         prefs.getString("background_preferences",null))); private set

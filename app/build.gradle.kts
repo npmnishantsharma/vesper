@@ -23,7 +23,6 @@ kotlin {
     compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) }
 }
 dependencies {
-    implementation(files("libs/sherpa-onnx-1.12.21.aar"))
     implementation("com.github.MetrolistGroup.innertubex:innertubex:v0.13.2")
     implementation(libs.ktor.client.okhttp)
     implementation(libs.ktor.client.content.negotiation)

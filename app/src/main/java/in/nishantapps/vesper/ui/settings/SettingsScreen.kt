@@ -22,7 +22,7 @@ import androidx.compose.ui.unit.sp
 @Composable
 internal fun SettingsScreen(
     m:RoomModel, scroll:ScrollState, topClearance:Dp,bottomClearance:Dp,
-    account:()->Unit,customize:()->Unit,playback:()->Unit,about:()->Unit,resetHome:()->Unit,background:()->Unit,openInsights:()->Unit,openLyrics:()->Unit
+    account:()->Unit,customize:()->Unit,playback:()->Unit,about:()->Unit,resetHome:()->Unit,background:()->Unit,openInsights:()->Unit,playerAppearance:()->Unit
 ) {
     val options=m.homePreferences
     Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal=20.dp)
@@ -77,6 +77,8 @@ internal fun SettingsScreen(
             SettingsLink("Reset Home layout","Restore the default shelf order and visibility",resetHome)
         }
         SettingsGroup("Appearance & motion") {
+            SettingsLink("Player layout",m.playerLayout.label,playerAppearance)
+            SettingsDivider()
             SettingsLink("Background",m.backgroundPreferences.mode.label,background)
             SettingsDivider()
             SettingsToggle("Motion-reactive fluid","Respond to the movement of your phone",m.motionBackground,m::updateMotionBackground)
@@ -86,8 +88,6 @@ internal fun SettingsScreen(
         }
         SettingsGroup("Playback") {
             SettingsLink("Playback settings","Quality, equalizer, stereo balance and playback controls",playback)
-            SettingsDivider()
-            SettingsLink("Lyrics synchronization",m.lyricMode.label,openLyrics)
         }
         SettingsGroup("Listening insights") {
             SettingsLink("Vesper Insights","Listening time, top songs, artists and albums",openInsights)

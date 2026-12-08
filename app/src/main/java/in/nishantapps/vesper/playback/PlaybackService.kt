@@ -6,8 +6,6 @@ import `in`.nishantapps.vesper.data.catalog.*
 import `in`.nishantapps.vesper.playback.history.*
 import `in`.nishantapps.vesper.playback.audio.*
 import `in`.nishantapps.vesper.playback.insights.PlaybackInsights
-import `in`.nishantapps.vesper.playback.lyrics.LiveLyricsBridge
-import `in`.nishantapps.vesper.playback.lyrics.LyricsAudioSink
 
 import android.app.PendingIntent
 import android.content.Context
@@ -124,7 +122,6 @@ class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
     private var audioProvider: DirectAudioProvider? = null
     private var musicHaptics:MusicHapticsController?=null
-    private var lyricsAi:LiveLyricsBridge.Controller?=null
     private lateinit var lastPlayback: LastPlaybackStore
     private lateinit var insights:PlaybackInsights
     private lateinit var audioPrefs:android.content.SharedPreferences
@@ -144,11 +141,11 @@ class PlaybackService : MediaSessionService() {
         val factory = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
                 context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean
-            ): AudioSink = LyricsAudioSink(DefaultAudioSink.Builder(context)
+            ): AudioSink = DefaultAudioSink.Builder(context)
                 .setAudioProcessors(arrayOf(PulseProcessor(),tone))
                 .setEnableFloatOutput(false)
                 .setEnableAudioTrackPlaybackParams(false)
-                .build())
+                .build()
         }
         val youtube = InnerTubeClient(applicationContext)
         val provider = InnerTubeXAudioProvider(youtube)
@@ -178,7 +175,6 @@ class PlaybackService : MediaSessionService() {
             .setAudioAttributes(AudioAttributes.DEFAULT, true)
             .setHandleAudioBecomingNoisy(true)
             .build()
-        lyricsAi=LiveLyricsBridge.Controller(applicationContext,player)
         val haptics=MusicHapticsController(applicationContext,AudioPulse.tactileMailbox,{player.isPlaying})
         musicHaptics=haptics
         fun applyAudioPreferences() {
@@ -207,8 +203,6 @@ class PlaybackService : MediaSessionService() {
             private var recordedItem: androidx.media3.common.MediaItem? = null
             private var recordedIndex = -1
             override fun onEvents(player: androidx.media3.common.Player, events: androidx.media3.common.Player.Events) {
-                lyricsAi?.refresh(events.contains(androidx.media3.common.Player.EVENT_POSITION_DISCONTINUITY) ||
-                    events.contains(androidx.media3.common.Player.EVENT_MEDIA_ITEM_TRANSITION))
                 insights.sample(player,events.contains(androidx.media3.common.Player.EVENT_MEDIA_ITEM_TRANSITION))
                 if(events.contains(androidx.media3.common.Player.EVENT_POSITION_DISCONTINUITY) ||
                     events.contains(androidx.media3.common.Player.EVENT_MEDIA_ITEM_TRANSITION))haptics.reset()
@@ -287,7 +281,6 @@ class PlaybackService : MediaSessionService() {
         audioListener?.let(audioPrefs::unregisterOnSharedPreferenceChangeListener)
         audioListener=null
         musicHaptics?.close();musicHaptics=null
-        lyricsAi?.close();lyricsAi=null
         session?.let { insights.sample(it.player);lastPlayback.save(it.player); it.player.release(); it.release() }
         session = null
         audioProvider?.close()

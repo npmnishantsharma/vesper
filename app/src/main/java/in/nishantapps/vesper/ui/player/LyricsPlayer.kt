@@ -1,11 +1,6 @@
 package `in`.nishantapps.vesper.ui.player
 
 import `in`.nishantapps.vesper.core.model.isRemoteTrack
-import `in`.nishantapps.vesper.core.model.Screen
-import `in`.nishantapps.vesper.playback.playbackScope
-import androidx.compose.ui.platform.LocalContext
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 import `in`.nishantapps.vesper.core.state.*
 import `in`.nishantapps.vesper.data.catalog.*
@@ -13,6 +8,8 @@ import `in`.nishantapps.vesper.ui.components.*
 import `in`.nishantapps.vesper.playback.lyrics.*
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
@@ -36,6 +33,7 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.style.ResolvedTextDirection
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -76,42 +74,13 @@ internal fun activeSungCue(cues:List<YouTubeTranscriptCue>,rich:RichLyrics?,posi
 }
 
 @Composable
-internal fun PlayerLyrics(m:RoomModel, modifier:Modifier=Modifier,visible:Boolean=true) {
+internal fun PlayerLyrics(m:RoomModel, modifier:Modifier=Modifier,visible:Boolean=true,focused:Boolean=false,onExpand:()->Unit={}) {
     val record=m.currentRecord ?: return
     val track=record.tracks.getOrNull(m.trackIndex) ?: return
     val text=m.lyricsFor(track.id).orEmpty()
     val fallback=m.captionsFor(track.id)
     val candidate=m.wordLyricsFor(track.id)
-    val original=candidate?.takeIf { it.hasWordTiming || fallback.isEmpty() || m.timingSource(track.id)=="YouTube captions" }
-    val context=LocalContext.current
-    val mode=m.lyricMode
-    val credit=m.timingSource(track.id)
-    var estimate by remember(track.id,original,fallback,mode) { mutableStateOf(original) }
-    LaunchedEffect(track.id,original,fallback,mode,visible) {
-        if(visible && mode!=LyricSyncMode.ORIGINAL && original?.hasWordTiming!=true) {
-            estimate=withContext(Dispatchers.Default){estimatedLyrics(original,fallback,credit)}
-        } else estimate=original
-    }
-    val aiBase=estimate?.takeIf { it.timingNote!=null && it.hasWordTiming && englishLyricText(it.lines) }
-    val scope=remember(m.youtubeAccountRevision){playbackScope(context)}
-    val request=remember(track.id,aiBase,mode,scope) {
-        if(aiBase!=null && mode in setOf(LyricSyncMode.AUTO,LyricSyncMode.AI))
-            LyricAiRequest(track.id,scope,mode,aiBase) else null
-    }
-    val activeRequest=request?.takeIf { visible && m.screen==Screen.PLAYER }
-    DisposableEffect(activeRequest) {
-        activeRequest?.let(LiveLyricsBridge::request)
-        onDispose{activeRequest?.let(LiveLyricsBridge::release)}
-    }
-    val refined=if(activeRequest!=null)activeRequest.refined.collectAsState().value else emptyMap()
-    val aiStatus=if(activeRequest!=null)activeRequest.status.collectAsState().value else null
-    val rich=remember(estimate,refined,aiStatus) {
-        estimate?.let{base ->
-            if(refined.isNotEmpty())base.copy(lines=base.lines.mapIndexed{i,line->refined[i]?.let{line.copy(words=it)}?:line},
-                timingNote="AI-enhanced timing · estimated elsewhere")
-            else if(base.timingNote!=null && aiStatus!=null)base.copy(timingNote=aiStatus) else base
-        }
-    }
+    val rich=candidate?.takeIf { it.hasWordTiming || fallback.isEmpty() || m.timingSource(track.id)=="YouTube captions" }
     val cues=remember(rich,fallback) { rich?.cues ?: fallback }
     val timed=cues.isNotEmpty()
     val clock=remember(track.id) { mutableLongStateOf(m.lyricClock(track.id)) }
@@ -132,8 +101,16 @@ internal fun PlayerLyrics(m:RoomModel, modifier:Modifier=Modifier,visible:Boolea
     Box(modifier) {
         key(track.id,timed) {
             when {
-                timed -> TimedLyricViewport(cues,clock,Modifier.fillMaxSize(),fontSize,rich) { cue ->
+                timed -> if(focused) {
+                    CurrentLyricViewport(cues,rich,clock,Modifier.fillMaxSize())
+                } else TimedLyricViewport(cues,clock,Modifier.fillMaxSize(),fontSize,rich) { cue ->
                     if(m.duration>0)m.seek((cue.startOffsetMs.toFloat()/m.duration).coerceIn(0f,1f))
+                }
+                focused && text.isNotBlank() -> Column(Modifier.align(Alignment.Center).padding(16.dp),
+                    horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                    Text("Lyrics are not synchronized",color=Ink,fontSize=22.sp,textAlign=TextAlign.Center,fontWeight=FontWeight.SemiBold)
+                    Text("Open full lyrics to read along.",color=Muted,fontSize=13.sp,textAlign=TextAlign.Center)
+                    TextButton(onClick=onExpand){Text("View lyrics")}
                 }
                 text.isNotBlank() -> {
                     val lines=remember(text) { text.lineSequence().map(String::trim).filter(String::isNotBlank).toList() }
@@ -158,6 +135,35 @@ internal fun PlayerLyrics(m:RoomModel, modifier:Modifier=Modifier,visible:Boolea
                             else m.loadSyncedLyrics(force=true)
                         }) { Text("Try again") }
                     }
+                }
+            }
+        }
+    }
+}
+
+/** Focus view shows only a real currently active provider cue. No fabricated
+ * timings for plain lyrics, and no held line during a known instrumental gap. */
+@Composable
+private fun CurrentLyricViewport(cues:List<YouTubeTranscriptCue>,rich:RichLyrics?,
+    position:State<Long>,modifier:Modifier) {
+    val active by remember(cues,rich,position) { derivedStateOf { activeSungCue(cues,rich,position.value) } }
+    BoxWithConstraints(modifier,contentAlignment=Alignment.Center) {
+        val fontSize=if(maxHeight<180.dp)24 else 34
+        AnimatedContent(targetState=active,modifier=Modifier.fillMaxWidth(),
+            transitionSpec={fadeIn(tween(220)) togetherWith fadeOut(tween(110))},
+            contentAlignment=Alignment.Center,label="current lyric") { index ->
+            val cue=cues.getOrNull(index)
+            if(cue==null) {
+                // Instrumental sections and the introduction have no current words.
+                Icon(RecordIcons.Lyrics,"No active lyric",Modifier.size(32.dp),tint=Muted.copy(alpha=.65f))
+            } else {
+                val line=rich?.lines?.getOrNull(index)
+                Column(Modifier.fillMaxWidth().heightIn(max=maxHeight).verticalScroll(rememberScrollState()).padding(vertical=8.dp),
+                    horizontalAlignment=Alignment.CenterHorizontally) {
+                    if(line!=null && line.words.isNotEmpty()) {
+                        KaraokeLine(line,position,fontSize,TextAlign.Center)
+                    } else Text(cue.text,color=Ink,fontSize=fontSize.sp,lineHeight=(fontSize+9).sp,
+                        fontWeight=FontWeight.Bold,textAlign=TextAlign.Center,modifier=Modifier.fillMaxWidth())
                 }
             }
         }
@@ -208,14 +214,12 @@ private fun TimedLyricViewport(cues:List<YouTubeTranscriptCue>,position:State<Lo
             if(rich!=null) item("lyrics-credit") {
                 val uri=LocalUriHandler.current
                 Column(Modifier.fillMaxWidth().padding(vertical=8.dp)) {
-                    if(rich.creditOverride!=null)Text("Lyrics from "+rich.creditOverride,color=Muted,fontSize=12.sp)
-                    else if(rich.provider==LyricsSource.UNISON) {
+                    if(rich.provider==LyricsSource.UNISON) {
                         Text("Lyrics from Unison",color=Muted,fontSize=12.sp,
                             modifier=Modifier.clickable { uri.openUri("https://unison.betterlyrics.org/song/"+rich.videoId) })
                         Text("Submitted by "+rich.contributor,color=Muted,fontSize=12.sp,
                             modifier=Modifier.clickable { uri.openUri("https://unison.betterlyrics.org/curator/"+rich.contributorId) })
                     } else Text("Lyrics from "+rich.provider.label+(rich.upstream?.let { " · "+it } ?: ""),color=Muted,fontSize=12.sp)
-                    rich.timingNote?.let { Text(it,color=Muted,fontSize=12.sp) }
                 }
             }
         }
@@ -229,7 +233,7 @@ private fun TimedLyricViewport(cues:List<YouTubeTranscriptCue>,position:State<Lo
  *  Only the active row reads the frame clock in its draw phase.
  */
 @Composable
-private fun KaraokeLine(line:WordLyricLine,position:State<Long>,fontSize:Int) {
+private fun KaraokeLine(line:WordLyricLine,position:State<Long>,fontSize:Int,textAlign:TextAlign=TextAlign.Start) {
     var layout by remember(line.cue.text,fontSize) { mutableStateOf<TextLayoutResult?>(null) }
     val lit=Ink
     Text(line.cue.text,modifier=Modifier.fillMaxWidth().drawWithContent {
@@ -278,7 +282,7 @@ private fun KaraokeLine(line:WordLyricLine,position:State<Long>,fontSize:Int) {
         }
         clipPath(completed) { drawText(result,color=lit) }
     },color=Ink.copy(alpha=.35f),fontSize=fontSize.sp,lineHeight=(fontSize+6).sp,fontWeight=FontWeight.Bold,
-        onTextLayout={layout=it})
+        textAlign=textAlign,onTextLayout={layout=it})
 }
 
 private fun Modifier.lyricEdges():Modifier = graphicsLayer { compositingStrategy=CompositingStrategy.Offscreen }

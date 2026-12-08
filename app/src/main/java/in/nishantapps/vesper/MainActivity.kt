@@ -375,6 +375,10 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                     // Album artwork stays visible, but fades into the shared fluid instead of
                     // replacing it with a separate opaque background.
                     if(route==Screen.ALBUM && backdrop != null) AlbumBackdrop(backdrop,artHandoff,transparentBody=true)
+                    if(route==Screen.PLAYER && m.playerLayout==PlayerLayout.IMMERSIVE) {
+                        val artwork=m.currentRecord?.let{r->r.tracks.getOrNull(m.trackIndex)?.let{r.forQueueTrack(it)}}
+                        if(artwork!=null)ImmersivePlayerBackdrop(artwork,Modifier.matchParentSize())
+                    }
                     Column(Modifier.fillMaxSize().windowInsetsPadding(if (detail) WindowInsets.safeDrawing else feedInsets)) {
                         Box(Modifier.weight(1f).then(if (!detail) Modifier.nestedScroll(headerScroll) else Modifier)) {
                             when(route) {
@@ -397,7 +401,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                                     account={sheet="YouTube Music account"},
                                     customize={m.navigate(Screen.HOME);homeEditing=true},
                                     playback={sheet="Playback settings"},about={sheet="About"},resetHome={confirmHomeReset=true},
-                                    background={sheet="Background"},openInsights={sheet="Insights"},openLyrics={sheet="Lyrics synchronization"})
+                                    background={sheet="Background"},openInsights={sheet="Insights"},playerAppearance={sheet="Player layout"})
                             }
                         }
                     }
@@ -572,7 +576,6 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                 "sheet:Queue" -> Box(Modifier.fillMaxWidth()) {
                     EditableQueue(m)
                 }
-                "sheet:Lyrics synchronization" -> LyricsSyncOptions(m)
                 "sheet:Insights" -> InsightsContent(m.youtubeAccountRevision.toLong(),insightPeriod,{insightPeriod=it},{sheet="Clear insights"})
                 "sheet:Made for you" -> MixesContent(m,onMix={chosenMix=it;sheet="Personal mix"})
                 "sheet:Personal mix" -> chosenMix?.let { mix ->
@@ -608,6 +611,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                         PlaylistSort.entries.firstOrNull { it.label==label }?.let { playlistSort=it }
                         sheet=null
                     })
+                "sheet:Player layout" -> PlayerLayoutOptions(m) {sheet=null}
                 "sheet:Background" -> Box(Modifier.fillMaxWidth()) {
                     BackgroundSettings(m.backgroundPreferences,prepared?.pigment,
                         onApply={m.updateBackgroundPreferences(it);sheet=null})
@@ -649,6 +653,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                         "Player options" -> {
                             Text(r?.title.orEmpty(),color=Ink,maxLines=1,overflow=TextOverflow.Ellipsis)
                             TextButton(onClick={sheet="Playback settings"}) { Text("Playback settings") }
+                            TextButton(onClick={sheet="Player layout"}) { Text("Player layout") }
                             HorizontalDivider(color=Ink.copy(alpha=.08f))
                             val supported=remember(context){musicVibrator(context)!=null}
                             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {

@@ -17,7 +17,7 @@ internal data class TimedWord(val from:Int,val to:Int,val startMs:Long,val endMs
 internal data class WordLyricLine(val cue:YouTubeTranscriptCue,val words:List<TimedWord>,
     val translation:String?=null,val romanization:String?=null)
 internal data class RichLyrics(val lines:List<WordLyricLine>,val videoId:String,val contributor:String,val contributorId:String,val provider:LyricsSource=LyricsSource.UNISON,
-    val upstream:String?=null,val creditOverride:String?=null,val timingNote:String?=null) {
+    val upstream:String?=null) {
     val hasWordTiming get()=lines.any { it.words.size>=2 }
     val cues get()=lines.map { it.cue }
 }

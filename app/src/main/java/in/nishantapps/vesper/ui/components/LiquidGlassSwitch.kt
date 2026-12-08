@@ -129,12 +129,12 @@ internal fun LiquidGlassSwitch(checked:Boolean,onCheckedChange:(Boolean)->Unit,m
 }
 
 @Composable
-private fun rememberSwitchLens(centerDp:Float,widthDp:Float,heightDp:Float,amount:Float):RenderEffect? {
+internal fun rememberSwitchLens(centerDp:Float,widthDp:Float,heightDp:Float,amount:Float,centerYDp:Float=24f):RenderEffect? {
     val density=LocalDensity.current.density
-    return remember(centerDp,widthDp,heightDp,amount,density) {
+    return remember(centerDp,widthDp,heightDp,amount,density,centerYDp) {
         if(Build.VERSION.SDK_INT<33 || amount<.01f)null
         else runCatching {
-            switchLensEffect(centerDp*density,24f*density,widthDp*density,heightDp*density,amount,density)
+            switchLensEffect(centerDp*density,centerYDp*density,widthDp*density,heightDp*density,amount,density)
         }.getOrNull()
     }
 }
