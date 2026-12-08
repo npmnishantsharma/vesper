@@ -19,7 +19,7 @@ internal data class AudioPreferences(
     val equalizer:Boolean=false,val preset:EqPreset=EqPreset.FLAT,
     val bands:List<Int> = EqPreset.FLAT.bands,
     val normalization:Boolean=false,val skipSilence:Boolean=false,
-    val balance:Int=0,val musicHaptics:Boolean=false
+    val balance:Int=0
 ) {
     companion object {
         fun read(prefs:SharedPreferences):AudioPreferences {
@@ -28,7 +28,7 @@ internal data class AudioPreferences(
                 ?.takeIf{it.size==5} ?: preset.bands
             return AudioPreferences(runCatching{QualityPreference.valueOf(prefs.getString("quality","HIGH")!!)}.getOrDefault(QualityPreference.HIGH),
                 prefs.getBoolean("eq_enabled",false),preset,bands,prefs.getBoolean("normalize",false),prefs.getBoolean("skip_silence",false),
-                prefs.getInt("stereo_balance",0).coerceIn(-100,100),prefs.getBoolean("music_haptics",false))
+                prefs.getInt("stereo_balance",0).coerceIn(-100,100))
         }
     }
     fun save(prefs:SharedPreferences) {
@@ -36,7 +36,7 @@ internal data class AudioPreferences(
             .putString("eq_preset",preset.name).putString("eq_bands",bands.joinToString(","))
             .putBoolean("normalize",normalization).putBoolean("skip_silence",skipSilence)
             .putInt("stereo_balance",balance.coerceIn(-100,100))
-            .putBoolean("music_haptics",musicHaptics).apply()
+            .apply()
     }
 }
 internal fun audioPreferences(context:Context)=context.getSharedPreferences("audio_preferences",Context.MODE_PRIVATE)

@@ -8,8 +8,6 @@ import `in`.nishantapps.vesper.playback.*
 import `in`.nishantapps.vesper.playback.insights.*
 import `in`.nishantapps.vesper.ui.insights.*
 import `in`.nishantapps.vesper.playback.audio.EqPreset
-import `in`.nishantapps.vesper.playback.audio.HapticsVisibility
-import `in`.nishantapps.vesper.playback.audio.musicVibrator
 import `in`.nishantapps.vesper.ui.account.*
 import `in`.nishantapps.vesper.ui.album.*
 import `in`.nishantapps.vesper.ui.components.*
@@ -94,15 +92,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onResume() {
-        super.onResume()
-        HapticsVisibility.setForeground(true)
-    }
-    override fun onPause() {
-        HapticsVisibility.setForeground(false)
-        super.onPause()
-    }
-
     private fun hideStatusBar() {
         WindowCompat.getInsetsController(window, window.decorView).apply {
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -181,7 +170,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
     val browseScroll = rememberLazyListState()
     val miniRecord = m.currentRecord?.takeIf { !it.isDemo && it.tracks.getOrNull(m.trackIndex) != null }
     // Only reserve room at the end of scrollable content, never shrink its viewport.
-    val chromeClearance = 82.dp + if (miniRecord != null) 64.dp else 0.dp
+    val chromeClearance = 82.dp + if (miniRecord != null) m.miniPlayerStyle.height.dp else 0.dp
     val homeClearance by animateDpAsState(if(editingHome)0.dp else chromeClearance,tween(300,easing=FastOutSlowInEasing),label="home edit clearance")
     // Reserve the header/cutout only at the beginning of scrollable feeds.
     // The viewport itself extends behind the former status-bar area.
@@ -329,7 +318,8 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
         addWidgetBounds?.takeIf { editLens }?.translate(-feedOrigin),
         doneBounds?.takeIf { editLens }?.translate(-feedOrigin),
         modalBounds?.takeIf { modalLens }?.translate(-feedOrigin),
-        headerLens || navLens || miniLens || editLens || modalLens || dragRect != null
+        headerLens || navLens || miniLens || editLens || modalLens || dragRect != null,
+        miniCornerRadius=m.miniPlayerStyle.radius.dp
     )
     Box(Modifier.fillMaxSize().background(Night)
         .onPreviewKeyEvent { activityTick++; navIdle = false; false }
@@ -375,10 +365,6 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                     // Album artwork stays visible, but fades into the shared fluid instead of
                     // replacing it with a separate opaque background.
                     if(route==Screen.ALBUM && backdrop != null) AlbumBackdrop(backdrop,artHandoff,transparentBody=true)
-                    if(route==Screen.PLAYER && m.playerLayout==PlayerLayout.IMMERSIVE) {
-                        val artwork=m.currentRecord?.let{r->r.tracks.getOrNull(m.trackIndex)?.let{r.forQueueTrack(it)}}
-                        if(artwork!=null)ImmersivePlayerBackdrop(artwork,Modifier.matchParentSize())
-                    }
                     Column(Modifier.fillMaxSize().windowInsetsPadding(if (detail) WindowInsets.safeDrawing else feedInsets)) {
                         Box(Modifier.weight(1f).then(if (!detail) Modifier.nestedScroll(headerScroll) else Modifier)) {
                             when(route) {
@@ -393,15 +379,15 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                                 Screen.LOADING -> LoadingScreen(m,artHandoff)
                                 Screen.ALBUM -> {
                                     val r=m.selected
-                                    if(r?.isNativePlaylist==true)NativePlaylistScreen(m,r,{sheet=it},if(miniRecord!=null)78.dp else 0.dp,playlistSort)
-                                    else AlbumScreen(m,chooseCover,{ sheet=it },if(miniRecord != null) 78.dp else 0.dp)
+                                    if(r?.isNativePlaylist==true)NativePlaylistScreen(m,r,{sheet=it},if(miniRecord!=null)m.miniPlayerStyle.albumClearance.dp else 0.dp,playlistSort)
+                                    else AlbumScreen(m,chooseCover,{ sheet=it },if(miniRecord != null) m.miniPlayerStyle.albumClearance.dp else 0.dp)
                                 }
                                 Screen.PLAYER -> PlayerScreen(m,chooseCover,{sheet=it})
                                 Screen.SETTINGS -> SettingsScreen(m,settingsScroll,topClearance,chromeClearance,
                                     account={sheet="YouTube Music account"},
                                     customize={m.navigate(Screen.HOME);homeEditing=true},
                                     playback={sheet="Playback settings"},about={sheet="About"},resetHome={confirmHomeReset=true},
-                                    background={sheet="Background"},openInsights={sheet="Insights"},playerAppearance={sheet="Player layout"})
+                                    background={sheet="Background"},openInsights={sheet="Insights"},playerAppearance={sheet="Player layout"},miniAppearance={sheet="Mini-player style"})
                             }
                         }
                     }
@@ -612,6 +598,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                         sheet=null
                     })
                 "sheet:Player layout" -> PlayerLayoutOptions(m) {sheet=null}
+                "sheet:Mini-player style" -> MiniPlayerStyleOptions(m) {sheet=null}
                 "sheet:Background" -> Box(Modifier.fillMaxWidth()) {
                     BackgroundSettings(m.backgroundPreferences,prepared?.pigment,
                         onApply={m.updateBackgroundPreferences(it);sheet=null})
@@ -654,19 +641,6 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                             Text(r?.title.orEmpty(),color=Ink,maxLines=1,overflow=TextOverflow.Ellipsis)
                             TextButton(onClick={sheet="Playback settings"}) { Text("Playback settings") }
                             TextButton(onClick={sheet="Player layout"}) { Text("Player layout") }
-                            HorizontalDivider(color=Ink.copy(alpha=.08f))
-                            val supported=remember(context){musicVibrator(context)!=null}
-                            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f).padding(end=12.dp)) {
-                                    Text("Music haptics",color=Ink,fontSize=15.sp)
-                                    Text("Experimental",color=Accent,fontSize=11.sp)
-                                    Text(if(supported)"Feel the music as changing vibration intensity and texture while Vesper is open. Uses extra battery."
-                                        else "This device has no supported vibration motor.",color=Muted,fontSize=12.sp)
-                                }
-                                if(supported)LiquidGlassSwitch(checked=m.soundSettings.musicHaptics,
-                                    onCheckedChange={m.updateSoundSettings(m.soundSettings.copy(musicHaptics=it))})
-                                else Switch(checked=false,onCheckedChange=null,enabled=false)
-                            }
                             if(r?.remoteKind!=null) {
                                 TextButton(onClick={sheet="YouTube Music account"}) { Text("YouTube Music account") }
                                 if(m.remoteRelatedRecords.isNotEmpty()) TextButton(onClick={sheet="Related music"}) { Text("Related music") }

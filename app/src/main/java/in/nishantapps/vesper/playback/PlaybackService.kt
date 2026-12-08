@@ -37,7 +37,6 @@ object AudioPulse {
     @Volatile var energy: Float = 0f
     @Volatile var bass: Float = 0f
     @Volatile var beat: Float = 0f
-    internal val tactileMailbox=TactileMailbox()
 }
 
 @UnstableApi
@@ -45,7 +44,6 @@ internal class PulseProcessor : BaseAudioProcessor() {
     private var low = 0f
     private var baseline = .02f
     private var envelope = 0f
-    private var tactileAnalyzer:TactileAnalyzer?=null
     private var scratch: ByteBuffer = ByteBuffer.allocate(0)
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
@@ -73,14 +71,8 @@ internal class PulseProcessor : BaseAudioProcessor() {
         var total = 0.0
         var bassTotal = 0.0
         var n = 0
-        val tactile=if(AudioPulse.tactileMailbox.enabled) {
-            tactileAnalyzer ?: TactileAnalyzer(inputAudioFormat.sampleRate,inputAudioFormat.channelCount) {
-                AudioPulse.tactileMailbox.offer(it,android.os.SystemClock.elapsedRealtime())
-            }.also { tactileAnalyzer=it }
-        } else { tactileAnalyzer=null;null }
         while (read.remaining() >= 2) {
             val sample=read.short
-            tactile?.sample(sample)
             val x = sample / 32768f
             low += .025f * (x - low)
             total += (x * x).toDouble()
@@ -107,8 +99,6 @@ internal class PulseProcessor : BaseAudioProcessor() {
         AudioPulse.energy = 0f
         AudioPulse.bass = 0f
         AudioPulse.beat = 0f
-        AudioPulse.tactileMailbox.clear()
-        tactileAnalyzer=null
     }
 
     override fun onReset() {
@@ -121,7 +111,6 @@ internal class PulseProcessor : BaseAudioProcessor() {
 class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
     private var audioProvider: DirectAudioProvider? = null
-    private var musicHaptics:MusicHapticsController?=null
     private lateinit var lastPlayback: LastPlaybackStore
     private lateinit var insights:PlaybackInsights
     private lateinit var audioPrefs:android.content.SharedPreferences
@@ -175,13 +164,10 @@ class PlaybackService : MediaSessionService() {
             .setAudioAttributes(AudioAttributes.DEFAULT, true)
             .setHandleAudioBecomingNoisy(true)
             .build()
-        val haptics=MusicHapticsController(applicationContext,AudioPulse.tactileMailbox,{player.isPlaying})
-        musicHaptics=haptics
         fun applyAudioPreferences() {
             val settings=AudioPreferences.read(audioPrefs)
             tone.preferences=settings
             player.skipSilenceEnabled=settings.skipSilence
-            haptics.setEnabled(settings.musicHaptics)
         }
         applyAudioPreferences()
         audioListener=android.content.SharedPreferences.OnSharedPreferenceChangeListener { _,_ ->
@@ -204,9 +190,6 @@ class PlaybackService : MediaSessionService() {
             private var recordedIndex = -1
             override fun onEvents(player: androidx.media3.common.Player, events: androidx.media3.common.Player.Events) {
                 insights.sample(player,events.contains(androidx.media3.common.Player.EVENT_MEDIA_ITEM_TRANSITION))
-                if(events.contains(androidx.media3.common.Player.EVENT_POSITION_DISCONTINUITY) ||
-                    events.contains(androidx.media3.common.Player.EVENT_MEDIA_ITEM_TRANSITION))haptics.reset()
-                else haptics.refresh()
                 if(player.currentMediaItem!=recordedItem || player.currentMediaItemIndex!=recordedIndex) {
                     recordedItem=null
                     recordedIndex=-1
@@ -280,7 +263,6 @@ class PlaybackService : MediaSessionService() {
         checkpointHandler.removeCallbacks(checkpoint)
         audioListener?.let(audioPrefs::unregisterOnSharedPreferenceChangeListener)
         audioListener=null
-        musicHaptics?.close();musicHaptics=null
         session?.let { insights.sample(it.player);lastPlayback.save(it.player); it.player.release(); it.release() }
         session = null
         audioProvider?.close()

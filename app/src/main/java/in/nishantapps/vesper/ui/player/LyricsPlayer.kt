@@ -9,6 +9,10 @@ import `in`.nishantapps.vesper.playback.lyrics.*
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
@@ -25,6 +29,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
@@ -69,7 +74,7 @@ internal fun activeSungCue(cues:List<YouTubeTranscriptCue>,position:Long):Int {
 }
 
 @Composable
-internal fun PlayerLyrics(m:RoomModel, modifier:Modifier=Modifier,visible:Boolean=true,focused:Boolean=false,onExpand:()->Unit={}) {
+internal fun PlayerLyrics(m:RoomModel, modifier:Modifier=Modifier,visible:Boolean=true,focused:Boolean=false,immersive:Boolean=false,onExpand:()->Unit={}) {
     val record=m.currentRecord ?: return
     val track=record.tracks.getOrNull(m.trackIndex) ?: return
     val text=m.lyricsFor(track.id).orEmpty()
@@ -96,6 +101,9 @@ internal fun PlayerLyrics(m:RoomModel, modifier:Modifier=Modifier,visible:Boolea
     Box(modifier) {
         key(track.id,timed) {
             when {
+                timed && immersive -> ImmersiveLyricViewport(cues,rich,clock,focused,Modifier.fillMaxSize(),fontSize) { cue ->
+                    if(m.duration>0)m.seek((cue.startOffsetMs.toFloat()/m.duration).coerceIn(0f,1f))
+                }
                 timed -> if(focused) {
                     CurrentLyricViewport(cues,rich,clock,Modifier.fillMaxSize())
                 } else TimedLyricViewport(cues,clock,Modifier.fillMaxSize(),fontSize,rich) { cue ->
@@ -136,11 +144,43 @@ internal fun PlayerLyrics(m:RoomModel, modifier:Modifier=Modifier,visible:Boolea
     }
 }
 
+/**
+ * The active lyric shares bounds between the two presentations. Surrounding
+ * rows fade independently, while both presentations read the same live clock.
+ * The list is initially positioned at the playing line, not at the song start.
+ */
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+private fun ImmersiveLyricViewport(cues:List<YouTubeTranscriptCue>,rich:RichLyrics?,
+    position:State<Long>,focused:Boolean,modifier:Modifier,fontSize:Int,onSeek:(YouTubeTranscriptCue)->Unit) {
+    SharedTransitionLayout(modifier.clipToBounds()) {
+        AnimatedContent(targetState=focused,modifier=Modifier.fillMaxSize(),
+            transitionSpec={
+                (fadeIn(tween(360,delayMillis=80)) togetherWith fadeOut(tween(240)))
+            },label="immersive lyrics expansion") { single ->
+            val visibility=this@AnimatedContent
+            val sharedRow:@Composable (Int)->Modifier={index ->
+                val cue=cues[index]
+                Modifier.sharedBounds(
+                    sharedContentState=rememberSharedContentState("lyric-${cue.startOffsetMs}-$index"),
+                    animatedVisibilityScope=visibility,
+                    boundsTransform={_,_->tween(460,easing=FastOutSlowInEasing)},
+                    resizeMode=SharedTransitionScope.ResizeMode.ScaleToBounds(),
+                    enter=fadeIn(tween(320,delayMillis=90)),
+                    exit=fadeOut(tween(250)))
+            }
+            if(single)CurrentLyricViewport(cues,rich,position,Modifier.fillMaxSize(),sharedRow)
+            else TimedLyricViewport(cues,position,Modifier.fillMaxSize(),fontSize,rich,
+                initiallyAnchored=true,sharedRow=sharedRow,onSeek=onSeek)
+        }
+    }
+}
+
 /** Focus view shows only a real currently active provider cue. No fabricated
  * timings for plain lyrics, and no held line during a known instrumental gap. */
 @Composable
 private fun CurrentLyricViewport(cues:List<YouTubeTranscriptCue>,rich:RichLyrics?,
-    position:State<Long>,modifier:Modifier) {
+    position:State<Long>,modifier:Modifier,sharedRow:@Composable (Int)->Modifier={Modifier}) {
     val active by remember(cues,position) { derivedStateOf { activeSungCue(cues,position.value) } }
     BoxWithConstraints(modifier,contentAlignment=Alignment.Center) {
         val fontSize=if(maxHeight<180.dp)24 else 34
@@ -151,7 +191,7 @@ private fun CurrentLyricViewport(cues:List<YouTubeTranscriptCue>,rich:RichLyrics
             // Leave the focused viewport empty during introductions and instrumental gaps.
             if(cue!=null) {
                 val line=rich?.lines?.getOrNull(index)
-                Column(Modifier.fillMaxWidth().heightIn(max=maxHeight).verticalScroll(rememberScrollState()).padding(vertical=8.dp),
+                Column(Modifier.fillMaxWidth().then(sharedRow(index)).heightIn(max=maxHeight).verticalScroll(rememberScrollState()).padding(vertical=8.dp),
                     horizontalAlignment=Alignment.CenterHorizontally) {
                     if(line!=null && line.words.isNotEmpty()) {
                         KaraokeLine(line,position,fontSize,TextAlign.Center)
@@ -165,8 +205,8 @@ private fun CurrentLyricViewport(cues:List<YouTubeTranscriptCue>,rich:RichLyrics
 
 @Composable
 private fun TimedLyricViewport(cues:List<YouTubeTranscriptCue>,position:State<Long>,modifier:Modifier,fontSize:Int,
-    rich:RichLyrics?,onSeek:(YouTubeTranscriptCue)->Unit) {
-    val state=rememberLazyListState()
+    rich:RichLyrics?,initiallyAnchored:Boolean=false,sharedRow:@Composable (Int)->Modifier={Modifier},
+    onSeek:(YouTubeTranscriptCue)->Unit) {
     var following by remember { mutableStateOf(true) }
     val anchor by remember(cues,position) { derivedStateOf { activePlaybackCue(cues,position.value) } }
     val active by remember(cues,position) { derivedStateOf { activeSungCue(cues,position.value) } }
@@ -180,8 +220,18 @@ private fun TimedLyricViewport(cues:List<YouTubeTranscriptCue>,position:State<Lo
     }
     BoxWithConstraints(modifier) {
         val topOffset=with(LocalDensity.current){(maxHeight*.19f).roundToPx()}
+        val initialIndex=anchor.coerceIn(0,cues.lastIndex.coerceAtLeast(0))
+        val state=rememberLazyListState(
+            initialFirstVisibleItemIndex=if(initiallyAnchored)initialIndex else 0,
+            initialFirstVisibleItemScrollOffset=if(initiallyAnchored)-topOffset else 0)
+        var firstFollow by remember { mutableStateOf(initiallyAnchored) }
         LaunchedEffect(anchor,following,topOffset,cues) {
-            if(following) state.animateScrollToItem(anchor.coerceIn(0,cues.lastIndex.coerceAtLeast(0)),-topOffset)
+            if(following) {
+                if(firstFollow) {
+                    firstFollow=false
+                    state.scrollToItem(initialIndex,-topOffset)
+                } else state.animateScrollToItem(initialIndex,-topOffset)
+            }
         }
         LazyColumn(Modifier.fillMaxSize().lyricEdges().nestedScroll(gesture),state=state,
             contentPadding=PaddingValues(top=20.dp,bottom=maxHeight*.65f),
@@ -197,7 +247,7 @@ private fun TimedLyricViewport(cues:List<YouTubeTranscriptCue>,position:State<Lo
                 val color=if(active<0)mutedColor else animatedColor
                 val blur by animateDpAsState(if(selected)0.dp else 1.6.dp,tween(340),label="lyric focus")
                 val line=rich?.lines?.getOrNull(i)
-                Column(Modifier.fillMaxWidth().clickable { onSeek(cue);following=true }.blur(blur)) {
+                Column(Modifier.fillMaxWidth().then(sharedRow(i)).clickable { onSeek(cue);following=true }.blur(blur)) {
                     if(i==active && line!=null && line.words.isNotEmpty()) {
                         KaraokeLine(line,position,fontSize)
                     } else Text(cue.text,color=color,fontSize=fontSize.sp,lineHeight=(fontSize+6).sp,fontWeight=FontWeight.Bold)

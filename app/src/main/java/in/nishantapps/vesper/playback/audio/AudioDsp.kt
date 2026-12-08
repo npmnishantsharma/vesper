@@ -124,7 +124,7 @@ internal class ToneProcessor(initial:AudioPreferences):BaseAudioProcessor() {
         val output=replaceOutputBuffer(count).order(ByteOrder.nativeOrder())
         val config=preferences
         // Moving the balance slider must not reset the EQ filters or loudness envelope.
-        val toneConfig=config.copy(balance=0,quality=QualityPreference.HIGH,skipSilence=false,musicHaptics=false)
+        val toneConfig=config.copy(balance=0,quality=QualityPreference.HIGH,skipSilence=false)
         if(applied!=toneConfig || engine==null) {
             engine=PcmToneEngine(inputAudioFormat.sampleRate,inputAudioFormat.channelCount,config)
             applied=toneConfig

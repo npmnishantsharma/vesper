@@ -11,26 +11,28 @@ import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 
 /**
  * Blur and refract only the already-rendered feed underneath the floating capsules.
  * The glass controls themselves are composited afterwards, so glyphs stay sharp.
  */
 @Composable
-internal fun rememberGlassRefraction(nav: Rect?, mini: Rect?, header: Rect?, drag: Rect?, addWidget: Rect?, done: Rect?, dialog: Rect?, enabled: Boolean): RenderEffect? {
+internal fun rememberGlassRefraction(nav: Rect?, mini: Rect?, header: Rect?, drag: Rect?, addWidget: Rect?, done: Rect?, dialog: Rect?, enabled: Boolean, miniCornerRadius:Dp=32.dp): RenderEffect? {
     val density = LocalDensity.current
     val divergence = with(density) { 5.dp.toPx() }
     val blurRadius = with(density) { 28.dp.toPx() }
     val dragRadius = with(density) { 24.dp.toPx() }
     val dialogRadius = with(density) { 28.dp.toPx() }
-    return remember(nav, mini, header, drag, addWidget, done, dialog, enabled, divergence, blurRadius, dragRadius, dialogRadius) {
+    val miniRadius=with(density){miniCornerRadius.toPx()}
+    return remember(nav, mini, header, drag, addWidget, done, dialog, enabled, divergence, blurRadius, dragRadius, dialogRadius, miniRadius) {
         if (!enabled || Build.VERSION.SDK_INT < 33 || (nav == null && mini == null && header == null && drag == null && addWidget == null && done == null && dialog == null)) null
-        else runCatching { createGlassRefraction(nav, mini, header, drag, addWidget, done, dialog, divergence, blurRadius, dragRadius, dialogRadius) }.getOrNull()
+        else runCatching { createGlassRefraction(nav, mini, header, drag, addWidget, done, dialog, divergence, blurRadius, dragRadius, dialogRadius, miniRadius) }.getOrNull()
     }
 }
 
 @RequiresApi(33)
-private fun createGlassRefraction(nav: Rect?, mini: Rect?, header: Rect?, drag: Rect?, addWidget: Rect?, done: Rect?, dialog: Rect?, divergence: Float, blurRadius: Float, dragRadius: Float, dialogRadius: Float): RenderEffect {
+private fun createGlassRefraction(nav: Rect?, mini: Rect?, header: Rect?, drag: Rect?, addWidget: Rect?, done: Rect?, dialog: Rect?, divergence: Float, blurRadius: Float, dragRadius: Float, dialogRadius: Float, miniRadius:Float): RenderEffect {
     val shader = android.graphics.RuntimeShader(GLASS_SHADER)
     fun setBounds(name: String, rect: Rect?) {
         shader.setFloatUniform(name, rect?.left ?: 0f, rect?.top ?: 0f,
@@ -44,6 +46,7 @@ private fun createGlassRefraction(nav: Rect?, mini: Rect?, header: Rect?, drag: 
     setBounds("doneRect", done)
     setBounds("dialogRect", dialog)
     shader.setFloatUniform("dialogRadius", dialogRadius)
+    shader.setFloatUniform("miniRadius",miniRadius)
     shader.setFloatUniform("dragRadius", dragRadius)
     shader.setFloatUniform("divergence", divergence)
     // GPU blur first; the shader masks and refracts that blurred image. Composite it
@@ -72,6 +75,7 @@ uniform float4 addWidgetRect;
 uniform float4 doneRect;
 uniform float4 dialogRect;
 uniform float dialogRadius;
+uniform float miniRadius;
 uniform float dragRadius;
 uniform float divergence;
 
@@ -122,12 +126,12 @@ float2 roundedLens(float2 p, float4 bounds, float radius) {
 }
 
 half4 main(float2 p) {
-    float mask = max(max(max(coverage(p, navRect), coverage(p, miniRect)), coverage(p, headerRect)),roundedCoverage(p, dragRect, dragRadius));
+    float mask = max(max(max(coverage(p, navRect), roundedCoverage(p, miniRect, miniRadius)), coverage(p, headerRect)),roundedCoverage(p, dragRect, dragRadius));
     mask = max(mask, max(coverage(p, addWidgetRect), coverage(p, doneRect)));
     mask = max(mask, roundedCoverage(p, dialogRect, dialogRadius));
     if (mask <= 0.0) return half4(0.0);
     float2 q = lens(p, navRect);
-    q = lens(q, miniRect);
+    q = roundedLens(q, miniRect, miniRadius);
     q = lens(q, headerRect);
     q = roundedLens(q, dragRect, dragRadius);
     q = roundedLens(q, dialogRect, dialogRadius);

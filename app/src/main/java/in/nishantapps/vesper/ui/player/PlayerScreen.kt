@@ -109,7 +109,7 @@ internal fun PlayerScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->
         Spacer(Modifier.height(8.dp))
         if(immersive) {
             Column(Modifier.weight(1f).fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                PlayerLyrics(m,Modifier.weight(1f).fillMaxWidth(),visible=wantsLyrics,focused=!lyricsMode,
+                PlayerLyrics(m,Modifier.weight(1f).fillMaxWidth(),visible=wantsLyrics,focused=!lyricsMode,immersive=true,
                     onExpand={lyricsMode=true})
                 Row(Modifier.fillMaxWidth().height(76.dp).glass(22,.95f)
                     .background(Brush.horizontalGradient(listOf(Accent.copy(alpha=.11f),Accent.copy(alpha=.025f))))

@@ -14,6 +14,7 @@ import `in`.nishantapps.vesper.playback.lyrics.*
 import `in`.nishantapps.vesper.ui.home.*
 import `in`.nishantapps.vesper.ui.library.*
 import `in`.nishantapps.vesper.ui.player.*
+import `in`.nishantapps.vesper.ui.navigation.MiniPlayerStyle
 import `in`.nishantapps.vesper.ui.search.*
 import `in`.nishantapps.vesper.ui.theme.*
 
@@ -1285,6 +1286,11 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     internal fun updatePlayerLayout(value:PlayerLayout) {
         playerLayout=value
         prefs.edit().putString("player_layout",value.name).apply()
+    }
+    internal var miniPlayerStyle by mutableStateOf(MiniPlayerStyle.decode(prefs.getString("mini_player_style",null))); private set
+    internal fun updateMiniPlayerStyle(value:MiniPlayerStyle) {
+        miniPlayerStyle=value
+        prefs.edit().putString("mini_player_style",value.name).apply()
     }
     internal var backgroundPreferences by mutableStateOf(BackgroundPreferences.decode(
         prefs.getString("background_preferences",null))); private set

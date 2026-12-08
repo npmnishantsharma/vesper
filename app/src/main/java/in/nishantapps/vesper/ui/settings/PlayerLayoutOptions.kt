@@ -79,9 +79,7 @@ private fun PlayerLayoutPreview(layout:PlayerLayout,record:Record?,modifier:Modi
                     }
                 }
                 PlayerLayout.CLASSIC->PreviewCover(record,Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(6.dp)))
-                PlayerLayout.IMMERSIVE->Box(Modifier.fillMaxSize().clip(RoundedCornerShape(7.dp))) {
-                    PreviewCover(record,Modifier.fillMaxSize())
-                    Box(Modifier.matchParentSize().background(Color.Black.copy(alpha=.50f)))
+                PlayerLayout.IMMERSIVE->Box(Modifier.fillMaxSize()) {
                     Column(Modifier.align(Alignment.Center).padding(5.dp),horizontalAlignment=Alignment.CenterHorizontally,
                         verticalArrangement=Arrangement.spacedBy(4.dp)) {
                         Box(Modifier.fillMaxWidth(.80f).height(5.dp).background(Ink,RoundedCornerShape(2.dp)))

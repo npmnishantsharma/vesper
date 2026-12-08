@@ -145,18 +145,82 @@ internal fun NavBar(m:RoomModel,route:Screen,modifier:Modifier=Modifier,backdrop
 @Composable
 internal fun MiniPlayer(m:RoomModel,r:Record,backdropBlurred:Boolean,onBounds:(Rect)->Unit) {
     val t=r.tracks.getOrNull(m.trackIndex) ?: return
-    Box(Modifier.fillMaxWidth().padding(horizontal=18.dp)) {
-        Row(Modifier.fillMaxWidth().height(64.dp)
-            .onGloballyPositioned { onBounds(Rect(it.positionInRoot(), Size(it.size.width.toFloat(), it.size.height.toFloat()))) }
-            .shadow(8.dp,RoundedCornerShape(32.dp),clip=false).frostedChrome(32,backdropBlurred).clickable{m.showPlayer()}.padding(horizontal=10.dp),
-            verticalAlignment=Alignment.CenterVertically) {
-            Cover(r.forQueueTrack(t),Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)))
-            Column(Modifier.weight(1f).padding(horizontal=10.dp)){
-                Text(t.title,fontWeight=FontWeight.Medium,color=Ink,maxLines=1,overflow=TextOverflow.Ellipsis)
-                Text(t.artist ?: t.queueOrigin(r).artist,fontSize=11.sp,color=Ink.copy(alpha=.84f),maxLines=1,overflow=TextOverflow.Ellipsis)
-            }
-            GlassIcon(if(m.playing || m.buffering)RecordIcons.Pause else RecordIcons.Play,if(m.playing || m.buffering)"Pause" else "Play",size=42,onClick=m::toggle)
-            Spacer(Modifier.width(6.dp));GlassIcon(RecordIcons.Next,"Next",size=42,onClick=m::next)
+    val style=m.miniPlayerStyle
+    Box(Modifier.fillMaxWidth().padding(horizontal=style.margin.dp)) {
+        MiniPlayerSurface(style,r.forQueueTrack(t),t.title,t.artist ?: t.queueOrigin(r).artist,
+            m.playing || m.buffering, (m.position.toFloat()/m.duration.coerceAtLeast(1L)).coerceIn(0f,1f),
+            backdropBlurred=backdropBlurred,onBounds=onBounds,onOpen=m::showPlayer,
+            onToggle=m::toggle,onPrevious=m::previous,onNext=m::next)
+    }
+}
+
+/** Shared real player and settings preview; preview controls are deliberately noninteractive. */
+@Composable
+internal fun MiniPlayerSurface(style:MiniPlayerStyle,record:Record?,title:String,artist:String,
+    playing:Boolean,progress:Float,modifier:Modifier=Modifier,backdropBlurred:Boolean=false,
+    onBounds:((Rect)->Unit)?=null,onOpen:(()->Unit)?=null,onToggle:(()->Unit)?=null,
+    onPrevious:(()->Unit)?=null,onNext:(()->Unit)?=null) {
+    val expanded=style==MiniPlayerStyle.ARTWORK
+    val compact=style==MiniPlayerStyle.COMPACT
+    val artworkSize=if(expanded)76 else if(compact)36 else 44
+    val accent=Accent
+    val shape=RoundedCornerShape(style.radius.dp)
+    Row(modifier.fillMaxWidth().height(style.height.dp)
+        .then(if(onBounds!=null)Modifier.onGloballyPositioned {
+            onBounds(Rect(it.positionInRoot(),Size(it.size.width.toFloat(),it.size.height.toFloat())))
+        } else Modifier)
+        .shadow(8.dp,shape,clip=false).frostedChrome(style.radius,backdropBlurred)
+        .then(if(style!=MiniPlayerStyle.CAPSULE)Modifier.background(Brush.horizontalGradient(
+            listOf(accent.copy(alpha=.10f),accent.copy(alpha=.025f)))) else Modifier)
+        .then(if(onOpen!=null)Modifier.clickable(role=Role.Button,onClick=onOpen)
+            .semantics{contentDescription="Open now playing"} else Modifier)
+        .padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically) {
+        val artworkModifier=Modifier.size(artworkSize.dp).clip(RoundedCornerShape(if(expanded)16.dp else 10.dp))
+        if(record!=null)Cover(record,artworkModifier)
+        else Box(artworkModifier.background(Brush.linearGradient(listOf(accent.copy(alpha=.7f),Night))),
+            contentAlignment=Alignment.Center) {
+            Icon(RecordIcons.Note,null,Modifier.size(22.dp),tint=Ink)
         }
+        val playIcon=if(playing)RecordIcons.Pause else RecordIcons.Play
+        val playLabel=if(playing)"Pause" else "Play"
+        if(expanded) {
+            Column(Modifier.weight(1f).padding(start=12.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
+                Column {
+                    Text(title,color=Ink,fontSize=15.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    Text(artist,color=Muted,fontSize=11.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                }
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
+                    MiniTransport(RecordIcons.Previous,"Previous",36,true,onPrevious)
+                    MiniTransport(playIcon,playLabel,40,true,onToggle,selected=playing)
+                    MiniTransport(RecordIcons.Next,"Next",36,true,onNext)
+                    Spacer(Modifier.weight(1f))
+                }
+                val smooth by animateFloatAsState(progress.coerceIn(0f,1f),tween(180,easing=LinearEasing),label="mini progress")
+                Box(Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp))
+                    .background(Ink.copy(alpha=.15f)).semantics {
+                        progressBarRangeInfo=ProgressBarRangeInfo(progress.coerceIn(0f,1f),0f..1f)
+                    }) {
+                    Box(Modifier.fillMaxWidth(smooth.coerceIn(0f,1f)).fillMaxHeight().background(accent,RoundedCornerShape(2.dp)))
+                }
+            }
+        } else {
+            Column(Modifier.weight(1f).padding(horizontal=10.dp)) {
+                Text(title,fontWeight=FontWeight.Medium,color=Ink,fontSize=if(compact)13.sp else 14.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                if(!compact)Text(artist,fontSize=11.sp,color=Ink.copy(alpha=.84f),maxLines=1,overflow=TextOverflow.Ellipsis)
+            }
+            MiniTransport(playIcon,playLabel,if(compact)40 else 42,compact,onToggle,selected=compact && playing)
+            if(!compact) {
+                Spacer(Modifier.width(6.dp))
+                MiniTransport(RecordIcons.Next,"Next",42,false,onNext)
+            }
+        }
+    }
+}
+
+@Composable
+private fun MiniTransport(icon:ImageVector,label:String,size:Int,themed:Boolean,onClick:(()->Unit)?,selected:Boolean=false) {
+    if(onClick!=null)GlassIcon(icon,label,size=size,themed=themed,selected=selected,onClick=onClick)
+    else Box(Modifier.size(size.dp).glass(size/2,if(selected)1.35f else .82f),contentAlignment=Alignment.Center) {
+        Icon(icon,null,Modifier.size(20.dp),tint=if(selected)Accent else Ink)
     }
 }
