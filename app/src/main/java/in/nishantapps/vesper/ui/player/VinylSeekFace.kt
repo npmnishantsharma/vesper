@@ -16,9 +16,13 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 import kotlin.math.*
 
-/** The Vinyl canvas occupies .965 of the face. Put the seek track just
- * inside that edge, with enough room for the glass lens at any angle. */
-internal const val VINYL_SEEK_RADIUS_FRACTION=.443f
+/** Separate concentric record and glass orbit. Reserve the outer edge
+ * for the expanded lens, with a real gap even at small artwork sizes. */
+internal const val VINYL_DISC_SCALE=.78f
+internal const val VINYL_SEEK_RADIUS_FRACTION=.445f
+internal const val VINYL_DISC_RADIUS_FRACTION=VINYL_DISC_SCALE*.965f/2f
+internal fun vinylThumbDiameter(side:Float,expansion:Float):Float =
+    min(18f,side*.065f)+min(12f,side*.025f)*expansion.coerceIn(0f,1f)
 
 internal fun vinylSeekFraction(x:Float,y:Float,width:Float,height:Float):Float {
     val angle=atan2((y-height/2f).toDouble(),(x-width/2f).toDouble())
@@ -52,22 +56,22 @@ internal fun VinylSeekFace(record:Record,spinning:Boolean,fraction:Float,scrubbi
         val side=minOf(maxWidth.value,maxHeight.value)
         val radius=side*VINYL_SEEK_RADIUS_FRACTION
         val angle=progress*2f*PI.toFloat()-PI.toFloat()/2f
-        val thumbDiameter=min(22f,side*.105f)+min(12f,side*.045f)*expanded
+        val thumbDiameter=vinylThumbDiameter(side,expanded)
         val lens=rememberSwitchLens(maxWidth.value/2f+radius*cos(angle),thumbDiameter,thumbDiameter,
             expanded,maxHeight.value/2f+radius*sin(angle))
-        // Refract the underlying vinyl and ring, not the thumb or other controls.
+        // Refract the ring layer beneath the lens, keeping the separate record centered.
         Box(Modifier.fillMaxSize().graphicsLayer {renderEffect=lens},contentAlignment=Alignment.Center) {
-            Vinyl(record,spinning && !scrubbing,Modifier.fillMaxSize(),glow=true,rotationOffset=scrubRotation)
+            Vinyl(record,spinning && !scrubbing,Modifier.fillMaxSize(VINYL_DISC_SCALE),glow=true,rotationOffset=scrubRotation)
             Canvas(Modifier.fillMaxSize()) {
                 val r=size.minDimension*VINYL_SEEK_RADIUS_FRACTION
-                val trackWidth=min(5.dp.toPx(),size.minDimension*.025f)
+                val trackWidth=min(5.dp.toPx(),size.minDimension*.020f)
                 val origin=Offset(center.x-r,center.y-r)
                 val bounds=Size(r*2,r*2)
                 drawCircle(Color.Black.copy(alpha=.28f),r,style=Stroke(trackWidth+1.dp.toPx()))
                 drawCircle(Brush.linearGradient(listOf(Color.White.copy(alpha=.28f),
                     accent.copy(alpha=.14f),Color.White.copy(alpha=.09f))),r,style=Stroke(trackWidth))
                 if(progress>0f)drawArc(Brush.sweepGradient(
-                    listOf(accent.copy(alpha=.80f),lerp(accent,Color.White,.25f),accent.copy(alpha=.94f))),
+                    listOf(accent.copy(alpha=.56f),lerp(accent,Color.White,.38f).copy(alpha=.86f),accent.copy(alpha=.68f))),
                     -90f,progress*360f,false,origin,bounds,style=Stroke(trackWidth,cap=StrokeCap.Round))
                 drawCircle(Color.White.copy(alpha=.15f),r+trackWidth*.40f,style=Stroke(.6.dp.toPx()))
                 drawCircle(Color.Black.copy(alpha=.24f),r-trackWidth*.40f,style=Stroke(.7.dp.toPx()))
@@ -81,8 +85,8 @@ internal fun VinylSeekFace(record:Record,spinning:Boolean,fraction:Float,scrubbi
             val bottom=knob+Offset(rr,rr)
             drawCircle(Color.Black.copy(alpha=.26f),rr,knob+Offset(0f,1.5.dp.toPx()))
             drawCircle(Brush.linearGradient(listOf(
-                lerp(accent,Color.White,.65f).copy(alpha=.82f-.48f*expanded),
-                accent.copy(alpha=.64f-.49f*expanded),
+                lerp(accent,Color.White,.70f).copy(alpha=.68f-.40f*expanded),
+                accent.copy(alpha=.40f-.29f*expanded),
                 Color.White.copy(alpha=.19f)),start=top,end=bottom),rr,knob)
             drawCircle(Brush.linearGradient(listOf(Color.White.copy(alpha=.94f),Color.White.copy(alpha=.14f),
                 lerp(accent,Color.White,.6f).copy(alpha=.80f)),start=top,end=bottom),

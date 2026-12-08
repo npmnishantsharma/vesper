@@ -5,7 +5,12 @@ import org.junit.Test
 
 class VinylSeekFaceTest {
     @Test fun ringAndDiscShareCenter() {
-        assertTrue(VINYL_SEEK_RADIUS_FRACTION<.965f/2f)
+        assertTrue(VINYL_SEEK_RADIUS_FRACTION>VINYL_DISC_RADIUS_FRACTION)
+        for(side in listOf(48f,78f,160f,280f,336f)) {
+            val expandedRadius=vinylThumbDiameter(side,1f)/2
+            assertTrue(VINYL_SEEK_RADIUS_FRACTION*side-expandedRadius>VINYL_DISC_RADIUS_FRACTION*side)
+            assertTrue(VINYL_SEEK_RADIUS_FRACTION*side+expandedRadius<side/2)
+        }
         assertTrue(isVinylSeekRing(100f,100f-200f*VINYL_SEEK_RADIUS_FRACTION,200f,200f))
         assertFalse(isVinylSeekRing(0f,0f,200f,200f))
         assertFalse(isVinylSeekRing(100f,100f,200f,200f))

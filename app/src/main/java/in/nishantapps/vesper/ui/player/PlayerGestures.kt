@@ -44,7 +44,7 @@ internal fun swipeDirection(dx:Float,dy:Float,threshold:Float):PlayerGesture? {
 internal fun isVinylSeekRing(x:Float,y:Float,width:Float,height:Float):Boolean {
     val side=min(width,height)
     val distance=hypot(x-width/2,y-height/2)
-    return side>0 && distance>=side*.38f && distance<=side*.56f
+    return side>0 && distance>=side*.40f && distance<=side*.56f
 }
 
 /**

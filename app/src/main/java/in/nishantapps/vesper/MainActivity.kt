@@ -694,17 +694,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                                 }
                             }
                         }
-                        "Player options" -> {
-                            Text(r?.title.orEmpty(),color=Ink,maxLines=1,overflow=TextOverflow.Ellipsis)
-                            TextButton(onClick={sheet="Playback settings"}) { Text("Playback settings") }
-                            TextButton(onClick={sheet="Player layout"}) { Text("Player layout") }
-                            TextButton(onClick={sheet="Lyrics appearance"}) { Text("Lyrics appearance") }
-                            if(r?.remoteKind!=null) {
-                                TextButton(onClick={sheet="YouTube Music account"}) { Text("YouTube Music account") }
-                                if(m.remoteRelatedRecords.isNotEmpty()) TextButton(onClick={sheet="Related music"}) { Text("Related music") }
-                            }
-                            if(r?.source==Source.LOCAL) TextButton(onClick={chooseCover(r);sheet=null}) { Text("Change cover artwork") }
-                        }
+                        "Player options" -> PlayerOptionsMenu(m,r,onOpen={sheet=it},onCover={chooseCover(it);sheet=null})
                         "Related music" -> {
                             m.remoteRelatedRecords.forEach { item ->
                                 RecordRow(item,item.artist,{sheet=null;m.open(item)})
