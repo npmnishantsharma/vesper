@@ -10,3 +10,13 @@ diagnostics/*.sqlite3*
 .kotlin/
 diagnostics/*
 diagnostics/static/index.html
+
+# Private signing material and locally built release artifacts
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pkcs12
+keystore.properties
+signing.properties
+release-assets/

@@ -1,0 +1,107 @@
+name: Signed Android release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    environment: release
+    steps:
+      - name: Checkout tagged source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Validate version and extract changelog
+        id: version
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          python3 -m unittest discover -s scripts -p "test_*.py"
+          python3 scripts/release_notes.py --tag "$RELEASE_TAG" \
+            --notes "$RUNNER_TEMP/release-notes.md" --output "$GITHUB_OUTPUT"
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install required Android SDK packages
+        run: |
+          sdkmanager "platforms;android-37" "build-tools;36.0.0"
+
+      - name: Run unit tests and assemble release
+        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease
+
+      - name: Sign and verify release APK
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          EXPECTED_CERT_SHA256: ${{ vars.ANDROID_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          : "${KEYSTORE_BASE64:?Missing ANDROID_KEYSTORE_BASE64}"
+          : "${KEYSTORE_PASSWORD:?Missing ANDROID_KEYSTORE_PASSWORD}"
+          : "${KEY_ALIAS:?Missing ANDROID_KEY_ALIAS}"
+          : "${KEY_PASSWORD:?Missing ANDROID_KEY_PASSWORD}"
+          : "${EXPECTED_CERT_SHA256:?Missing ANDROID_CERT_SHA256}"
+          umask 077
+          tmp="$(mktemp -d "$RUNNER_TEMP/signing.XXXXXX")"
+          trap 'rm -rf "$tmp"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$tmp/release.keystore"
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          unsigned="app/build/outputs/apk/release/app-release-unsigned.apk"
+          test -f "$unsigned"
+          mkdir -p release-assets
+          apk="release-assets/Vesper-v${VERSION}.apk"
+          "$tools/zipalign" -P 16 -f 4 "$unsigned" "$tmp/aligned.apk"
+          "$tools/apksigner" sign --ks "$tmp/release.keystore" --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD \
+            --out "$apk" "$tmp/aligned.apk"
+          "$tools/zipalign" -c -P 16 4 "$apk"
+          "$tools/apksigner" verify --verbose --print-certs "$apk" > "$tmp/signature.txt"
+          actual="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$tmp/signature.txt" | tr '[:upper:]' '[:lower:]')"
+          expected="$(printf '%s' "$EXPECTED_CERT_SHA256" | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]')"
+          [[ "$expected" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$actual" == "$expected" ]] || { echo 'Signing certificate does not match the configured release certificate.'; exit 1; }
+          "$tools/aapt" dump badging "$apk" > "$tmp/manifest.txt"
+          grep -F "package: name='in.nishantapps.vesper' versionCode='$VERSION_CODE' versionName='$VERSION'" "$tmp/manifest.txt"
+          if grep -q '^application-debuggable' "$tmp/manifest.txt"; then
+            echo 'Refusing to publish a debuggable APK.'
+            exit 1
+          fi
+          rm -f "$apk.idsig"
+          (cd release-assets && sha256sum "Vesper-v${VERSION}.apk" > "Vesper-v${VERSION}.apk.sha256")
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          flags=()
+          if [[ "$VERSION" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$RELEASE_TAG" \
+            "release-assets/Vesper-v${VERSION}.apk" \
+            "release-assets/Vesper-v${VERSION}.apk.sha256" \
+            --verify-tag --title "Vesper $RELEASE_TAG" \
+            --notes-file "$RUNNER_TEMP/release-notes.md" "${flags[@]}"

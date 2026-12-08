@@ -1,156 +1,75 @@
 # Vesper
 
-A native Android music player built with Kotlin, Jetpack Compose, Material 3 and AndroidX Media3. The UI is native; WebView is used only for Google sign-in.
+**Music, in your hands.**
 
-## Build
+Vesper is an open-source, native Android music player with an artwork-reactive Liquid Glass-inspired interface. Browse music, listen to your own audio files, organize your library and make the player feel like yours.
 
-Open the repository root in Android Studio. Use JDK 21 and Android SDK
-37.0 (build tools 36.0.0). The checked-in wrapper uses Gradle 9.8.2:
+Current release candidate: **v0.1.0** · Android 8.0+ (API 26) · Kotlin / Jetpack Compose / AndroidX Media3.
 
-```sh
-./gradlew :app:assembleDebug
-```
+## Features
 
-The debug APK is at `app/build/outputs/apk/debug/app-debug.apk`.
+- Artwork-reactive Liquid and Dark Liquid backgrounds, monochrome artwork themes, custom colors and gradients.
+- Three full-player layouts: Vinyl, Classic and Immersive.
+- Three mini-player styles, swipe gestures and animated track transitions.
+- Synchronized lyrics when available, with customizable font, size, alignment, highlight and inactive-line blur.
+- Native local-audio playback, background media controls, editable queues, shuffle and repeat.
+- Streaming quality settings, equalizer, stereo balance, playback speed and pitch, volume leveling and skip silence.
+- Customizable Home shelves, saved music, playlists, listening history and on-device listening insights.
+- Native playlist import and export, and an adaptive Android home-screen widget.
+- Skippable first-launch spotlight introduction and contextual player tips.
 
-Application ID and base namespace: `in.nishantapps.vesper`.
-Android treats this as a new app rather than an update to the former package.
-Existing private preferences, account sessions, imported audio permissions, and
-history in the previous installation are not automatically migrated.
+## Getting started
 
-## Source organization
+1. Install the signed release APK from this repository's Releases page once a release is published.
+2. Open Vesper and follow or skip the introduction.
+3. Use Search to browse the online catalog, or choose **Library → Add to library → Upload music** to import a local audio file.
+4. Open Settings to customize the player and appearance.
 
-Production Kotlin sources live under
-`app/src/main/java/in/nishantapps/vesper/`. Unit tests under
-`app/src/test/java/in/nishantapps/vesper/` mirror feature packages.
+The package name is `in.nishantapps.vesper`. Updates must be signed with the same release key. This package does not automatically migrate data from the previous application package.
 
-| Folder | Responsibility |
-| --- | --- |
-| `core/model` | Music records, tracks and navigation models |
-| `core/state` | Shared ViewModel and app state |
-| `core/diagnostics` | Sanitized debug error reports |
-| `data/account` | YouTube Music account/session management |
-| `data/artwork` | Artwork fetch and cache |
-| `data/catalog` | Remote catalog client and cache |
-| `data/home` | Home snapshots and viewport persistence |
-| `playback` | Media3 service, transport and playback persistence |
-| `playback/history`, `playback/lyrics` | Listening history and synchronized lyrics |
-| `ui/home`, `ui/search`, `ui/library` | Main collection screens |
-| `ui/album`, `ui/player` | Album and player screens |
-| `ui/account`, `ui/settings` | Sign-in and preferences |
-| `ui/theme` | Artwork colors, background modes and fluid simulation |
-| `ui/components`, `ui/navigation` | Reusable glass UI and floating navigation |
+## Online music and lyrics
 
-The root package contains `MainActivity.kt` and `VesperApplication.kt`.
-Kotlin escapes the keyword `in` with backticks in package declarations and imports;
-the Android package itself is still exactly `in.nishantapps.vesper`.
+Vesper includes an independent, unofficial YouTube Music catalog integration. Account connection is optional. Google may reject embedded sign-in, and provider restrictions or changes may prevent playback. Online music and lyrics are supplied by third parties; availability is not guaranteed.
 
-## What works
+Vesper is not affiliated with or endorsed by YouTube, Google, Apple or any music service. Use it only with content and services you are authorized to access. It does not offer a YouTube Music offline-download feature or override provider access restrictions.
 
-- Cache-first customizable Home, search suggestions and filters, and a Library with
-  dated history, imported downloads, saved music and layout preferences.
-- Native Media3 playback, queue, shuffle/repeat, vinyl seek wheel, background
-  media session, and synchronized lyrics when available.
-- Five background modes: Liquid, Dark Liquid, artwork monochrome, custom solid,
-  and custom gradients. Artwork-adaptive accents and sensor-reactive fluid motion.
-- Reusable glass controls, dialogs and bottom sheets, with GPU backdrop refraction
-  on supported Android versions and a frosted fallback.
-- YouTube Music browsing through a Kotlin catalog client and playback through
-  the existing InnerTubeX dependency. Playback availability depends on provider
-  authorization; account cookies are not forwarded to the anonymous extractor.
-  Temporary streaming buffers are not persistent downloads. The Downloads
-  collection supports importing existing audio files.
+## Current limitations
 
-## Connect a YouTube Music account
+- Downloads and Sleep timer controls are temporarily hidden while their implementations are being completed.
+- True crossfade is not implemented; gapless playback has not been fully verified.
+- Live glass refraction, blur and fluid effects depend on device capabilities. Older Android versions use simplified styling.
+- Home-screen widgets use static backgrounds and line-level lyrics rather than the full in-app effects.
+- Physical-device, launcher and online-provider testing is still required before the first public release.
 
-Settings → Account → Sign in. The app opens Google's
-own sign-in page, then verifies the account through the Music account menu.
-Once connected, the app-private WebView session authenticates Music-origin catalog requests and the account playability check; the separate InnerTubeX extractor remains anonymous;
-there is no password form, cookie import, external credential server, or credential
-backup. Disconnect clears this app's session. Google may block embedded sign-in
-or still decline direct audio streams; this integration does not bypass challenges.
+## Build from source
 
-Minimum Android version: 8.0 (API 26).
-
-
-## Local development error reporting
-
-The debug APK automatically queues sanitized reports for playback, artwork,
-catalog, account, library and uncaught app failures. Release builds do not
-enable the reporter. No music titles, queries, user identifiers, exception
-messages, cookies, URLs, request bodies, or authorization headers are included.
-Reports contain only a random event ID, component, operation, exception type,
-optional numeric error code, project-only stack frames, Android SDK and app
-version. The device retains at most 64 pending reports in its private no-backup
-directory; duplicate failures are throttled for 60 seconds. Failed deliveries
-retry while the process is running; an uncaught crash is saved for the next
-launch. The server retains the latest 5,000 unique reports.
-
-On the computer running ADB, from a local copy of this repository:
+Use JDK 21, Android SDK 37 and Android build tools 36.0.0. The repository includes the Gradle wrapper.
 
 ```sh
-python3 diagnostics/server.py
+./gradlew :app:testDebugUnitTest :app:assembleDebug
 ```
 
-In a separate terminal on the same computer, with your Android phone connected:
+The development APK is generated at `app/build/outputs/apk/debug/app-debug.apk`. Debug builds enable development diagnostics; they are not intended for public distribution.
 
-```sh
-adb reverse tcp:8765 tcp:8765
-adb install -r app/build/outputs/apk/debug/app-debug.apk
-```
+For production builds and signing, see the [release checklist](docs/RELEASE_CHECKLIST.md) and [automated release setup](docs/RELEASING.md). For code organization and local diagnostics, see [development notes](docs/DEVELOPMENT.md).
 
-Use Settings → About → Send test report, or reproduce an error.
-The server prints reports as they arrive and stores them in
-`diagnostics/errors.sqlite3`. To read the latest reports:
+## Project information
 
-```sh
-python3 diagnostics/server.py --recent 20
-```
+- [Changelog](CHANGELOG.md)
+- [Privacy policy](PRIVACY.md)
+- [Contributing](CONTRIBUTING.md)
+- [Security policy](SECURITY.md)
+- [Third-party credits](ACKNOWLEDGEMENTS.md)
+- [Roadmap](docs/ROADMAP.md)
 
-Stop the server with Ctrl+C, remove the forwarding with
-`adb reverse --remove tcp:8765`, or install a release build to disable
-reporting. This is a loopback-only developer service, not a public telemetry
-endpoint. For a remote workspace, run the Python script on the ADB host or use
-a private tunnel; do not publicly expose the unauthenticated endpoint.
-Test the receiver with `cd diagnostics && python3 -m unittest -v`.
+## License
 
+Vesper's original project code is licensed under the [GNU General Public License, version 3](LICENSE) (GPL-3.0-only). Third-party components retain their respective licenses and notices.
 
-### Diagnostics dashboard in GitHub Codespaces
+You may use, study, modify and redistribute Vesper under the GPLv3. If you distribute a modified version, you must comply with the GPLv3, including licensing the covered work under GPLv3, preserving required notices, identifying changes and making the corresponding source code available to recipients as required by the license.
 
-Start the receiver and dashboard together from the Codespaces terminal:
+**Contribute improvements back:** We encourage developers to open pull requests so fixes and features can benefit the original Vesper project and its community. Private modifications and independently maintained GPL-compliant forks are permitted; upstream submission is encouraged, not a license condition.
 
-```sh
-python3 diagnostics/server.py
-```
+The full, unmodified license text in LICENSE governs. See the credits and release checklist for dependency-license review.
 
-Open the **Ports** panel in VS Code, forward port **8765** if it is not
-already listed, keep its visibility **Private**, and open the forwarded
-address in your browser. The dashboard at / provides received-report totals,
-playback/artwork/crash counts, a time chart, component breakdown, recurring
-operations, searchable and paginated reports, and inspectable stack frames.
-It refreshes every five seconds and supports pausing updates.
-
-The Android app still uses the existing /v1/errors receiver and ADB reverse
-plus private Codespaces forwarding; the dashboard does not require an APK
-rebuild. For a USB-connected Android phone, forward the Codespace port to
-the ADB host using `gh codespace ports forward 8765:8765`, then use
-`adb reverse tcp:8765 tcp:8765` on that host. Keep both connections active.
-No public port or external analytics service is needed.
-
-
-## Native audio playback
-
-Vesper uses Media3 for local audio and directly usable authorized audio
-streams. No embedded YouTube player is included. If a provider returns
-metadata without a playable audio URL, the native player shows the error
-and offers retry or another track. Provider access and age restrictions
-are not overridden.
-
-Native playback settings include persistent speed and pitch controls and
-a 15, 30 or 60 minute sleep timer. The timer runs in the app process.
-
-The native playback path retains provider authorization checks and URL redaction.
-
-### Playback debugging
-
-Run `adb logcat -s VesperPlayback:D ExoPlayerImplInternal:E` while selecting a public track. The debug APK emits fixed stage names such as `resolve_start`, `player_status_OK`, `resolved_sabr`, `transport_prepared_sabr`, `state_ready`, and `is_playing_true`. A non-OK provider status is reported as a sanitized category, not bypassed. No signed URLs or cookies are logged by VesperPlayback.
+Music, album artwork, lyrics and third-party trademarks remain the property of their respective rights holders. The software license does not grant rights to those materials.

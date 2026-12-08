@@ -455,7 +455,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                                 Screen.SETTINGS -> SettingsScreen(m,settingsScroll,topClearance,chromeClearance,
                                     account={sheet="YouTube Music account"},
                                     customize={m.navigate(Screen.HOME);homeEditing=true},
-                                    playback={sheet="Playback settings"},about={sheet="About"},resetHome={confirmHomeReset=true},
+                                    playback={sheet="Playback settings"},resetHome={confirmHomeReset=true},
                                     background={sheet="Background"},openInsights={sheet="Insights"},playerAppearance={sheet="Player layout"},miniAppearance={sheet="Mini-player style"},lyricsAppearance={sheet="Lyrics appearance"},replayTour={tour.replay();m.navigate(Screen.HOME)})
                             }
                         }
@@ -739,6 +739,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                         }
                         "About" -> {
                             Text("Vesper\nMusic, in your hands.\n\nYouTube Music browsing uses our own Kotlin client. Remote playback uses Media3 when a direct audio stream is available. Import local audio for native playback and cover-reactive atmosphere.",color=Muted,lineHeight=24.sp)
+                            Text("Open-source software · GNU GPL v3. Distributed modifications must remain GPL-compliant with corresponding source available to recipients. Contributions upstream are welcome.",color=Muted,fontSize=13.sp,lineHeight=19.sp)
                             if (BuildConfig.DEBUG) {
                                 Text("Development diagnostics: only sanitized error types and code locations are sent to your local server.",color=Muted,fontSize=12.sp)
                                 GlassActionButton(onClick={

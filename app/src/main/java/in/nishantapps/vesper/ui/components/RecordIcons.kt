@@ -71,5 +71,6 @@ object RecordIcons {
     val Equalizer by lazy { icon("Equalizer",24f,"M5 10V19 M10 4V19 M15 7V19 M20 12V19" to false ) }
     val File by lazy { icon("File",24f,"M4 7h7l2 2h7v10H4Z M4 7V5h7l2 2h7v2" to false ) }
     val Download by lazy { icon("Download",24f,"M12 3V16 M6 10L12 16 18 10 M4 17V20Q4 21 5 21H19Q20 21 20 20V17" to false) }
+    val Info by lazy { icon("Info",24f,"M12 2.5A9.5 9.5 0 1 0 12 21.5A9.5 9.5 0 1 0 12 2.5Z M12 11V17 M12 7V7.5" to false) }
     val Image by lazy { icon("Image",24f,"M4 4h16v16H4Z M4 16l5-5 4 4 2-2 5 5 M15 8h.1" to false ) }
 }

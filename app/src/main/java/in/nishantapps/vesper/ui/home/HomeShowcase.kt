@@ -813,10 +813,7 @@ private fun HomeShelfRow(r: Record, compact: Boolean, m: RoomModel, showSubtitle
             if (showSubtitles) Text(r.artist, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         val artist = r.remoteKind == YouTubeKind.ARTIST
-        if (r.playsDirectlyOnTap()) IconButton(onClick={m.openSongMenu(r)},modifier=Modifier.size(36.dp)) {
-            Icon(RecordIcons.More,"Song options",tint=Muted)
-        }
-        else if (showPlayButtons || artist) GlassIcon(if (artist) RecordIcons.Chevron else RecordIcons.Play, if (artist) "Open artist" else "Play " + r.title,
+        if (showPlayButtons || artist) GlassIcon(if (artist) RecordIcons.Chevron else RecordIcons.Play, if (artist) "Open artist" else "Play " + r.title,
             size = 38) { if (artist) m.open(r) else m.play(r) }
     }
 }
@@ -889,7 +886,7 @@ private fun Spotlight(r:Record,m:RoomModel,about:()->Unit,contentGutter:Dp=gutte
                 Eyebrow(r.kindLabel().uppercase(),Ink)
             }
             Spacer(Modifier.weight(1f))
-            GlassIcon(RecordIcons.More,"About",size=40,onClick=about)
+            GlassIcon(RecordIcons.Info,"About Vesper",size=40,onClick=about)
         }
         Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(18.dp)) {
             Eyebrow("IN THE SPOTLIGHT",Ink)
