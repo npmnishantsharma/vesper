@@ -191,6 +191,13 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     private var richLyricsTrackId by mutableStateOf<String?>(null)
     private var richLyricsLoading by mutableStateOf(false)
     private var richLyricsJob:Job?=null
+    private fun shareTimedLyrics(trackId:String,cues:List<YouTubeTranscriptCue>,source:String,priority:Int) {
+        val track=currentRecord?.tracks?.getOrNull(trackIndex)?.takeIf{it.id==trackId} ?: return
+        val seconds=lyricDurationSeconds(duration,track.seconds)
+        if(seconds !in 1..3600 || cues.isEmpty())return
+        SharedLyricLines.put(LyricLineKey(playbackScope(app),trackId,seconds),LyricLines(cues,source,priority))
+        `in`.nishantapps.vesper.widget.WidgetUpdates.lyricsChanged(app)
+    }
     internal fun wordLyricsFor(trackId:String)=richLyrics.takeIf { richLyricsTrackId==trackId }
     internal fun wordLyricsLoadingFor(trackId:String)=richLyricsTrackId==trackId && richLyricsLoading
     internal fun lyricClock(trackId:String):Long {
@@ -222,6 +229,10 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
                 if(result!=null)results[source]=result
                 else results.remove(source)
                 richLyrics=bestLyrics(results.values.toList(),lyricProviderOrder) ?: richLyrics
+                richLyrics?.let {
+                    val shared=richLyricLines(it)
+                    shareTimedLyrics(track.id,shared.cues,shared.source,shared.priority)
+                }
             }
             try {
                 lyricsAggregator.lookup(query,LyricsSource.defaults,force,::receive)
@@ -638,7 +649,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         syncedJob=viewModelScope.launch {
             try {
                 val result=lookupSyncedLyrics(track.title,track.artist ?: track.queueOrigin(record).artist,seconds)
-                if(stillCurrent()) syncedLyrics=result
+                if(stillCurrent()) { syncedLyrics=result;shareTimedLyrics(track.id,result,"LRCLIB",25) }
             } catch(cancel:kotlinx.coroutines.CancellationException) { throw cancel }
             catch(error:Exception) { ErrorReporter.report("playback","synced_lyrics",error) }
             finally { if(stillCurrent()) syncedLoading=false }
@@ -739,6 +750,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
                 if (!stillCurrent()) return@launch
                 remoteLyrics = lyrics?.plain
                 nativeTimedLyrics = lyrics?.cues.orEmpty()
+                shareTimedLyrics(track.id,nativeTimedLyrics,"YouTube Music",30)
                 remoteLyricsLoading = false
                 page.related?.takeIf { remoteRelatedRecords.isEmpty() }?.let { endpoint ->
                     val related = youtube.related(endpoint).records
@@ -915,7 +927,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         transcriptJob=viewModelScope.launch {
             try {
                 val cues=youtube.transcript(videoId)
-                if(stillCurrent()) remoteTranscript=orderedPlaybackCues(cues)
+                if(stillCurrent()) { remoteTranscript=orderedPlaybackCues(cues);shareTimedLyrics(track.id,remoteTranscript,"YouTube captions",10) }
             }
             catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
             catch (error: Exception) { ErrorReporter.report("playback", "transcript", error) }

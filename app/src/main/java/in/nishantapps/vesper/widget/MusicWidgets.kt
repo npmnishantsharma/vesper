@@ -9,6 +9,9 @@ import `in`.nishantapps.vesper.playback.playbackScope
 import `in`.nishantapps.vesper.playback.PlaybackService
 import `in`.nishantapps.vesper.playback.lyrics.*
 import `in`.nishantapps.vesper.data.catalog.YouTubeTranscriptCue
+import `in`.nishantapps.vesper.data.catalog.InnerTubeClient
+import `in`.nishantapps.vesper.data.catalog.YouTubeWatchEndpoint
+import `in`.nishantapps.vesper.ui.player.orderedPlaybackCues
 import `in`.nishantapps.vesper.ui.navigation.MiniPlayerStyle
 import `in`.nishantapps.vesper.ui.player.PlayerLayout
 import `in`.nishantapps.vesper.ui.player.activePlaybackCue
@@ -63,6 +66,11 @@ class WideMusicWidget:MusicWidgetProvider()
 class WidgetActionReceiver:BroadcastReceiver() {
     override fun onReceive(context:Context,intent:Intent) {
         val action=intent.action ?: return
+        if(action==RETRY_LYRICS) {
+            val pending=goAsync()
+            WidgetUpdates.retryLyrics(context){pending.finish()}
+            return
+        }
         if(action==LYRICS) {
             val id=intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID,AppWidgetManager.INVALID_APPWIDGET_ID)
             WidgetUpdates.toggleLyrics(context,id)
@@ -117,6 +125,7 @@ class WidgetActionReceiver:BroadcastReceiver() {
         const val TOGGLE="in.nishantapps.vesper.widget.TOGGLE"
         const val PREVIOUS="in.nishantapps.vesper.widget.PREVIOUS"
         const val NEXT="in.nishantapps.vesper.widget.NEXT"
+        const val RETRY_LYRICS="in.nishantapps.vesper.widget.RETRY_LYRICS"
         const val LYRICS="in.nishantapps.vesper.widget.LYRICS"
         const val OPEN="in.nishantapps.vesper.widget.OPEN"
     }
@@ -131,11 +140,12 @@ internal object WidgetUpdates {
     private var art:WidgetArt?=null
     private var artworkJob:Job?=null
     private var attemptedAt=0L
-    private var lyricKey:Pair<String?,LyricQuery>?=null
+    private var lyricKey:LyricLineKey?=null
     private var lyricJob:Job?=null
     private var cues:List<YouTubeTranscriptCue> = emptyList()
     private var credit=""
-    private var lyricAttempted=false
+    private var lyricAttemptedAt:Long?=null
+    private var lyricPriority=0
     private var prefsListener:SharedPreferences.OnSharedPreferenceChangeListener?=null
     private val rendered=mutableMapOf<Int,RenderKey>()
     private var backgroundKey:Pair<BackgroundPreferences,WidgetArt?>?=null
@@ -161,6 +171,9 @@ internal object WidgetUpdates {
         app.getSharedPreferences("record_room",Context.MODE_PRIVATE).registerOnSharedPreferenceChangeListener(listener)
         app.getSharedPreferences("youtube_account",Context.MODE_PRIVATE).registerOnSharedPreferenceChangeListener(listener)
     }
+    fun lyricsChanged(context:Context) {
+        scope.launch { runCatching{refresh(context.applicationContext,false)} }
+    }
     fun needsLyricTicks()=ticks
     fun publish(context:Context,player:Player,stopped:Boolean=false) {
         val item=player.currentMediaItem
@@ -183,6 +196,10 @@ internal object WidgetUpdates {
             finally { done() }
         }
     }
+    fun retryLyrics(context:Context,done:()->Unit) {
+        lyricAttemptedAt=null
+        refreshFromLauncher(context,done)
+    }
     fun toggleLyrics(context:Context,id:Int) {
         val app=context.applicationContext
         val manager=AppWidgetManager.getInstance(app)
@@ -190,7 +207,8 @@ internal object WidgetUpdates {
         val prefs=app.getSharedPreferences("record_room",Context.MODE_PRIVATE)
         val options=manager.getAppWidgetOptions(id)
         val player=PlayerLayout.decode(prefs.getString("player_layout",null))
-        val next=WidgetLyricsMode.next(WidgetLyricsMode.resolve(options.getString(LYRICS_OPTION),player),player)
+        val mode=WidgetLyricsMode.resolve(options.getString(LYRICS_OPTION),player)
+        val next=WidgetLyricsMode.next(mode,player)
         manager.updateAppWidgetOptions(id,android.os.Bundle().apply{putString(LYRICS_OPTION,next.name)})
         refreshFromLauncher(app){}
     }
@@ -203,46 +221,89 @@ internal object WidgetUpdates {
             false,saved.position,t.seconds*1000L,saved.scope.takeIf{t.isRemoteTrack},t.id,origin.title.take(160))
     }
     private fun cancelLyrics() {
-        ticks=false;lyricJob?.cancel();lyricJob=null;lyricKey=null;cues=emptyList();credit="";lyricAttempted=false
+        ticks=false
+        lyricKey=null
+        lyricJob?.cancel();lyricJob=null
+        cues=emptyList();credit="";lyricAttemptedAt=null;lyricPriority=0
     }
     private fun updateLyrics(context:Context,track:WidgetTrack,wanted:Boolean) {
         if(!wanted || !track.hasTrack) { cancelLyrics();return }
-        val seconds=((track.duration+500)/1000L).toInt()
-        if(seconds !in 1..3600 || track.artist.isBlank()) { cancelLyrics();return }
-        val query=LyricQuery(track.id?.removePrefix("yt-track-")?.takeIf{track.scope!=null && it.matches(Regex("[A-Za-z0-9_-]{11}"))},
-            track.title,track.artist,track.album,seconds)
-        val key=track.scope to query
+        val seconds=lyricDurationSeconds(track.duration)
+        if(seconds !in 1..3600 && track.scope==null) { cancelLyrics();return }
+        val key=LyricLineKey(playbackScope(context),track.id ?: return,seconds)
+        val video=track.id.removePrefix("yt-track-").takeIf{track.scope!=null && it.matches(Regex("[A-Za-z0-9_-]{11}"))}
+        val query=LyricQuery(video,track.title,track.artist,track.album.takeUnless{it==track.title}.orEmpty(),seconds)
         if(lyricKey!=key){cancelLyrics();lyricKey=key}
         ticks=track.advancing
-        if(lyricAttempted)return
-        lyricAttempted=true
-        lyricJob=scope.launch {
-            val results=mutableListOf<RichLyrics>()
-            val order=listOf(LyricsSource.BETTER,LyricsSource.PAXSENIX,LyricsSource.UNISON,LyricsSource.SIMPMUSIC,LyricsSource.QQ,LyricsSource.KUGOU)
-            // Same provider clients as the in-app player. Only run while a full widget requests lyrics.
+        fun accept(result:LyricLines) {
+            if(lyricKey!=key || playbackScope(context)!=key.scope || result.cues.isEmpty() || result.priority<lyricPriority)return
+            cues=orderedPlaybackCues(result.cues)
+            credit=result.source
+            lyricPriority=result.priority
+        }
+        SharedLyricLines.get(key)?.let(::accept)
+        if(cues.isNotEmpty() || lyricJob?.isActive==true)return
+        val now=SystemClock.elapsedRealtime()
+        if(lyricAttemptedAt?.let{now-it<60_000L}==true)return
+        lyricAttemptedAt=now
+        fun receive(result:LyricLines) {
+            if(lyricKey!=key || playbackScope(context)!=key.scope)return
+            SharedLyricLines.put(key,result)
+            accept(result)
+            runCatching{refresh(context,false)}
+        }
+        // Lazy start assigns the job before callbacks can re-enter refresh.
+        lyricJob=scope.launch(start=CoroutineStart.LAZY) {
+            suspend fun safe(block:suspend ()->Unit) {
+                try { block() } catch(e:CancellationException){throw e} catch(_:Exception){}
+            }
             try {
-                aggregator.lookup(query,LyricsSource.defaults,false) { _,result ->
-                    if(lyricKey==key && result!=null) {
-                        results+=result
-                        bestLyrics(results,order)?.let {
-                            cues=it.cues;credit=it.provider.label
-                            refresh(context,false)
-                        }
+                supervisorScope {
+                    // Use the exact native lookup and captions paths used by the full player.
+                    if(video!=null) {
+                        val youtube=InnerTubeClient(context.applicationContext)
+                        launch { safe {
+                            val page=youtube.nextPage(YouTubeWatchEndpoint(video))
+                            val native=page.lyrics?.let{youtube.lyrics(it)}
+                            receive(LyricLines(native?.cues.orEmpty(),"YouTube Music",30))
+                        } }
+                        launch { safe {
+                            receive(LyricLines(youtube.transcript(video),"YouTube captions",10))
+                        } }
+                    }
+                    if(query.artist.isNotBlank() && seconds in 1..3600) {
+                        launch { safe {
+                            receive(LyricLines(lookupSyncedLyrics(query.title,query.artist,seconds),"LRCLIB",25))
+                        } }
+                        launch { safe {
+                            var best:RichLyrics?=null
+                            val order=listOf(LyricsSource.BETTER,LyricsSource.PAXSENIX,LyricsSource.LYRICSPLUS,
+                                LyricsSource.UNISON,LyricsSource.SIMPMUSIC,LyricsSource.QQ,LyricsSource.KUGOU)
+                            fun result(source:LyricsSource,lyrics:RichLyrics?) {
+                                if(lyrics==null)return
+                                best=bestLyrics(listOfNotNull(best,lyrics),order)
+                                best?.let{receive(richLyricLines(it))}
+                            }
+                            aggregator.lookup(query,LyricsSource.defaults,false,::result)
+                            if(best?.hasWordTiming!=true)
+                                aggregator.lookup(query,setOf(LyricsSource.LYRICSPLUS),false,::result)
+                        } }
                     }
                 }
-                if(lyricKey==key && cues.isEmpty()) {
-                    val fallback=lookupSyncedLyrics(query.title,query.artist,query.seconds)
-                    if(lyricKey==key){cues=fallback;credit=if(fallback.isNotEmpty())"LRCLIB" else ""}
+            } finally {
+                if(lyricKey==key) {
+                    lyricJob=null
+                    // Start retry cooldown after the whole lookup finishes, not before.
+                    lyricAttemptedAt=SystemClock.elapsedRealtime()
+                    runCatching{refresh(context,false)}
                 }
-            } catch(e:CancellationException){throw e} catch(_:Exception){}
-            finally {
-                if(lyricKey==key){lyricJob=null;runCatching{refresh(context,false)}}
             }
         }
+        lyricJob?.start()
     }
     private fun lyricFrame(track:WidgetTrack):LyricFrame {
         if(!track.hasTrack)return LyricFrame(current="Choose a song")
-        if(cues.isEmpty())return LyricFrame(current=if(lyricJob?.isActive==true)"Loading lyrics…" else "Lyrics unavailable")
+        if(cues.isEmpty())return LyricFrame(current=if(lyricJob?.isActive==true)"Loading lyrics…" else "Lyrics unavailable · tap to retry")
         val index=activeSungCue(cues,track.position)
         val anchor=activePlaybackCue(cues,track.position)
         return LyricFrame(cues.getOrNull(if(index>=0)index-1 else anchor)?.text.orEmpty().take(240),
@@ -369,6 +430,10 @@ internal object WidgetUpdates {
             rv.setViewVisibility(R.id.widget_credit,if(choice.spacious && frame.credit.isNotBlank())View.VISIBLE else View.GONE)
             rv.setTextViewText(R.id.widget_past,frame.past)
             rv.setTextViewText(R.id.widget_current,frame.current)
+            val retry=track.hasTrack && cues.isEmpty() && lyricJob?.isActive!=true
+            rv.setOnClickPendingIntent(R.id.widget_current,if(retry)PendingIntent.getBroadcast(context,714,
+                Intent(context,WidgetActionReceiver::class.java).setAction(WidgetActionReceiver.RETRY_LYRICS),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT) else open)
             rv.setTextViewText(R.id.widget_upcoming,frame.next)
             rv.setTextViewText(R.id.widget_credit,frame.credit)
             rv.setTextViewTextSize(R.id.widget_current,android.util.TypedValue.COMPLEX_UNIT_SP,
