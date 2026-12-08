@@ -20,6 +20,7 @@ import `in`.nishantapps.vesper.ui.search.*
 import `in`.nishantapps.vesper.ui.settings.*
 import `in`.nishantapps.vesper.ui.theme.*
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -83,11 +84,24 @@ import kotlin.math.*
 
 class MainActivity : ComponentActivity() {
     private val room by viewModels<RoomModel>()
+    private var widgetOpen by mutableStateOf(false)
+    private fun handleWidgetIntent(intent:Intent?) {
+        widgetOpen=intent?.action==`in`.nishantapps.vesper.widget.WidgetActionReceiver.OPEN
+    }
+    override fun onNewIntent(intent:Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleWidgetIntent(intent)
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         hideStatusBar()
+        handleWidgetIntent(intent)
         setContent {
+            LaunchedEffect(widgetOpen,room.currentRecord) {
+                if(widgetOpen){room.showPlayer();widgetOpen=false}
+            }
             RecordRoom(room)
         }
     }

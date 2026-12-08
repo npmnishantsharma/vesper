@@ -6,6 +6,7 @@ import `in`.nishantapps.vesper.data.catalog.*
 import `in`.nishantapps.vesper.playback.history.*
 import `in`.nishantapps.vesper.playback.audio.*
 import `in`.nishantapps.vesper.playback.insights.PlaybackInsights
+import `in`.nishantapps.vesper.widget.WidgetUpdates
 
 import android.app.PendingIntent
 import android.content.Context
@@ -118,7 +119,7 @@ class PlaybackService : MediaSessionService() {
     private val checkpointHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val checkpoint = object : Runnable {
         override fun run() {
-            session?.player?.let { insights.sample(it);lastPlayback.save(it) }
+            session?.player?.let { insights.sample(it);lastPlayback.save(it);WidgetUpdates.publish(applicationContext,it) }
             checkpointHandler.postDelayed(this, 5000L)
         }
     }
@@ -205,6 +206,7 @@ class PlaybackService : MediaSessionService() {
                     events.contains(androidx.media3.common.Player.EVENT_TIMELINE_CHANGED) ||
                     events.contains(androidx.media3.common.Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED) ||
                     events.contains(androidx.media3.common.Player.EVENT_REPEAT_MODE_CHANGED)) lastPlayback.save(player)
+                WidgetUpdates.publish(applicationContext,player)
             }
             private var recoveredItem: androidx.media3.common.MediaItem? = null
             private var recoveredIndex = -1
@@ -254,6 +256,7 @@ class PlaybackService : MediaSessionService() {
         val activity = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         session = MediaSession.Builder(this, player).setSessionActivity(activity).build()
+        WidgetUpdates.publish(applicationContext,player)
         checkpointHandler.postDelayed(checkpoint, 5000L)
     }
 
@@ -263,8 +266,9 @@ class PlaybackService : MediaSessionService() {
         checkpointHandler.removeCallbacks(checkpoint)
         audioListener?.let(audioPrefs::unregisterOnSharedPreferenceChangeListener)
         audioListener=null
-        session?.let { insights.sample(it.player);lastPlayback.save(it.player); it.player.release(); it.release() }
+        session?.let { insights.sample(it.player);lastPlayback.save(it.player); WidgetUpdates.publish(applicationContext,it.player,stopped=true); it.player.release(); it.release() }
         session = null
+        WidgetUpdates.detach()
         audioProvider?.close()
         audioProvider = null
         super.onDestroy()

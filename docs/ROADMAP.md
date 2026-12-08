@@ -9,7 +9,7 @@ Keep Vesper lightweight, with a distinctive liquid glass interface and reliable 
 ## Next implementation sequence
 
 - [x] **Mini-player customization:** Floating capsule, compact bar and expanded artwork styles.
-- [ ] **Android home-screen widgets:** Artwork-reactive 2×2, 4×2 and 4×4 widgets.
+- [x] **Android home-screen widgets:** Artwork-reactive 2×2, 4×2 and 4×4 widgets.
 - [ ] **Player gestures:** Swipe to change songs, swipe down to minimize, double-tap to like.
 - [ ] **Lyrics customization:** Font, size, alignment, blur intensity and highlight color.
 
@@ -20,7 +20,7 @@ Keep Vesper lightweight, with a distinctive liquid glass interface and reliable 
 | Customizable mini-player | Implemented; device QA pending | High |
 | Swipe gestures for player | Pending | High |
 | Lyrics font and size customization | Pending | High |
-| Android home-screen widgets | Pending | High |
+| Android home-screen widgets | Implemented; launcher/device QA pending | High |
 | True crossfade | Pending | High |
 | Gapless playback verification | Partial | High |
 | Sleep timer | Pending | High |

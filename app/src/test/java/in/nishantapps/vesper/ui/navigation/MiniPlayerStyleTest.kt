@@ -14,7 +14,7 @@ class MiniPlayerStyleTest {
     @Test fun albumClearanceTracksEachStyle() {
         assertEquals(78,MiniPlayerStyle.CAPSULE.albumClearance)
         assertEquals(66,MiniPlayerStyle.COMPACT.albumClearance)
-        assertEquals(114,MiniPlayerStyle.ARTWORK.albumClearance)
+        assertEquals(142,MiniPlayerStyle.ARTWORK.albumClearance)
         MiniPlayerStyle.entries.forEach{assertTrue(it.radius<=it.height/2)}
     }
 }

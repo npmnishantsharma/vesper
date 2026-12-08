@@ -26,13 +26,13 @@ internal fun MiniPlayerStyleOptions(m:RoomModel,onDone:()->Unit) {
     val artist=track?.artist ?: artwork?.artist ?: "Artist"
     var draft by remember{mutableStateOf(m.miniPlayerStyle)}
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=20.dp).padding(bottom=24.dp),
-        verticalArrangement=Arrangement.spacedBy(10.dp)) {
+        verticalArrangement=Arrangement.spacedBy(16.dp)) {
         Headline("Mini-player style",28)
         Text("Choose the floating player above navigation. Tap it to open the full player.",color=Muted,fontSize=13.sp)
         MiniPlayerStyle.entries.forEach { style ->
             val chosen=draft==style
-            Column(Modifier.fillMaxWidth().glass(20,if(chosen)1.4f else .65f)
-                .clickable(role=Role.RadioButton){draft=style}.semantics{selected=chosen}.padding(10.dp),
+            Column(Modifier.fillMaxWidth()
+                .clickable(role=Role.RadioButton){draft=style}.semantics{selected=chosen}.padding(vertical=4.dp),
                 verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                     Text(style.label,Modifier.weight(1f),fontSize=15.sp,fontWeight=FontWeight.Medium,color=if(chosen)Accent else Ink)

@@ -162,7 +162,7 @@ internal fun MiniPlayerSurface(style:MiniPlayerStyle,record:Record?,title:String
     onPrevious:(()->Unit)?=null,onNext:(()->Unit)?=null) {
     val expanded=style==MiniPlayerStyle.ARTWORK
     val compact=style==MiniPlayerStyle.COMPACT
-    val artworkSize=if(expanded)76 else if(compact)36 else 44
+    val artworkSize=if(expanded)88 else if(compact)36 else 44
     val accent=Accent
     val shape=RoundedCornerShape(style.radius.dp)
     Row(modifier.fillMaxWidth().height(style.height.dp)
@@ -174,8 +174,8 @@ internal fun MiniPlayerSurface(style:MiniPlayerStyle,record:Record?,title:String
             listOf(accent.copy(alpha=.10f),accent.copy(alpha=.025f)))) else Modifier)
         .then(if(onOpen!=null)Modifier.clickable(role=Role.Button,onClick=onOpen)
             .semantics{contentDescription="Open now playing"} else Modifier)
-        .padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically) {
-        val artworkModifier=Modifier.size(artworkSize.dp).clip(RoundedCornerShape(if(expanded)16.dp else 10.dp))
+        .padding(horizontal=if(expanded)14.dp else 10.dp),verticalAlignment=Alignment.CenterVertically) {
+        val artworkModifier=Modifier.size(artworkSize.dp).clip(RoundedCornerShape(if(expanded)16.dp else if(compact)10.dp else 12.dp))
         if(record!=null)Cover(record,artworkModifier)
         else Box(artworkModifier.background(Brush.linearGradient(listOf(accent.copy(alpha=.7f),Night))),
             contentAlignment=Alignment.Center) {
@@ -184,23 +184,28 @@ internal fun MiniPlayerSurface(style:MiniPlayerStyle,record:Record?,title:String
         val playIcon=if(playing)RecordIcons.Pause else RecordIcons.Play
         val playLabel=if(playing)"Pause" else "Play"
         if(expanded) {
-            Column(Modifier.weight(1f).padding(start=12.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
-                Column {
-                    Text(title,color=Ink,fontSize=15.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
-                    Text(artist,color=Muted,fontSize=11.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
-                }
-                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
-                    MiniTransport(RecordIcons.Previous,"Previous",36,true,onPrevious)
-                    MiniTransport(playIcon,playLabel,40,true,onToggle,selected=playing)
-                    MiniTransport(RecordIcons.Next,"Next",36,true,onNext)
-                    Spacer(Modifier.weight(1f))
+            // Explicit line heights and vertical padding keep the contents inside
+            // the fixed-height card, rather than allowing the progress strip to clip.
+            Column(Modifier.weight(1f).fillMaxHeight().padding(start=16.dp,top=12.dp,bottom=12.dp),
+                verticalArrangement=Arrangement.SpaceBetween) {
+                Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(3.dp)) {
+                    Text(title,color=Ink,fontSize=15.sp,lineHeight=19.sp,fontWeight=FontWeight.SemiBold,
+                        maxLines=1,overflow=TextOverflow.Ellipsis)
+                    Text(artist,color=Muted,fontSize=12.sp,lineHeight=15.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
                 }
                 val smooth by animateFloatAsState(progress.coerceIn(0f,1f),tween(180,easing=LinearEasing),label="mini progress")
-                Box(Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp))
-                    .background(Ink.copy(alpha=.15f)).semantics {
+                Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
+                    .background(Ink.copy(alpha=.17f)).semantics {
+                        contentDescription="Playback progress"
                         progressBarRangeInfo=ProgressBarRangeInfo(progress.coerceIn(0f,1f),0f..1f)
                     }) {
                     Box(Modifier.fillMaxWidth(smooth.coerceIn(0f,1f)).fillMaxHeight().background(accent,RoundedCornerShape(2.dp)))
+                }
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly,
+                    verticalAlignment=Alignment.CenterVertically) {
+                    MiniTransport(RecordIcons.Previous,"Previous",40,true,onPrevious)
+                    MiniTransport(playIcon,playLabel,44,true,onToggle,selected=playing)
+                    MiniTransport(RecordIcons.Next,"Next",40,true,onNext)
                 }
             }
         } else {
