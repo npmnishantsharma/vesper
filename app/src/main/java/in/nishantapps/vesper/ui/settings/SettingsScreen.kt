@@ -22,7 +22,7 @@ import androidx.compose.ui.unit.sp
 @Composable
 internal fun SettingsScreen(
     m:RoomModel, scroll:ScrollState, topClearance:Dp,bottomClearance:Dp,
-    account:()->Unit,customize:()->Unit,playback:()->Unit,about:()->Unit,resetHome:()->Unit,background:()->Unit
+    account:()->Unit,customize:()->Unit,playback:()->Unit,about:()->Unit,resetHome:()->Unit,background:()->Unit,openInsights:()->Unit,openLyrics:()->Unit
 ) {
     val options=m.homePreferences
     Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal=20.dp)
@@ -86,6 +86,11 @@ internal fun SettingsScreen(
         }
         SettingsGroup("Playback") {
             SettingsLink("Playback settings","Quality, equalizer, stereo balance and playback controls",playback)
+            SettingsDivider()
+            SettingsLink("Lyrics synchronization",m.lyricMode.label,openLyrics)
+        }
+        SettingsGroup("Listening insights") {
+            SettingsLink("Vesper Insights","Listening time, top songs, artists and albums",openInsights)
         }
         SettingsGroup("Library") {
             Row(Modifier.fillMaxWidth().padding(16.dp),horizontalArrangement=Arrangement.SpaceBetween) {

@@ -70,6 +70,7 @@ internal object ListeningHistoryCodec {
 internal fun historyRecord(source:Record):Record? {
     val track=source.tracks.singleOrNull() ?: return null
     if(source.isNativePlaylist)return source
+    if(source.isGeneratedMix)return historyRecord(SongMenuTarget(source,track).song)
     val remote=source.remoteKind!=null
     val video=track.id.removePrefix("yt-track-")
     val art=track.artUri ?: source.artUri

@@ -27,6 +27,8 @@ data class Record(
 }
 
 internal val Record.isNativePlaylist get()=id.startsWith("vesper-playlist-")
+internal val Record.isGeneratedMix get()=id.startsWith("vesper-mix-")
+internal val Record.isCuratedQueue get()=isNativePlaylist || isGeneratedMix
 
 /** A single song starts playback; collections and artists remain browse destinations. */
 internal fun Record.playsDirectlyOnTap(): Boolean =

@@ -53,6 +53,7 @@ object RecordIcons {
     val Share by lazy { icon("Share",24f,"M12 15V3 M7 8L12 3 17 8 M5 12V20Q5 21 6 21H18Q19 21 19 20V12" to false) }
     val Radio by lazy { icon("Radio",24f,"M12 10A2 2 0 1 0 12 14A2 2 0 1 0 12 10Z M8 6A7.2 7.2 0 0 0 8 18 M16 6A7.2 7.2 0 0 1 16 18 M4.5 3A11.5 11.5 0 0 0 4.5 21 M19.5 3A11.5 11.5 0 0 1 19.5 21" to false) }
     val PlaylistAdd by lazy { icon("PlaylistAdd",24f,"M3 5H18 M3 10H18 M3 15H11 M17 13V21 M13 17H21" to false) }
+    val Sync by lazy { icon("Sync",24f,"M20 10A8 8 0 0 0 5.1 7 M5 2V7H10 M4 14A8 8 0 0 0 18.9 17 M19 22V17H14" to false) }
     val RepeatOne by lazy { icon("RepeatOne",24f,"M4 10V7Q4 5 6 5H20 M16 1L20 5 16 9 M20 14V17Q20 19 18 19H4 M8 15L4 19 8 23 M11 10L12 9V15" to false) }
     val Chevron by lazy { icon("Chevron", 24f, "m9 5 7 7-7 7" to false ) }
     val Down by lazy { materialSymbol("keyboard_arrow_down","M480-361q-8 0-15-2.5t-13-8.5L268-556q-11-11-11-28t11-28q11-11 28-11t28 11l156 156 156-156q11-11 28-11t28 11q11 11 11 28t-11 28L508-372q-6 6-13 8.5t-15 2.5Z") }

@@ -1,6 +1,11 @@
 package `in`.nishantapps.vesper.ui.player
 
 import `in`.nishantapps.vesper.core.model.isRemoteTrack
+import `in`.nishantapps.vesper.core.model.Screen
+import `in`.nishantapps.vesper.playback.playbackScope
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 import `in`.nishantapps.vesper.core.state.*
 import `in`.nishantapps.vesper.data.catalog.*
@@ -77,7 +82,36 @@ internal fun PlayerLyrics(m:RoomModel, modifier:Modifier=Modifier,visible:Boolea
     val text=m.lyricsFor(track.id).orEmpty()
     val fallback=m.captionsFor(track.id)
     val candidate=m.wordLyricsFor(track.id)
-    val rich=candidate?.takeIf { it.hasWordTiming || fallback.isEmpty() || m.timingSource(track.id)=="YouTube captions" }
+    val original=candidate?.takeIf { it.hasWordTiming || fallback.isEmpty() || m.timingSource(track.id)=="YouTube captions" }
+    val context=LocalContext.current
+    val mode=m.lyricMode
+    val credit=m.timingSource(track.id)
+    var estimate by remember(track.id,original,fallback,mode) { mutableStateOf(original) }
+    LaunchedEffect(track.id,original,fallback,mode,visible) {
+        if(visible && mode!=LyricSyncMode.ORIGINAL && original?.hasWordTiming!=true) {
+            estimate=withContext(Dispatchers.Default){estimatedLyrics(original,fallback,credit)}
+        } else estimate=original
+    }
+    val aiBase=estimate?.takeIf { it.timingNote!=null && it.hasWordTiming && englishLyricText(it.lines) }
+    val scope=remember(m.youtubeAccountRevision){playbackScope(context)}
+    val request=remember(track.id,aiBase,mode,scope) {
+        if(aiBase!=null && mode in setOf(LyricSyncMode.AUTO,LyricSyncMode.AI))
+            LyricAiRequest(track.id,scope,mode,aiBase) else null
+    }
+    val activeRequest=request?.takeIf { visible && m.screen==Screen.PLAYER }
+    DisposableEffect(activeRequest) {
+        activeRequest?.let(LiveLyricsBridge::request)
+        onDispose{activeRequest?.let(LiveLyricsBridge::release)}
+    }
+    val refined=if(activeRequest!=null)activeRequest.refined.collectAsState().value else emptyMap()
+    val aiStatus=if(activeRequest!=null)activeRequest.status.collectAsState().value else null
+    val rich=remember(estimate,refined,aiStatus) {
+        estimate?.let{base ->
+            if(refined.isNotEmpty())base.copy(lines=base.lines.mapIndexed{i,line->refined[i]?.let{line.copy(words=it)}?:line},
+                timingNote="AI-enhanced timing · estimated elsewhere")
+            else if(base.timingNote!=null && aiStatus!=null)base.copy(timingNote=aiStatus) else base
+        }
+    }
     val cues=remember(rich,fallback) { rich?.cues ?: fallback }
     val timed=cues.isNotEmpty()
     val clock=remember(track.id) { mutableLongStateOf(m.lyricClock(track.id)) }
@@ -174,12 +208,14 @@ private fun TimedLyricViewport(cues:List<YouTubeTranscriptCue>,position:State<Lo
             if(rich!=null) item("lyrics-credit") {
                 val uri=LocalUriHandler.current
                 Column(Modifier.fillMaxWidth().padding(vertical=8.dp)) {
-                    if(rich.provider==LyricsSource.UNISON) {
+                    if(rich.creditOverride!=null)Text("Lyrics from "+rich.creditOverride,color=Muted,fontSize=12.sp)
+                    else if(rich.provider==LyricsSource.UNISON) {
                         Text("Lyrics from Unison",color=Muted,fontSize=12.sp,
                             modifier=Modifier.clickable { uri.openUri("https://unison.betterlyrics.org/song/"+rich.videoId) })
                         Text("Submitted by "+rich.contributor,color=Muted,fontSize=12.sp,
                             modifier=Modifier.clickable { uri.openUri("https://unison.betterlyrics.org/curator/"+rich.contributorId) })
                     } else Text("Lyrics from "+rich.provider.label+(rich.upstream?.let { " · "+it } ?: ""),color=Muted,fontSize=12.sp)
+                    rich.timingNote?.let { Text(it,color=Muted,fontSize=12.sp) }
                 }
             }
         }

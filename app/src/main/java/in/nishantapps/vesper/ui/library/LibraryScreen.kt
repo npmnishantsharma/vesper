@@ -115,7 +115,7 @@ internal fun libraryGroups(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun LibraryScreen(m:RoomModel,scroll:LazyListState,importAudio:()->Unit,bottomClearance:Dp,topClearance:Dp,onLayout:(LibraryLayoutTarget)->Unit,importDownload:()->Unit,clearHistory:()->Unit,createPlaylist:()->Unit,importPlaylist:()->Unit,refreshPlaylists:()->Unit) {
+internal fun LibraryScreen(m:RoomModel,scroll:LazyListState,openAddMenu:()->Unit,bottomClearance:Dp,topClearance:Dp,onLayout:(LibraryLayoutTarget)->Unit,importDownload:()->Unit,clearHistory:()->Unit,refreshPlaylists:()->Unit,openMixes:()->Unit) {
     val filter=m.libraryFilter
     val layouts=m.libraryViews
     val saved=m.records.filter { it.id in m.liked }
@@ -173,7 +173,7 @@ internal fun LibraryScreen(m:RoomModel,scroll:LazyListState,importAudio:()->Unit
             } else {
                 Text("Library",Modifier.weight(1f),color=Ink,fontSize=24.sp,fontWeight=FontWeight.Medium)
                 GlassIcon(RecordIcons.GridView,"Choose library layout",size=42) { onLayout(LibraryLayoutTarget.ALL) }
-                GlassIcon(RecordIcons.AddWidget,"Import audio",size=42,onClick=importAudio)
+                GlassIcon(RecordIcons.AddWidget,"Add to library",size=42,onClick=openAddMenu)
             }
         }
         if(filter!=LibraryFilter.HISTORY)LazyRow(contentPadding=PaddingValues(horizontal=16.dp,vertical=8.dp),
@@ -187,6 +187,9 @@ internal fun LibraryScreen(m:RoomModel,scroll:LazyListState,importAudio:()->Unit
             LazyColumn(Modifier.fillMaxSize(),state=scroll,
                 contentPadding=PaddingValues(start=16.dp,end=16.dp,top=6.dp,bottom=bottomClearance+16.dp),
                 verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                if(preview)item("personal-mixes") {
+                    LibraryShortcut(RecordIcons.Shuffle,"Made for you","Daily mixes and personalized recommendations",openMixes)
+                }
                 if(showHistory) {
                     if(preview)item("history-heading") {
                         LibraryHeading("History",null,onViewAll={m.libraryFilter=LibraryFilter.HISTORY})
@@ -230,18 +233,18 @@ internal fun LibraryScreen(m:RoomModel,scroll:LazyListState,importAudio:()->Unit
                         }
                     }
                 }
-                if(canShowPlaylists)item("new-playlist") {
-                    LibraryShortcut(RecordIcons.Add,"New playlist","Mix your on-device and online songs.",createPlaylist)
-                }
-                if(canShowPlaylists)item("playlist-transfer") {
-                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly) {
-                        TextButton(onClick=importPlaylist,enabled=!m.playlistTransferBusy) { Text("Import playlist") }
-                        TextButton(onClick=refreshPlaylists) { Text("Sync playlists") }
+                // Keep the sync action available even with no playlists yet.
+                if(canShowPlaylists && groups.none { it.target==LibraryLayoutTarget.PLAYLISTS }) {
+                    item("playlist-empty-heading") {
+                        LibraryHeading("Playlists",if(waiting)null else 0,onSync=refreshPlaylists)
                     }
                 }
                 if(waiting) {
-                    item("playlist-loading-title"){ LibraryHeading("Playlists",null) }
                     items(3,key={"playlist-skeleton:"+it}) { SearchSkeletonRow() }
+                } else if(preview && groups.none { it.target==LibraryLayoutTarget.PLAYLISTS }) {
+                    item("playlist-empty-preview") {
+                        LibraryShortcut(RecordIcons.Queue,"No playlists yet","Use + above to create or import a playlist.",null)
+                    }
                 }
                 if(canShowPlaylists && m.remoteLikedPlaylistsFailed) {
                     item("playlist-error") {
@@ -255,7 +258,8 @@ internal fun LibraryScreen(m:RoomModel,scroll:LazyListState,importAudio:()->Unit
                 for(group in groups) {
                     item("heading:"+group.label) {
                         LibraryHeading(group.label,group.records.size,onLayout={onLayout(group.target)},
-                            onViewAll=if(preview) {{m.libraryFilter=group.target.filter()}} else null)
+                            onViewAll=if(preview) {{m.libraryFilter=group.target.filter()}} else null,
+                            onSync=if(group.target==LibraryLayoutTarget.PLAYLISTS)refreshPlaylists else null)
                     }
                     val visible=libraryPage(group.records,preview,page)
                     if(visible.isNotEmpty())libraryLayoutItems(group.copy(records=visible),layouts.layout(group.target),m)
@@ -279,9 +283,9 @@ internal fun LibraryScreen(m:RoomModel,scroll:LazyListState,importAudio:()->Unit
                         }
                         val detail=when(filter) {
                             LibraryFilter.HISTORY,LibraryFilter.DOWNLOADS,LibraryFilter.ALL -> "Save music you enjoy or import audio from your phone."
-                            LibraryFilter.PLAYLISTS -> "Create a playlist or connect YouTube Music to see saved playlists."
+                            LibraryFilter.PLAYLISTS -> "Use + above to create or import a playlist, or Sync to connect YouTube Music."
                             LibraryFilter.SAVED -> "Use the heart on a song or album to save it here."
-                            LibraryFilter.DEVICE -> "Import an audio file to listen with Vesper."
+                            LibraryFilter.DEVICE -> "Use + above to import an audio file."
                         }
                         Column(Modifier.fillMaxWidth().glass(22).padding(horizontal=20.dp,vertical=32.dp),
                             horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(10.dp)) {
@@ -293,11 +297,7 @@ internal fun LibraryScreen(m:RoomModel,scroll:LazyListState,importAudio:()->Unit
                             },null,Modifier.size(34.dp),tint=Accent)
                             Text(title,color=Ink,fontWeight=FontWeight.Medium,fontSize=17.sp)
                             Text(detail,color=Muted,fontSize=13.sp,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
-                            if(filter==LibraryFilter.DEVICE || filter==LibraryFilter.ALL)
-                                TextButton(onClick=importAudio){Text("Import audio")}
-                            else if(filter==LibraryFilter.PLAYLISTS)
-                                TextButton(onClick=createPlaylist){Text("Create playlist")}
-                            else if(filter==LibraryFilter.SAVED)
+                            if(filter==LibraryFilter.SAVED)
                                 TextButton(onClick={m.navigate(Screen.SEARCH)}){Text("Find music")}
                         }
                     }
@@ -379,10 +379,15 @@ private fun LibraryShortcut(icon:androidx.compose.ui.graphics.vector.ImageVector
 }
 
 @Composable
-private fun LibraryHeading(label:String,count:Int?,onLayout:(()->Unit)?=null,onViewAll:(()->Unit)?=null) {
+private fun LibraryHeading(label:String,count:Int?,onLayout:(()->Unit)?=null,onViewAll:(()->Unit)?=null,onSync:(()->Unit)?=null) {
     Row(Modifier.fillMaxWidth().padding(start=4.dp,end=4.dp,top=12.dp,bottom=5.dp),
         verticalAlignment=Alignment.CenterVertically) {
-        Text(label,Modifier.weight(1f),color=Ink,fontSize=19.sp,fontWeight=FontWeight.Medium,
+        if(onSync!=null) {
+            Text(label,color=Ink,fontSize=19.sp,fontWeight=FontWeight.Medium,maxLines=1,overflow=TextOverflow.Ellipsis)
+            Spacer(Modifier.width(8.dp))
+            GlassIcon(RecordIcons.Sync,"Sync playlists",size=36,onClick=onSync)
+            Spacer(Modifier.weight(1f))
+        } else Text(label,Modifier.weight(1f),color=Ink,fontSize=19.sp,fontWeight=FontWeight.Medium,
             maxLines=1,overflow=TextOverflow.Ellipsis)
         if(count!=null)Text(count.toString(),color=Muted,fontSize=12.sp)
         if(onLayout!=null) {
@@ -420,5 +425,18 @@ private fun LibraryArtworkCard(record:Record,modifier:Modifier,ratio:Float=1f,co
         Text(record.title,color=Ink,fontSize=if(compact)12.sp else 14.sp,fontWeight=FontWeight.Medium,maxLines=1,minLines=1,overflow=TextOverflow.Ellipsis)
         Text(if(artist || record.artist.isBlank())type else "$type · ${record.artist}",
             color=Muted,fontSize=if(compact)10.sp else 11.sp,maxLines=1,minLines=1,overflow=TextOverflow.Ellipsis)
+    }
+}
+
+
+@Composable
+internal fun LibraryAddContent(onCreate:()->Unit,onImportPlaylist:()->Unit,onUpload:()->Unit,importBusy:Boolean) {
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+        .padding(horizontal=20.dp).padding(bottom=24.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+        Headline("Add to library",28)
+        LibraryShortcut(RecordIcons.PlaylistAdd,"New playlist","Create a playlist with local and online songs.",onCreate)
+        LibraryShortcut(RecordIcons.File,"Import playlist","Open a Vesper JSON, M3U or M3U8 file.",
+            if(importBusy)null else onImportPlaylist)
+        LibraryShortcut(RecordIcons.Note,"Upload music","Choose an audio file from your device.",onUpload)
     }
 }

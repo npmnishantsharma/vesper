@@ -16,7 +16,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.material3.Icon
 import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -29,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -60,6 +62,8 @@ internal fun VesperSheet(
     var dismissedByDrag by remember { mutableStateOf(false) }
     val dismiss by rememberUpdatedState(onDismiss)
     val canDismiss by rememberUpdatedState(dismissible)
+    var rootOrigin by remember { mutableStateOf(Offset.Zero) }
+    var sheetBounds by remember { mutableStateOf<Rect?>(null) }
     LaunchedEffect(route) { drag=0f;dragging=false;dismissedByDrag=false }
     LaunchedEffect(dragging,dismissedByDrag) {
         if(!dragging && !dismissedByDrag && drag>0f) {
@@ -68,9 +72,32 @@ internal fun VesperSheet(
             }
         }
     }
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize()
+        .onGloballyPositioned { rootOrigin=it.positionInRoot() }
+        .pointerInput(Unit) {
+            // Handle the scrim at the overlay root, rather than relying on
+            // hit testing a sibling behind the animated full-screen layout.
+            awaitEachGesture {
+                val down=awaitFirstDown(requireUnconsumed=false,pass=PointerEventPass.Initial)
+                val bounds=sheetBounds ?: return@awaitEachGesture
+                if(bounds.contains(down.position+rootOrigin))return@awaitEachGesture
+                down.consume()
+                var tap=true
+                do {
+                    val event=awaitPointerEvent(PointerEventPass.Initial)
+                    val change=event.changes.firstOrNull { it.id==down.id }
+                    if(change==null || event.changes.count { it.pressed }>1 ||
+                        (change.position-down.position).getDistance()>viewConfiguration.touchSlop)tap=false
+                    event.changes.forEach { it.consume() }
+                    if(change?.pressed!=true) {
+                        if(tap && canDismiss && change!=null &&
+                            sheetBounds?.contains(change.position+rootOrigin)==false)dismiss()
+                        break
+                    }
+                } while(true)
+            }
+        }) {
         Box(Modifier.matchParentSize().background(Color.Black.copy(alpha=.30f))
-            .pointerInput(Unit) { detectTapGestures { if(canDismiss)dismiss() } }
             .clearAndSetSemantics {})
         // Horizontal safe insets apply to CONTENT, not the material. The glass
         // reaches the edges even in landscape and behind the navigation bar.
@@ -82,17 +109,20 @@ internal fun VesperSheet(
             Column(Modifier.then(surfaceAnimation)
                 .offset { IntOffset(0,drag.roundToInt()) }
                 .fillMaxWidth().heightIn(max=limit)
-                .onGloballyPositioned { onBounds(Rect(it.positionInRoot(),Size(it.size.width.toFloat(),it.size.height.toFloat()))) }
+                .onGloballyPositioned {
+                    val bounds=Rect(it.positionInRoot(),Size(it.size.width.toFloat(),it.size.height.toFloat()))
+                    sheetBounds=bounds
+                    onBounds(bounds)
+                }
                 .shadow(18.dp,shape,clip=false)
                 .clip(shape)
                 .background(Night.copy(alpha=if(backdropBlurred).50f else .94f))
                 .background(Brush.verticalGradient(listOf(Color.White.copy(alpha=.065f),Color.White.copy(alpha=.025f))))
                 .border(1.dp,Color.White.copy(alpha=.10f),shape)
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal+WindowInsetsSides.Bottom))
-                .pointerInput(Unit) { detectTapGestures {} }
                 .semantics { paneTitle=route.removePrefix("sheet:").replace('-',' ') }) {
                 val threshold=with(density){72.dp.toPx()}
-                Box(Modifier.fillMaxWidth().height(30.dp).pointerInput(threshold) {
+                Box(Modifier.fillMaxWidth().height(16.dp).pointerInput(threshold) {
                     detectVerticalDragGestures(
                         onDragStart={dismissedByDrag=false;dragging=canDismiss},
                         onDragCancel={dragging=false},
@@ -104,9 +134,7 @@ internal fun VesperSheet(
                     ) { change,amount ->
                         if(canDismiss) { change.consume();drag=(drag+amount).coerceAtLeast(0f) }
                     }
-                },contentAlignment=Alignment.Center) {
-                    Box(Modifier.width(36.dp).height(4.dp).background(Ink.copy(alpha=.42f),RoundedCornerShape(4.dp)))
-                }
+                }) {}
                 AnimatedContent(targetState=route,modifier=Modifier.fillMaxWidth(),
                     contentAlignment=Alignment.TopCenter,
                     transitionSpec={

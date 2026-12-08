@@ -88,7 +88,7 @@ internal fun playbackItem(context: Context, record: Record, track: Track): Media
     val artwork=track.artUri ?: origin.artUri
     val extras=Bundle().apply {
         putString("vesper.record",origin.id)
-        if(record.isNativePlaylist) {
+        if(record.isCuratedQueue) {
             putString("vesper.playlistId",record.id)
             putString("vesper.playlistTitle",record.title)
             putString("vesper.playlistArt",record.artUri)
@@ -140,7 +140,7 @@ internal fun playbackFromItems(items:List<MediaItem>,activeId:String,position:Lo
     val track=tracks[index]
     val o=track.origin ?: return null
     val playlist=items.firstNotNullOfOrNull { item -> item.mediaMetadata.extras?.takeIf {
-        it.getString("vesper.playlistId")?.startsWith("vesper-playlist-")==true
+        it.getString("vesper.playlistId")?.let { id -> id.startsWith("vesper-playlist-") || id.startsWith("vesper-mix-") }==true
     } }
     val record=if(playlist!=null) Record(playlist.getString("vesper.playlistId")!!,
         playlist.getString("vesper.playlistTitle").orEmpty(),"Vesper playlist",Source.LOCAL,"Playlist",

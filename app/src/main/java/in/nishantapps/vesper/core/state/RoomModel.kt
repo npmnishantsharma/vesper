@@ -182,6 +182,32 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     private val removedQueueIds=mutableSetOf<String>()
     private var queueGeneration=0L
     // Lyrics are automatic. Old customization preferences are deliberately ignored.
+    internal var lyricMode by mutableStateOf(lyricSyncMode(app)); private set
+    internal fun updateLyricMode(mode:LyricSyncMode) {
+        lyricMode=mode
+        saveLyricSyncMode(app,mode)
+    }
+    private val modelDownload= kotlinx.coroutines.flow.MutableStateFlow(LyricModelDownloadState())
+    internal val lyricModelDownload:kotlinx.coroutines.flow.StateFlow<LyricModelDownloadState> get()=modelDownload
+    private var modelDownloadJob:Job?=null
+    internal fun downloadLyricModel() {
+        if(modelDownloadJob?.isActive==true || modelDownload.value.active)return
+        modelDownload.value=LyricModelDownloadState(active=true)
+        modelDownloadJob=viewModelScope.launch {
+            try {
+                LyricModelPack.download(app) { bytes ->
+                    modelDownload.value=LyricModelDownloadState(active=true,received=bytes)
+                }
+                modelDownload.value=LyricModelDownloadState(received=LyricModelPack.totalBytes,message="English model installed.")
+            } catch(cancel:kotlinx.coroutines.CancellationException) {
+                modelDownload.value=LyricModelDownloadState(message="Download cancelled.")
+                throw cancel
+            } catch(error:Exception) {
+                modelDownload.value=LyricModelDownloadState(message="Download failed. Check your connection and available storage, then retry.")
+            }
+        }
+    }
+    internal fun cancelLyricModelDownload() { modelDownloadJob?.cancel() }
     private val lyricsAggregator=LyricsAggregator()
     private val lyricProviderOrder=listOf(LyricsSource.BETTER,LyricsSource.LYRICSPLUS,
         LyricsSource.UNISON,LyricsSource.SIMPMUSIC,LyricsSource.QQ,LyricsSource.KUGOU)
@@ -246,7 +272,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     var remoteQueueLoading by mutableStateOf(false); private set
     internal var remoteQueueError by mutableStateOf<String?>(null); private set
     internal val activeTrackIsRemote get()=currentRecord?.tracks?.getOrNull(trackIndex)?.isRemoteTrack==true
-    internal val canLoadRecommendations get()=currentRecord?.takeUnless { it.isNativePlaylist }?.let { r ->
+    internal val canLoadRecommendations get()=currentRecord?.takeUnless { it.isCuratedQueue }?.let { r ->
         r.tracks.getOrNull(trackIndex)?.let { it.isRemoteTrack && it.queueOrigin(r).kind==YouTubeKind.SONG }
     }==true
     private var queueEndpoint:YouTubeWatchEndpoint?=null
@@ -669,7 +695,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         fun stillCurrent() = generation == playbackExtrasGeneration && revision == youtubeAccountRevision &&
             playbackExtrasTrackId == track.id && currentRecord?.tracks?.getOrNull(trackIndex)?.id == track.id
         remoteQueueTracks = record.tracks
-        val fillQueue=!record.isNativePlaylist && track.queueOrigin(record).kind==YouTubeKind.SONG && !suppressAutomaticQueue
+        val fillQueue=!record.isCuratedQueue && track.queueOrigin(record).kind==YouTubeKind.SONG && !suppressAutomaticQueue
         val queueRequest=queueGeneration
         if(fillQueue) {
             remoteQueueContinuation=null
@@ -1076,6 +1102,15 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
             next.firstOrNull { it.id==r.id }?.let { selected=it.asRecord(localRecords) }
         }
         return true
+    }
+    internal fun saveMix(record:Record):Boolean {
+        if(!record.isGeneratedMix || record.tracks.isEmpty())return false
+        if(nativePlaylists.size>=PLAYLIST_LIMIT) { message="Playlist limit reached.";return false }
+        val tracks=record.tracks.mapNotNull { playlistTrack(SongMenuTarget(record,it)) }.distinctBy{it.id}.take(PLAYLIST_TRACK_LIMIT)
+        if(tracks.isEmpty())return false
+        val p=NativePlaylist("vesper-playlist-"+UUID.randomUUID(),record.title,
+            "Saved from Vesper mixes",tracks=tracks)
+        return savePlaylists(listOf(p)+nativePlaylists).also { if(it)message="Mix saved as a playlist" }
     }
     internal fun createPlaylist(title:String,description:String="",song:SongMenuTarget?=null):String? {
         val name=title.trim().take(100)
@@ -1513,7 +1548,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         playbackExtrasJob?.cancel()
         queueGeneration++
         removedQueueIds.clear()
-        suppressAutomaticQueue=record.isNativePlaylist
+        suppressAutomaticQueue=record.isCuratedQueue
         playbackExtrasTrackId = null
         queueVideoId = null
         queueEndpoint = null

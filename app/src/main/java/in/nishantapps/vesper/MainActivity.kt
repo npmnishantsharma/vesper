@@ -5,6 +5,8 @@ import `in`.nishantapps.vesper.core.model.*
 import `in`.nishantapps.vesper.core.state.*
 import `in`.nishantapps.vesper.data.home.*
 import `in`.nishantapps.vesper.playback.*
+import `in`.nishantapps.vesper.playback.insights.*
+import `in`.nishantapps.vesper.ui.insights.*
 import `in`.nishantapps.vesper.playback.audio.EqPreset
 import `in`.nishantapps.vesper.playback.audio.HapticsVisibility
 import `in`.nishantapps.vesper.playback.audio.musicVibrator
@@ -153,6 +155,9 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
     val cover=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){ uri -> val record=coverFor; if(uri!=null && record!=null)m.setCover(record,uri) }
     val chooseCover:(Record)->Unit={ coverFor=it;cover.launch(arrayOf("image/*")) }
     var sheet by remember { mutableStateOf<String?>(null) }
+    var insightPeriod by remember { mutableStateOf(InsightPeriod.WEEK) }
+    var chosenMix by remember(m.youtubeAccountRevision) { mutableStateOf<Record?>(null) }
+    val insightScope=rememberCoroutineScope()
     var playlistSong by remember { mutableStateOf<SongMenuTarget?>(null) }
     var playlistSort by remember(m.selected?.id) { mutableStateOf(PlaylistSort.MANUAL) }
     var libraryLayoutTarget by remember { mutableStateOf(LibraryLayoutTarget.ALL) }
@@ -295,14 +300,15 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
         val key=homeMenu?.key
         if(key!=null && homeSections(m).none { it.homeKey()==key })homeMenu=null
     }
-    fun dismissPopup() {
+    fun dismissPopup(returnToParent:Boolean=false) {
         when(shownPopup) {
             "login" -> if(!m.youtubeAccountBusy) { m.cancelYoutubeLogin();showAccountLogin=false }
             "reset" -> confirmHomeReset=false
             "widgets" -> homePicker=false
             "layout" -> homeMenu=null
             "song-menu" -> m.closeSongMenu()
-            "sheet:Equalizer preset" -> sheet="Playback settings"
+            "sheet:Equalizer preset" -> sheet=if(returnToParent)"Playback settings" else null
+            "sheet:Personal mix" -> sheet=if(returnToParent)"Made for you" else null
             else -> sheet=null
         }
     }
@@ -374,12 +380,11 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                             when(route) {
                                 Screen.HOME -> HomeScreen(m,homeScroll,{ sheet="About" },homeClearance,topClearance,homeEditing,{ homeEditing=it },{ homeDrag=it },homeViewport,homePicker,{homePicker=it},homeMenu,{homeMenu=it})
                                 Screen.SEARCH -> SearchScreen(m,searchScroll,if(searchKeyboardVisible)0.dp else chromeClearance,topClearance)
-                                Screen.LIBRARY -> LibraryScreen(m,libraryScroll,{ audio.launch(arrayOf("audio/*")) },chromeClearance,topClearance,
+                                Screen.LIBRARY -> LibraryScreen(m,libraryScroll,{sheet="Add to library"},chromeClearance,topClearance,
                                     onLayout={target->libraryLayoutTarget=target;sheet="Library layout"},
                                     importDownload={offlineAudio.launch(arrayOf("audio/*"))},
-                                    clearHistory={sheet="Clear listening history"},createPlaylist={playlistSong=null;sheet="New playlist"},
-                                    importPlaylist={playlistImport.launch(arrayOf("*/*"))},
-                                    refreshPlaylists={sheet="Sync playlists"})
+                                    clearHistory={sheet="Clear listening history"},
+                                    refreshPlaylists={sheet="Sync playlists"},openMixes={sheet="Made for you"})
                                 Screen.BROWSE -> BrowseScreen(m,browseScroll,chromeClearance,topClearance)
                                 Screen.LOADING -> LoadingScreen(m,artHandoff)
                                 Screen.ALBUM -> {
@@ -392,7 +397,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                                     account={sheet="YouTube Music account"},
                                     customize={m.navigate(Screen.HOME);homeEditing=true},
                                     playback={sheet="Playback settings"},about={sheet="About"},resetHome={confirmHomeReset=true},
-                                    background={sheet="Background"})
+                                    background={sheet="Background"},openInsights={sheet="Insights"},openLyrics={sheet="Lyrics synchronization"})
                             }
                         }
                     }
@@ -460,8 +465,8 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
             val bottomAnimation=Modifier.animateEnterExit(
                 enter=slideInVertically(tween(330,easing=FastOutSlowInEasing)){it},
                 exit=slideOutVertically(tween(250,easing=FastOutSlowInEasing)){it})
-            VesperSheet(shownPopup ?: "sheet:Options",blurred,bounds,::dismissPopup,bottomAnimation,
-                dismissible=shownPopup!="login") { popup ->
+            VesperSheet(shownPopup ?: "sheet:Options",blurred,bounds,{dismissPopup()},bottomAnimation,
+                dismissible=shownPopup!="login" || !m.youtubeAccountBusy) { popup ->
             when(popup) {
                 "reset" -> GlassConfirmContent(
                     title="Reset Home layout?",
@@ -488,6 +493,11 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                             onPlaylist={playlistSong=it;m.closeSongMenu();sheet="Add to playlist"})
                     }
                 }
+                "sheet:Add to library" -> LibraryAddContent(
+                    onCreate={playlistSong=null;sheet="New playlist"},
+                    onImportPlaylist={sheet=null;playlistImport.launch(arrayOf("*/*"))},
+                    onUpload={sheet=null;audio.launch(arrayOf("audio/*"))},
+                    importBusy=m.playlistTransferBusy)
                 "sheet:Add to playlist" -> playlistSong?.let { target ->
                     Box(Modifier.fillMaxWidth()) {
                         AddToPlaylistContent(m,target,onNew={sheet="New playlist"},onDone={sheet=null})
@@ -562,6 +572,25 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                 "sheet:Queue" -> Box(Modifier.fillMaxWidth()) {
                     EditableQueue(m)
                 }
+                "sheet:Lyrics synchronization" -> LyricsSyncOptions(m)
+                "sheet:Insights" -> InsightsContent(m.youtubeAccountRevision.toLong(),insightPeriod,{insightPeriod=it},{sheet="Clear insights"})
+                "sheet:Made for you" -> MixesContent(m,onMix={chosenMix=it;sheet="Personal mix"})
+                "sheet:Personal mix" -> chosenMix?.let { mix ->
+                    MixDetailContent(mix,onPlay={index->sheet=null;m.play(mix,index)},onSave={m.saveMix(mix)},
+                        onBack={sheet="Made for you"})
+                }
+                "sheet:Clear insights" -> GlassConfirmContent(
+                    title="Clear listening insights?",message="Remove the listening statistics for this account on this device? Your music and recent history are unchanged.",
+                    confirmText="Clear",dismissText="Cancel",onDismiss={sheet="Insights"},onConfirm={
+                        val scope=playbackScope(context)
+                        insightScope.launch {
+                            val result=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                runCatching { InsightsStore.get(context).clear(scope) }
+                            }
+                            m.message=if(result.isSuccess)"Insights cleared" else "Couldn't clear insights."
+                            sheet="Insights"
+                        }
+                    })
                 "sheet:Clear listening history" -> GlassConfirmContent(
                     title="Clear listening history?",message="Remove your recent listening history from Vesper on this device?",
                     confirmText="Clear",dismissText="Cancel",
@@ -679,7 +708,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
         }
         }
         // Registered after child screen handlers: a modal always owns the Back action.
-        BackHandler(modalLens) { dismissPopup() }
+        BackHandler(modalLens) { dismissPopup(returnToParent=true) }
 
     }
 }
