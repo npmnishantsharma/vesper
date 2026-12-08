@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.graphicsLayer
 import kotlin.math.*
 
@@ -50,7 +51,7 @@ internal fun TrackArtworkExchange(id:String,record:Record,direction:Int,vinyl:Bo
             translationX=motion.x+drag
             translationY=motion.y+dragMotion.y
             rotationZ=motion.rotation+dragMotion.rotation
-        }) { content(frame.record) }
+        },contentAlignment=Alignment.Center) { content(frame.record) }
     }
 }
 

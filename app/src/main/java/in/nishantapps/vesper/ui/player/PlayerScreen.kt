@@ -98,6 +98,24 @@ internal fun PlayerScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->
     val fraction=(m.position.toFloat()/m.duration.coerceAtLeast(1)).coerceIn(0f,1f)
     val smooth by animateFloatAsState(fraction,tween(180,easing=LinearEasing),label="progress")
     val seek by rememberUpdatedState<(Float)->Unit>(m::seek)
+    // Local scrub preview: no repeated network seeks while turning the record.
+    var ringDraft by remember(track.id){mutableStateOf<Float?>(null)}
+    var ringRotation by remember(track.id){mutableFloatStateOf(0f)}
+    var ringStartRotation by remember(track.id){mutableFloatStateOf(0f)}
+    val previewRing:(Float)->Unit={ value ->
+        if(ringDraft==null)ringStartRotation=ringRotation
+        ringRotation+=vinylSeekDelta(ringDraft ?: fraction,value)
+        ringDraft=value
+    }
+    val commitRing:(Float)->Unit={ value ->
+        seek(value)
+        ringDraft=null
+    }
+    val cancelRing:()->Unit={
+        ringRotation=ringStartRotation
+        ringDraft=null
+    }
+
     val gestures=m.playerGestures
     val swipeDirections=remember { setOf(PlayerGesture.NEXT,PlayerGesture.PREVIOUS,PlayerGesture.MINIMIZE) }
     var motion by remember { mutableStateOf(Offset.Zero) }
@@ -194,29 +212,13 @@ internal fun PlayerScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->
             // Keep this node mounted (and its rotation state intact) throughout the transition.
             Box(Modifier.offset(x=discX,y=discY).size(artworkWidth,artworkHeight)
                 .playerGestureSurface(track.id,gestures,swipeDirections,onGesture,doubleTap=true,
-                    ringSeek=if(vinyl)seek else null,onDragMotion=reportMotion),
+                    ringSeek=if(vinyl && m.duration>0)commitRing else null,onDragMotion=reportMotion,
+                    onRingPreview=previewRing,onRingCancel=cancelRing),
                 contentAlignment=Alignment.Center) {
                 TrackArtworkExchange(track.id,r,direction,vinyl,Modifier.fillMaxSize().then(artHandoff),motionX) { item ->
                 if(vinyl) {
-                Vinyl(item,m.playing && item.id==r.id,Modifier.fillMaxSize(.965f),glow=true)
-                val wheelAccent=Accent
-                Canvas(Modifier.fillMaxSize().semantics {
-                    progressBarRangeInfo=ProgressBarRangeInfo(fraction,0f..1f)
-                    contentDescription="Playback position"
-                    setProgress{seek(it);true}
-                }) {
-                    val radius=(size.minDimension/2-5.dp.toPx()).coerceAtLeast(0f)
-                    val origin=Offset(center.x-radius,center.y-radius)
-                    val ring=Size(radius*2,radius*2)
-                    val stroke=(2.6f-progress*.9f).dp.toPx()
-                    drawCircle(Ink.copy(alpha=.17f),radius,style=Stroke(stroke))
-                    drawArc(wheelAccent,-90f,smooth*360f,false,origin,ring,style=Stroke(stroke,cap=StrokeCap.Round))
-                    val angle=(smooth*2*PI-PI/2).toFloat()
-                    val knob=Offset(center.x+radius*cos(angle),center.y+radius*sin(angle))
-                    val knobRadius=(7f-progress*4f).dp.toPx()
-                    drawCircle(wheelAccent.copy(alpha=.85f),knobRadius,knob)
-                    drawCircle(Ink.copy(alpha=.78f),knobRadius,knob,style=Stroke(.9.dp.toPx()))
-                }
+                    VinylSeekFace(item,m.playing && item.id==r.id,ringDraft ?: smooth,ringDraft!=null,
+                        ringRotation,onSeek={ value -> previewRing(value);commitRing(value) },enabled=m.duration>0)
                 } else {
                     val corner=between(22.dp,12.dp)
                     val shape=RoundedCornerShape(corner)
@@ -260,7 +262,7 @@ internal fun PlayerScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->
             }
         } else Row(Modifier.fillMaxWidth().height(26.dp),verticalAlignment=Alignment.CenterVertically,
             horizontalArrangement=Arrangement.Center) {
-            Text("${time(m.position)}  /  ${time(m.duration)}",fontSize=12.sp,color=Accent)
+            Text("${time(ringDraft?.let{(it*m.duration).toLong()} ?: m.position)}  /  ${time(m.duration)}",fontSize=12.sp,color=Accent)
         }
         if(m.remotePlaybackError!=null) {
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {

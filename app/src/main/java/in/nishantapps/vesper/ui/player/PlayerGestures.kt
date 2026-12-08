@@ -43,7 +43,8 @@ internal fun swipeDirection(dx:Float,dy:Float,threshold:Float):PlayerGesture? {
 
 internal fun isVinylSeekRing(x:Float,y:Float,width:Float,height:Float):Boolean {
     val side=min(width,height)
-    return side>0 && hypot(x-width/2,y-height/2)>=side*.38f
+    val distance=hypot(x-width/2,y-height/2)
+    return side>0 && distance>=side*.38f && distance<=side*.56f
 }
 
 /**
@@ -56,7 +57,8 @@ internal fun Modifier.playerGestureSurface(
     identity:String,preferences:PlayerGesturePreferences,
     directions:Set<PlayerGesture>,onGesture:(PlayerGesture)->Unit,
     doubleTap:Boolean=false,ringSeek:((Float)->Unit)?=null,animate:Boolean=true,
-    onDragMotion:((Offset)->Unit)?=null
+    onDragMotion:((Offset)->Unit)?=null,
+    onRingPreview:((Float)->Unit)?=null,onRingCancel:(()->Unit)?=null
 ):Modifier {
     val enabled=directions.filter{preferences.enabled(it)}.toSet()
     val like=doubleTap && preferences.enabled(PlayerGesture.LIKE)
@@ -64,6 +66,8 @@ internal fun Modifier.playerGestureSurface(
     val action by rememberUpdatedState(onGesture)
     val seek by rememberUpdatedState(ringSeek)
     val reportMotion by rememberUpdatedState(onDragMotion)
+    val previewRing by rememberUpdatedState(onRingPreview)
+    val cancelRing by rememberUpdatedState(onRingCancel)
     var dragX by remember(identity){mutableFloatStateOf(0f)}
     var dragY by remember(identity){mutableFloatStateOf(0f)}
     var dragging by remember(identity){mutableStateOf(false)}
@@ -80,20 +84,18 @@ internal fun Modifier.playerGestureSurface(
         var lastPoint=Offset.Zero
         val maxOffset=56.dp.toPx()
         val threshold=48.dp.toPx()
-        fun fraction(p:Offset):Float {
-            val a=atan2((p.y-size.height/2f).toDouble(),(p.x-size.width/2f).toDouble())
-            return (((a+PI/2+2*PI)%(2*PI))/(2*PI)).toFloat()
-        }
+        fun fraction(p:Offset)=vinylSeekFraction(p.x,p.y,size.width.toFloat(),size.height.toFloat())
         try {
             awaitEachGesture {
                 val down=awaitFirstDown(requireUnconsumed=false)
                 val ring=hasRing && isVinylSeekRing(down.position.x,down.position.y,size.width.toFloat(),size.height.toFloat())
                 var locked:PlayerGesture?=null
-                var ringDragging=false
+                var ringCommitted=false
                 var moved=false
                 var valid=true
                 var total=Offset.Zero
                 try {
+                    if(ring)previewRing?.invoke(fraction(down.position))
                     while(true) {
                         val event=awaitPointerEvent()
                         val change=event.changes.firstOrNull{it.id==down.id} ?: break
@@ -105,8 +107,11 @@ internal fun Modifier.playerGestureSurface(
                         if(!change.pressed) {
                             if(valid) {
                                 if(ring) {
-                                    if(!ringDragging && !moved)seek?.invoke(fraction(change.position))
-                                    if(ringDragging || !moved)change.consume()
+                                    val value=fraction(change.position)
+                                    previewRing?.invoke(value)
+                                    ringCommitted=true
+                                    seek?.invoke(value)
+                                    change.consume()
                                     lastTap=-1
                                 } else if(locked!=null) {
                                     change.consume()
@@ -122,9 +127,9 @@ internal fun Modifier.playerGestureSurface(
                             }
                             break
                         }
-                        if(ring && moved) {
-                            ringDragging=true
-                            change.consume();seek?.invoke(fraction(change.position))
+                        if(ring) {
+                            change.consume()
+                            previewRing?.invoke(fraction(change.position))
                         } else if(!ring && moved) {
                             if(locked==null) {
                                 val direction=swipeDirection(total.x,total.y,viewConfiguration.touchSlop)
@@ -148,6 +153,7 @@ internal fun Modifier.playerGestureSurface(
                         }
                     }
                 } finally {
+                    if(ring && !ringCommitted)cancelRing?.invoke()
                     if(!valid)lastTap=-1
                     dragging=false;dragX=0f;dragY=0f;reportMotion?.invoke(Offset.Zero)
                 }

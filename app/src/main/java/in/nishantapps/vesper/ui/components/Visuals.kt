@@ -202,7 +202,7 @@ fun FluidAtmosphere(record:Record, active:Boolean, modifier:Modifier=Modifier) {
 }
 
 @Composable
-fun Vinyl(record: Record, spinning:Boolean, modifier:Modifier=Modifier, glow:Boolean=false) {
+fun Vinyl(record: Record, spinning:Boolean, modifier:Modifier=Modifier, glow:Boolean=false,rotationOffset:Float=0f) {
     var rotation by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(spinning) {
         if(spinning) {
@@ -214,7 +214,7 @@ fun Vinyl(record: Record, spinning:Boolean, modifier:Modifier=Modifier, glow:Boo
         }
     }
     Box(modifier.aspectRatio(1f),contentAlignment=Alignment.Center) {
-        if(glow) Box(Modifier.fillMaxSize().clip(CircleShape).background(Brush.radialGradient(listOf(record.colors.maxByOrNull { it.luminance() }!!.copy(alpha=.45f),Color.Transparent))))
+        if(glow) Box(Modifier.fillMaxSize().clip(CircleShape).background(Brush.radialGradient(listOf((record.colors.maxByOrNull { it.luminance() } ?: Accent).copy(alpha=.45f),Color.Transparent))))
         Canvas(Modifier.fillMaxSize(.965f)) {
             val r=size.minDimension/2
             drawCircle(Color(0xff111116))
@@ -223,11 +223,11 @@ fun Vinyl(record: Record, spinning:Boolean, modifier:Modifier=Modifier, glow:Boo
                 val radius=r*(.49f+i*.0082f)
                 drawCircle(if(i%3==0)Color(0xff343039) else Color(0xff201e25),radius,style=Stroke(.7.dp.toPx()))
             }
-            rotate(rotation) {
+            rotate(rotation+rotationOffset) {
                 drawCircle(Brush.sweepGradient(listOf(Color.Transparent,Color.White.copy(alpha=.12f),Color.Transparent,Color.Transparent,Color.White.copy(alpha=.13f),Color.Transparent)))
             }
         }
-        Cover(record,Modifier.fillMaxSize(.45f).clip(CircleShape).graphicsLayer { rotationZ=rotation })
+        Cover(record,Modifier.fillMaxSize(.45f).clip(CircleShape).graphicsLayer { rotationZ=rotation+rotationOffset })
         Box(Modifier.size(7.dp).background(Color(0xff18151b),CircleShape).border(1.dp,Color.White.copy(alpha=.15f),CircleShape))
     }
 }
