@@ -27,6 +27,8 @@ Current release candidate: **v0.1.0** · Android 8.0+ (API 26) · Kotlin / Jetpa
 
 The package name is `in.nishantapps.vesper`. Updates must be signed with the same release key. This package does not automatically migrate data from the previous application package.
 
+Check for updates from **Settings → About → Check for updates**. Vesper reads the latest stable release from [npmnishantsharma/vesper](https://github.com/npmnishantsharma/vesper/releases) and opens the release APK in your browser. Android manages installation.
+
 ## Online music and lyrics
 
 Vesper includes an independent, unofficial YouTube Music catalog integration. Account connection is optional. Google may reject embedded sign-in, and provider restrictions or changes may prevent playback. Online music and lyrics are supplied by third parties; availability is not guaranteed.

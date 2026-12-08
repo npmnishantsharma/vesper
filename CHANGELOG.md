@@ -5,6 +5,7 @@ Notable user-facing changes to Vesper are recorded here. Versions follow the app
 ## [0.1.0] — Initial release
 
 ### Added
+- Manual GitHub update checks with release notes and signed-release APK links.
 - Native Android playback of imported audio and supported authorized online audio.
 - Customizable Home, search, library, saved music, editable playlists and listening history.
 - Liquid Glass-inspired controls and artwork-reactive backgrounds.

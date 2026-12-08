@@ -456,7 +456,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                                     account={sheet="YouTube Music account"},
                                     customize={m.navigate(Screen.HOME);homeEditing=true},
                                     playback={sheet="Playback settings"},resetHome={confirmHomeReset=true},
-                                    background={sheet="Background"},openInsights={sheet="Insights"},playerAppearance={sheet="Player layout"},miniAppearance={sheet="Mini-player style"},lyricsAppearance={sheet="Lyrics appearance"},replayTour={tour.replay();m.navigate(Screen.HOME)})
+                                    background={sheet="Background"},openInsights={sheet="Insights"},playerAppearance={sheet="Player layout"},miniAppearance={sheet="Mini-player style"},lyricsAppearance={sheet="Lyrics appearance"},replayTour={tour.replay();m.navigate(Screen.HOME)},checkUpdates={sheet="Software update"})
                             }
                         }
                     }
@@ -684,6 +684,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                         PlaylistSort.entries.firstOrNull { it.label==label }?.let { playlistSort=it }
                         sheet=null
                     })
+                "sheet:Software update" -> UpdateOptions(active=sheet=="Software update"){sheet=null}
                 "sheet:Player layout" -> PlayerLayoutOptions(m) {sheet=null}
                 "sheet:Mini-player style" -> MiniPlayerStyleOptions(m) {sheet=null}
                 "sheet:Lyrics appearance" -> LyricsAppearanceOptions(m) {sheet=null}

@@ -20,6 +20,8 @@ When lyrics are requested, Vesper may send song title, artist, album, duration, 
 
 Provider availability, retention and privacy practices are controlled by those providers. Vesper does not control how they handle requests.
 
+Manual update checks send a request to GitHub’s public releases API. No account token, listening history or library information is sent; ordinary network connection information is visible to GitHub. Release downloads open externally.
+
 ## Permissions
 
 | Android permission or capability | Purpose |
