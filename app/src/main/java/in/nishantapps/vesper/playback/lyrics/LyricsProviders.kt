@@ -13,6 +13,7 @@ import kotlin.math.abs
 internal enum class LyricsSource(val label:String,val detail:String,val enabledByDefault:Boolean=true) {
     UNISON("Unison","Community TTML / LRC"),
     BETTER("Better Lyrics","TTML · public cached results"),
+    PAXSENIX("Paxsenix","Apple Music TTML via iTunes metadata lookup"),
     SIMPMUSIC("SimpMusic","Community enhanced LRC"),
     LYRICSPLUS("LyricsPlus","Legacy mirrors · availability varies",false),
     QQ("QQ Music","Word timing via Better Lyrics"),
@@ -214,6 +215,13 @@ internal class LyricsAggregator {
         val better="s=${enc(q.title)}&a=${enc(q.artist)}&al=${enc(q.album)}&d=${q.seconds}"
         return when(source) {
             LyricsSource.UNISON -> unison.lookup(q.videoId,q.title,q.artist,q.seconds)
+            LyricsSource.PAXSENIX -> {
+                val metadata=readJson("https://itunes.apple.com/search?term=${enc(q.artist+" "+q.title)}&media=music&entity=song&limit=5")
+                val id=metadata?.let { resolveAppleLyricsId(it,q) } ?: return null
+                readBody("https://lyrics.paxsenix.org/apple-music/lyrics?id=$id&ttml=true&v=2",
+                    "application/ttml+xml, application/xml, text/xml, text/plain, application/json")
+                    ?.let { parsePaxsenixLyrics(it,q) }
+            }
             LyricsSource.BETTER -> readJson("https://api.betterlyrics.org/getLyrics?$better")?.takeIf { it.optDouble("score",1.0)>=.8 }?.string("ttml")
                 ?.let{rich(parseWordTtml(it,q.seconds*1000L),q,source)}
             LyricsSource.QQ -> readJson("https://api.betterlyrics.org/qq/getLyrics?$better")?.string("lyrics")
@@ -240,24 +248,27 @@ internal class LyricsAggregator {
         }
     }
     private class AccessRestricted:Exception()
-    private suspend fun readJson(url:String):JSONObject?=withContext(Dispatchers.IO) {
+    private suspend fun readJson(url:String):JSONObject?=
+        readBody(url,"application/json")?.let(::JSONObject)
+
+    private suspend fun readBody(url:String,accept:String):String?=withContext(Dispatchers.IO) {
         val c=URL(url).openConnection() as HttpURLConnection
         try {
             c.instanceFollowRedirects=false
             c.connectTimeout=3500;c.readTimeout=4000
-            c.setRequestProperty("Accept","application/json")
+            c.setRequestProperty("Accept",accept)
             c.setRequestProperty("User-Agent","Vesper/0.1.0 (Android music player)")
             val status=c.responseCode
             if(status==401 || status==403 || status==429)throw AccessRestricted()
             if(status!=200)return@withContext null
             val raw=c.inputStream.bufferedReader().use{r->
                 val b=CharArray(4096);val out=StringBuilder()
-                while(true){val n=r.read(b);if(n<0)break
+                while(true){coroutineContext.ensureActive();val n=r.read(b);if(n<0)break
                     if(out.length+n>768*1024)return@withContext null
                     out.append(b,0,n)
                 };out.toString()
             }
-            JSONObject(raw)
+            raw
         } finally { c.disconnect() }
     }
 }

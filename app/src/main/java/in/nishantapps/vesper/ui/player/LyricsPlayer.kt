@@ -58,18 +58,13 @@ internal fun activePlaybackCue(cues: List<YouTubeTranscriptCue>,position: Long):
     return found
 }
 
-/** The scroll anchor is not the active lyric: instrumental gaps keep their
- *  place in the list without highlighting the previous or upcoming line. */
-internal fun activeSungCue(cues:List<YouTubeTranscriptCue>,rich:RichLyrics?,position:Long):Int {
+/** A lyric stays active for its entire provider-supplied line interval,
+ * including pauses between timed words. Gaps between lines remain inactive. */
+internal fun activeSungCue(cues:List<YouTubeTranscriptCue>,position:Long):Int {
     val index=activePlaybackCue(cues,position)
     val cue=cues.getOrNull(index) ?: return -1
     if(isInstrumentalLyric(cue.text) || cue.durationMs<=0 ||
         position-cue.startOffsetMs>=cue.durationMs)return -1
-    val words=rich?.lines?.getOrNull(index)?.words.orEmpty()
-    if(words.isNotEmpty() && words.none { word ->
-        if(word.endMs>word.startMs)position>=word.startMs && position<word.endMs
-        else position==word.startMs
-    })return -1
     return index
 }
 
@@ -127,7 +122,7 @@ internal fun PlayerLyrics(m:RoomModel, modifier:Modifier=Modifier,visible:Boolea
                         CircularProgressIndicator(Modifier.size(28.dp),color=Ink,strokeWidth=2.dp)
                         Text("Loading lyrics…",color=Muted)
                     } else {
-                        Icon(RecordIcons.Lyrics,null,Modifier.size(38.dp),tint=Muted)
+                        if(!focused)Icon(RecordIcons.Lyrics,null,Modifier.size(38.dp),tint=Muted)
                         Text("Lyrics unavailable",color=Ink,fontWeight=FontWeight.Medium)
                         TextButton(onClick={
                             m.loadWordLyrics(force=true)
@@ -146,17 +141,15 @@ internal fun PlayerLyrics(m:RoomModel, modifier:Modifier=Modifier,visible:Boolea
 @Composable
 private fun CurrentLyricViewport(cues:List<YouTubeTranscriptCue>,rich:RichLyrics?,
     position:State<Long>,modifier:Modifier) {
-    val active by remember(cues,rich,position) { derivedStateOf { activeSungCue(cues,rich,position.value) } }
+    val active by remember(cues,position) { derivedStateOf { activeSungCue(cues,position.value) } }
     BoxWithConstraints(modifier,contentAlignment=Alignment.Center) {
         val fontSize=if(maxHeight<180.dp)24 else 34
         AnimatedContent(targetState=active,modifier=Modifier.fillMaxWidth(),
             transitionSpec={fadeIn(tween(220)) togetherWith fadeOut(tween(110))},
             contentAlignment=Alignment.Center,label="current lyric") { index ->
             val cue=cues.getOrNull(index)
-            if(cue==null) {
-                // Instrumental sections and the introduction have no current words.
-                Icon(RecordIcons.Lyrics,"No active lyric",Modifier.size(32.dp),tint=Muted.copy(alpha=.65f))
-            } else {
+            // Leave the focused viewport empty during introductions and instrumental gaps.
+            if(cue!=null) {
                 val line=rich?.lines?.getOrNull(index)
                 Column(Modifier.fillMaxWidth().heightIn(max=maxHeight).verticalScroll(rememberScrollState()).padding(vertical=8.dp),
                     horizontalAlignment=Alignment.CenterHorizontally) {
@@ -176,7 +169,7 @@ private fun TimedLyricViewport(cues:List<YouTubeTranscriptCue>,position:State<Lo
     val state=rememberLazyListState()
     var following by remember { mutableStateOf(true) }
     val anchor by remember(cues,position) { derivedStateOf { activePlaybackCue(cues,position.value) } }
-    val active by remember(cues,rich,position) { derivedStateOf { activeSungCue(cues,rich,position.value) } }
+    val active by remember(cues,position) { derivedStateOf { activeSungCue(cues,position.value) } }
     val gesture=remember {
         object:NestedScrollConnection {
             override fun onPreScroll(available:Offset,source:NestedScrollSource):Offset {
@@ -240,7 +233,9 @@ private fun KaraokeLine(line:WordLyricLine,position:State<Long>,fontSize:Int,tex
         drawContent()
         val result=layout ?: return@drawWithContent
         val now=position.value
-        if(line.words.none { w -> if(w.endMs>w.startMs)now>=w.startMs && now<w.endMs else now==w.startMs })
+        // Completed spans remain lit between words. Progress is derived from
+        // the playback clock, so pausing holds it and seeking backwards resets it.
+        if(now<line.cue.startOffsetMs || now-line.cue.startOffsetMs>=line.cue.durationMs)
             return@drawWithContent
         val completed=Path()
         for(word in line.words) {

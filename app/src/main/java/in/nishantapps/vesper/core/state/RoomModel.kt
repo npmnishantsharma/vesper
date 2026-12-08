@@ -183,7 +183,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     private var queueGeneration=0L
     // Lyrics are automatic. Old customization preferences are deliberately ignored.
     private val lyricsAggregator=LyricsAggregator()
-    private val lyricProviderOrder=listOf(LyricsSource.BETTER,LyricsSource.LYRICSPLUS,
+    private val lyricProviderOrder=listOf(LyricsSource.BETTER,LyricsSource.PAXSENIX,LyricsSource.LYRICSPLUS,
         LyricsSource.UNISON,LyricsSource.SIMPMUSIC,LyricsSource.QQ,LyricsSource.KUGOU)
     private var richLyricsGeneration=0L
     private var richLyrics by mutableStateOf<RichLyrics?>(null)
