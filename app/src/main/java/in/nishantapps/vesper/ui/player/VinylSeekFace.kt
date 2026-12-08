@@ -16,11 +16,15 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 import kotlin.math.*
 
-/** Separate concentric record and glass orbit. Reserve the outer edge
- * for the expanded lens, with a real gap even at small artwork sizes. */
-internal const val VINYL_DISC_SCALE=.78f
+/** Keep the track just outside the record, with a narrow clear gap.
+ * The glass lens may straddle the edge as it expands. */
 internal const val VINYL_SEEK_RADIUS_FRACTION=.445f
-internal const val VINYL_DISC_RADIUS_FRACTION=VINYL_DISC_SCALE*.965f/2f
+internal fun vinylTrackWidth(side:Float)=min(5f,side*.020f)
+internal fun vinylRingGap(side:Float)=min(3f,side*.012f)
+internal fun vinylDiscScale(side:Float):Float =
+    if(side<=0f)0f else ((side*VINYL_SEEK_RADIUS_FRACTION-vinylTrackWidth(side)/2f-vinylRingGap(side))*2f/(side*.965f))
+        .coerceIn(0f,1f)
+
 internal fun vinylThumbDiameter(side:Float,expansion:Float):Float =
     min(18f,side*.065f)+min(12f,side*.025f)*expansion.coerceIn(0f,1f)
 
@@ -61,10 +65,10 @@ internal fun VinylSeekFace(record:Record,spinning:Boolean,fraction:Float,scrubbi
             expanded,maxHeight.value/2f+radius*sin(angle))
         // Refract the ring layer beneath the lens, keeping the separate record centered.
         Box(Modifier.fillMaxSize().graphicsLayer {renderEffect=lens},contentAlignment=Alignment.Center) {
-            Vinyl(record,spinning && !scrubbing,Modifier.fillMaxSize(VINYL_DISC_SCALE),glow=true,rotationOffset=scrubRotation)
+            Vinyl(record,spinning && !scrubbing,Modifier.fillMaxSize(vinylDiscScale(side)),glow=true,rotationOffset=scrubRotation)
             Canvas(Modifier.fillMaxSize()) {
                 val r=size.minDimension*VINYL_SEEK_RADIUS_FRACTION
-                val trackWidth=min(5.dp.toPx(),size.minDimension*.020f)
+                val trackWidth=vinylTrackWidth(side).dp.toPx()
                 val origin=Offset(center.x-r,center.y-r)
                 val bounds=Size(r*2,r*2)
                 drawCircle(Color.Black.copy(alpha=.28f),r,style=Stroke(trackWidth+1.dp.toPx()))

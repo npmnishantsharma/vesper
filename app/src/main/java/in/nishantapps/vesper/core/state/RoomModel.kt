@@ -6,6 +6,7 @@ import `in`.nishantapps.vesper.data.account.*
 import `in`.nishantapps.vesper.data.artwork.*
 import `in`.nishantapps.vesper.data.catalog.*
 import `in`.nishantapps.vesper.data.home.*
+import `in`.nishantapps.vesper.data.downloads.*
 import `in`.nishantapps.vesper.data.playlists.*
 import `in`.nishantapps.vesper.playback.*
 import `in`.nishantapps.vesper.playback.audio.*
@@ -1343,6 +1344,54 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     }
     internal var downloadedIds by mutableStateOf(prefs.getStringSet("downloaded_audio",emptySet())!!.toSet()); private set
     internal val downloadedRecords get()=localRecords.filter { it.id in downloadedIds }
+    internal var downloadProgress by mutableStateOf<DownloadProgress?>(null); private set
+    internal var downloadError by mutableStateOf<String?>(null); private set
+    private var downloadJob:Job?=null
+    internal fun downloadAudio(url:String) {
+        if(!FeatureFlags.DOWNLOADS)return
+        if(directAudioUri(url)==null){downloadError="Enter a direct HTTPS audio-file URL.";return}
+        startOfflineDownload("Downloading audio") { store,progress->store.download(url,progress) }
+    }
+    internal fun saveOfflineCopy(song:Record) {
+        if(!FeatureFlags.DOWNLOADS)return
+        val track=song.tracks.singleOrNull()?.takeUnless{it.isRemoteTrack} ?: return
+        if(song.id in downloadedIds){message="Already in Downloads";return}
+        startOfflineDownload(song.title) { store,progress->store.copy(Uri.parse(track.uri),song.title,progress) }
+    }
+    internal fun cancelDownload(){downloadJob?.cancel()}
+    internal fun clearDownloadError(){downloadError=null}
+    private fun startOfflineDownload(title:String,fetch:suspend (AudioDownloads,(Long,Long?)->Unit)->SavedAudio) {
+        if(downloadProgress!=null)return
+        downloadError=null
+        downloadProgress=DownloadProgress(title)
+        downloadJob=viewModelScope.launch {
+            var saved:SavedAudio?=null
+            var registered=false
+            try {
+                val result=withContext(Dispatchers.IO) {
+                    val result=fetch(AudioDownloads(app)){bytes,total->
+                        downloadProgress=DownloadProgress(title,bytes,total)
+                    }
+                    saved=result
+                    val art=result.cover?.let{Uri.fromFile(it).toString()}
+                    Record(result.id,result.title,result.artist,Source.LOCAL,"Local audio",artUri=art,
+                        tracks=listOf(Track(result.title,result.seconds,Uri.fromFile(result.file).toString(),result.id)),
+                        colors=palette(art))
+                }
+                localRecords=localRecords+result
+                downloadedIds=downloadedIds+result.id
+                saveLocal()
+                registered=true
+                message="Saved to Downloads"
+            } catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(e:Exception){downloadError=e.message?.takeIf{it.length<=120 && !it.contains("https://")} ?: "Couldn't save this audio.";message=downloadError}
+            finally {
+                if(!registered)saved?.let{it.file.delete();it.cover?.delete()}
+                downloadProgress=null;downloadJob=null
+            }
+        }
+    }
+
     private val lastPlayback = LastPlaybackStore(app)
     private val restoredPlayback = lastPlayback.read()
     var currentRecord by mutableStateOf(restoredPlayback?.record?.let { saved ->
@@ -1643,6 +1692,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun startSleepTimer(minutes:Int) {
+        if(!FeatureFlags.SLEEP_TIMER && minutes>0)return
         sleepJob?.cancel()
         sleepSeconds=(minutes.coerceIn(0,60))*60
         if(sleepSeconds==0) return
@@ -1718,6 +1768,11 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     fun toggleLike(record:Record) { if (record.remoteKind != null) rememberRemote(listOf(record)); liked=if(record.id in liked) liked-record.id else liked+record.id; prefs.edit().putStringSet("liked",liked).apply(); if (record.remoteKind != null) saveRemoteFavorites() }
 
     fun importAudio(uri: Uri, downloaded:Boolean=false) {
+        if(downloaded) {
+            if(!FeatureFlags.DOWNLOADS)return
+            startOfflineDownload("Saving audio"){store,progress->store.copy(uri,"Offline audio",progress)}
+            return
+        }
         viewModelScope.launch {
             val record=withContext(Dispatchers.IO) { runCatching {
                 app.contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -1737,10 +1792,6 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
             val existing=localRecords.firstOrNull { it.tracks.singleOrNull()?.uri==uri.toString() }
             val imported=existing ?: record
             if(existing==null) { localRecords=localRecords+imported; saveLocal() }
-            if(downloaded) {
-                downloadedIds=downloadedIds+imported.id
-                prefs.edit().putStringSet("downloaded_audio",downloadedIds).apply()
-            }
             selected=imported; detailOrigin=Screen.LIBRARY; screen=Screen.ALBUM
         }
     }
@@ -1794,7 +1845,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
             put("id",r.id);put("title",r.title);put("artist",r.artist);put("art",r.artUri ?: "");put("uri",r.tracks.first().uri);put("seconds",r.tracks.first().seconds)
             put("colors",JSONArray(r.colors.map { it.toArgb() }))
         }) }
-        prefs.edit().putString("local",data.toString()).apply()
+        prefs.edit().putString("local",data.toString()).putStringSet("downloaded_audio",downloadedIds).apply()
     }
     private fun readLocal():List<Record> = runCatching {
         val a=JSONArray(prefs.getString("local","[]"))

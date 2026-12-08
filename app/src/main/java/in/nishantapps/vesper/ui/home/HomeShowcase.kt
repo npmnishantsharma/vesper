@@ -371,7 +371,7 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
             }
         }
         if (m.includesYouTube && m.homeContinuation != null) item(key = "home-more") {
-            TextButton(onClick = m::loadMoreHome, enabled = !m.homeMoreLoading,
+            GlassActionButton(onClick = m::loadMoreHome, enabled = !m.homeMoreLoading,
                 modifier = Modifier.padding(horizontal = gutter).fillMaxWidth().glass(18)) {
                 Text(if (m.homeMoreLoading) "Loading more…" else "Load more recommendations", color = Ink)
             }
@@ -430,7 +430,7 @@ internal fun LayoutChoiceContent(
                 if(pair.size==1)Spacer(Modifier.weight(1f))
             }
         }
-        if(onRemove!=null)TextButton(onClick=onRemove){Text("Remove widget",color=Accent)}
+        if(onRemove!=null)GlassActionButton(onClick=onRemove){Text("Remove widget",color=Accent)}
     }
 }
 
@@ -445,7 +445,7 @@ internal fun HomeWidgetPickerContent(m:RoomModel,onDismiss:()->Unit) {
         verticalArrangement=Arrangement.spacedBy(8.dp)) {
         var query by remember { mutableStateOf("") }
         Text("Add widgets", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-        OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth(), singleLine = true,
+        GlassTextField(query, { query = it }, modifier = Modifier.fillMaxWidth(), singleLine = true,
             placeholder = { Text("Find a widget") })
         val available = ordered.filter { it in options.hidden }.mapNotNull(byKey::get).filter { it.title.contains(query, true) }
         LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -453,14 +453,14 @@ internal fun HomeWidgetPickerContent(m:RoomModel,onDismiss:()->Unit) {
                 Column(Modifier.fillMaxWidth().glass(16).padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(section.title, color = Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     WidgetArtworkPreview(section, options.layouts[section.homeKey()] ?: HomeLayout.AUTO)
-                    TextButton(onClick = { m.updateHomePreferences(options.addWidget(keys, section.homeKey(), options.layouts[section.homeKey()] ?: HomeLayout.AUTO)); onDismiss() }) {
+                    GlassActionButton(onClick = { m.updateHomePreferences(options.addWidget(keys, section.homeKey(), options.layouts[section.homeKey()] ?: HomeLayout.AUTO)); onDismiss() }) {
                         Icon(RecordIcons.AddWidget,"Add widget",tint=Accent)
                     }
                 }
             }
             if (available.isEmpty()) item { Text("No hidden widgets match. Hold a shelf and remove it to add it back later.", color = Muted, fontSize = 13.sp) }
             if (m.includesYouTube && m.homeContinuation != null) item {
-                TextButton(onClick = m::loadMoreHome, enabled = !m.homeMoreLoading) { Text("Load more recommendations") }
+                GlassActionButton(onClick = m::loadMoreHome, enabled = !m.homeMoreLoading) { Text("Load more recommendations") }
             }
         }
     }
@@ -718,7 +718,7 @@ private fun HomeShelf(section: YouTubeSection, layout: HomeLayout, compact: Bool
                     maxLines = 1, minLines = 1, overflow = TextOverflow.Ellipsis)
             }
             section.more?.let { endpoint ->
-                TextButton(onClick = { m.openBrowse(endpoint, section.title) }) { Text("More", color = Ink) }
+                GlassActionButton(onClick = { m.openBrowse(endpoint, section.title) }) { Text("More", color = Ink) }
             }
         }
         if (records.isNotEmpty()) when (actual) {
@@ -863,7 +863,7 @@ internal fun BrowseScreen(m: RoomModel, state: LazyListState, bottomClearance: D
             }
         }
         if (page?.continuation != null) item {
-            TextButton(onClick = m::loadMoreBrowse, enabled = !m.remoteBrowseLoading, modifier = Modifier.fillMaxWidth()) {
+            GlassActionButton(onClick = m::loadMoreBrowse, enabled = !m.remoteBrowseLoading, modifier = Modifier.fillMaxWidth()) {
                 Text(if (m.remoteBrowseLoading) "Loading…" else "Load more")
             }
         }

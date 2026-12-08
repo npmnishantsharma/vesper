@@ -72,15 +72,15 @@ internal fun EditableQueue(m:RoomModel) {
                 Headline("Up next",28)
                 Text("${(tracks.size-current-1).coerceAtLeast(0)} upcoming · ${tracks.size} tracks",color=Muted,fontSize=12.sp)
             }
-            TextButton(onClick={confirm=true},enabled=current<tracks.lastIndex || m.remoteQueueContinuation!=null) {
+            GlassActionButton(onClick={confirm=true},enabled=current<tracks.lastIndex || m.remoteQueueContinuation!=null) {
                 Text("Clear",color=Accent)
             }
             IconButton(onClick={adding=true}) { Icon(RecordIcons.Add,"Add songs to queue",tint=Accent) }
         }
         if(confirm) Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically) {
             Text("Clear upcoming songs?",Modifier.weight(1f),color=Ink,fontSize=13.sp)
-            TextButton(onClick={confirm=false}) { Text("Cancel") }
-            TextButton(onClick={m.clearUpcomingQueue();confirm=false}) { Text("Clear",color=Accent) }
+            GlassActionButton(onClick={confirm=false}) { Text("Cancel") }
+            GlassActionButton(onClick={m.clearUpcomingQueue();confirm=false}) { Text("Clear",color=Accent) }
         }
         HorizontalDivider(color=Ink.copy(alpha=.10f))
         tracks.getOrNull(current)?.let { track ->
@@ -230,11 +230,11 @@ internal fun ReorderableQueueList(m:RoomModel,record:Record,tracks:List<Track>,c
         } else if(!playlist && rows.isEmpty()) item("empty") {
             Column(Modifier.fillMaxWidth().padding(16.dp),horizontalAlignment=Alignment.CenterHorizontally) {
                 Text(m.remoteQueueError ?: "No upcoming songs",color=Muted,fontSize=13.sp)
-                if(m.canLoadRecommendations) TextButton(onClick=m::retryQueueRecommendations) { Text("Load recommendations") }
+                if(m.canLoadRecommendations) GlassActionButton(onClick=m::retryQueueRecommendations) { Text("Load recommendations") }
             }
         }
         if(!playlist && m.remoteQueueContinuation!=null && !m.remoteQueueLoading) item("more") {
-            TextButton(onClick=m::loadMoreRemoteQueue,modifier=Modifier.fillMaxWidth()) { Text("Load more recommendations") }
+            GlassActionButton(onClick=m::loadMoreRemoteQueue,modifier=Modifier.fillMaxWidth()) { Text("Load more recommendations") }
         }
     }
         dragKey?.let(byKey::get)?.let { row ->
@@ -307,15 +307,15 @@ internal fun QueueSongPicker(m:RoomModel,initialOnline:Boolean,onBack:()->Unit,
                 Headline("Add songs",25)
                 Text(if(online)"Search YouTube Music" else "Search on-device music",color=Muted,fontSize=12.sp)
             }
-            TextButton(onClick=onBack) { Text("Done",color=Accent) }
+            GlassActionButton(onClick=onBack) { Text("Done",color=Accent) }
         }
         Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected=online,onClick={online=true},label={Text("YouTube Music")},
+            GlassChoiceChip(selected=online,onClick={online=true},label={Text("YouTube Music")},
                 leadingIcon={ProviderIcon(Source.YOUTUBE,Modifier.size(16.dp),Ink)})
-            FilterChip(selected=!online,onClick={online=false},label={Text("On device")},
+            GlassChoiceChip(selected=!online,onClick={online=false},label={Text("On device")},
                 leadingIcon={ProviderIcon(Source.LOCAL,Modifier.size(16.dp),Ink)})
         }
-        OutlinedTextField(query,{query=it},Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp),
+        GlassTextField(query,{query=it},Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp),
             singleLine=true,placeholder={Text("Search songs")},leadingIcon={Icon(RecordIcons.Search,null)})
         if(loading) LinearProgressIndicator(Modifier.fillMaxWidth(),color=Accent)
         if(failed) Text("Search unavailable. Try another query.",Modifier.padding(16.dp),color=Muted)

@@ -163,7 +163,7 @@ internal fun SearchScreen(m:RoomModel,scroll:LazyListState,bottomClearance:Dp,to
                     Row(verticalAlignment=Alignment.CenterVertically) {
                         SearchHeading("Recent searches")
                         Spacer(Modifier.weight(1f))
-                        TextButton(onClick=m::clearRecentSearches){Text("Clear all")}
+                        GlassActionButton(onClick=m::clearRecentSearches){Text("Clear all")}
                     }
                 }
                 items(m.recentSearches,key={"history:"+it}) { recent ->
@@ -228,7 +228,7 @@ internal fun SearchScreen(m:RoomModel,scroll:LazyListState,bottomClearance:Dp,to
                     Column(Modifier.fillMaxWidth().glass(22).padding(18.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                         Text("Couldn't load music",color=Ink,fontWeight=FontWeight.Medium)
                         Text("Check your connection and try again.",color=Muted,fontSize=13.sp)
-                        TextButton(onClick={retry++}){Text("Retry")}
+                        GlassActionButton(onClick={retry++}){Text("Retry")}
                     }
                 }
             } else if(results.isEmpty()) {
@@ -247,7 +247,7 @@ internal fun SearchScreen(m:RoomModel,scroll:LazyListState,bottomClearance:Dp,to
                 item("more-results") {
                     Row(Modifier.fillMaxWidth().padding(vertical=12.dp),horizontalArrangement=Arrangement.Center) {
                         if(loading)CircularProgressIndicator(Modifier.size(24.dp),strokeWidth=2.dp,color=Accent)
-                        else TextButton(onClick={if(m.searchContinuation!=null)m.loadMoreRemote() else retry++}) {
+                        else GlassActionButton(onClick={if(m.searchContinuation!=null)m.loadMoreRemote() else retry++}) {
                             Text(if(error!=null)"Retry" else "Load more results")
                         }
                     }

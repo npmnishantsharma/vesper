@@ -23,8 +23,8 @@ Keep Vesper lightweight, with a distinctive liquid glass interface and reliable 
 | Android home-screen widgets | Implemented; launcher/device QA pending | High |
 | True crossfade | Pending | High |
 | Gapless playback verification | Partial | High |
-| Sleep timer | Pending | High |
-| Advanced offline library | Partial | High |
+| Sleep timer | Temporarily hidden; implemented in ViewModel, service lifecycle work pending | High |
+| Advanced offline library | Downloads temporarily hidden; existing audio stays accessible on device. Background transfer, management and device QA pending | High |
 | Moods, genres and charts | Pending | Medium |
 | Backup and restore | Pending | Medium |
 | Animated album artwork | Pending | Medium |
@@ -33,6 +33,11 @@ Keep Vesper lightweight, with a distinctive liquid glass interface and reliable 
 | Last.fm / ListenBrainz | Pending | Medium |
 | Listen Together | Pending | Low |
 | Tablet and landscape layouts | Pending | Medium |
+
+## UI cleanup
+
+- Shared glass buttons, choice chips, text fields, sliders and switches replace default Material controls across the app.
+- Incomplete Downloads and Sleep timer flows are hidden by feature flags; implementations and saved data are retained.
 
 ## Maintenance
 

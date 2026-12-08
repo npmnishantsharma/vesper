@@ -91,13 +91,13 @@ internal fun YouTubeLoginScreen(model: RoomModel,onClose: () -> Unit) {
                     Text("https://$host", color = Muted, fontSize = 12.sp, maxLines = 1,
                         overflow = TextOverflow.Ellipsis)
                 }
-                TextButton(onClick = { webView?.loadUrl(MUSIC_ORIGIN) },
+                GlassActionButton(onClick = { webView?.loadUrl(MUSIC_ORIGIN) },
                     enabled = !model.youtubeAccountBusy && host in setOf("www.youtube.com", "youtube.com", "m.youtube.com")) {
                     Text("Music")
                 }
-                if (onMusicPage) TextButton(onClick = { webView?.reload() },
+                if (onMusicPage) GlassActionButton(onClick = { webView?.reload() },
                     enabled = !model.youtubeAccountBusy && !capturingSession) { Text("Reload") }
-                TextButton(onClick = onClose, enabled = !model.youtubeAccountBusy) { Text("Close") }
+                GlassActionButton(onClick = onClose, enabled = !model.youtubeAccountBusy) { Text("Close") }
             }
             Text("Sign in on Google's own page. Vesper will use this device-only YouTube Music session for browsing and playback.",
                 color = Muted, fontSize = 12.sp)
@@ -178,7 +178,7 @@ internal fun YouTubeLoginScreen(model: RoomModel,onClose: () -> Unit) {
             (navigationError ?: model.youtubeAccountError)?.let {
                 Text(it, color = Accent, fontSize = 13.sp)
             }
-            Button(
+            GlassActionButton(
                 onClick = {
                     val view = webView
                     if (view != null && onMusicPage && isMusicSessionPage(view.url.orEmpty())) {
@@ -195,8 +195,7 @@ internal fun YouTubeLoginScreen(model: RoomModel,onClose: () -> Unit) {
                     } else model.reportYoutubeSessionMissing()
                 },
                 enabled = onMusicPage && !model.youtubeAccountBusy && !capturingSession,
-                modifier = Modifier.fillMaxWidth().height(50.dp),
-                shape = RoundedCornerShape(25.dp)
+                modifier = Modifier.fillMaxWidth().height(50.dp)
             ) {
                 if (model.youtubeAccountBusy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                 else Text("Use this account")

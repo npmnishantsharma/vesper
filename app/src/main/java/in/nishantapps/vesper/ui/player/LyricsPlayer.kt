@@ -114,7 +114,7 @@ internal fun PlayerLyrics(m:RoomModel, modifier:Modifier=Modifier,visible:Boolea
                     horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)) {
                     Text("Lyrics are not synchronized",color=Ink,fontSize=22.sp,textAlign=TextAlign.Center,fontWeight=FontWeight.SemiBold)
                     Text("Open full lyrics to read along.",color=Muted,fontSize=13.sp,textAlign=TextAlign.Center)
-                    TextButton(onClick=onExpand){Text("View lyrics")}
+                    GlassActionButton(onClick=onExpand){Text("View lyrics")}
                 }
                 text.isNotBlank() -> {
                     val lines=remember(text) { text.lineSequence().map(String::trim).filter(String::isNotBlank).toList() }
@@ -135,7 +135,7 @@ internal fun PlayerLyrics(m:RoomModel, modifier:Modifier=Modifier,visible:Boolea
                     } else {
                         if(!focused)Icon(RecordIcons.Lyrics,null,Modifier.size(38.dp),tint=Muted)
                         Text("Lyrics unavailable",color=Ink,fontWeight=FontWeight.Medium)
-                        TextButton(onClick={
+                        GlassActionButton(onClick={
                             m.loadWordLyrics(force=true)
                             if(track.isRemoteTrack) { m.loadRemotePlaybackContext(force=true);m.loadTranscript(force=true) }
                             else m.loadSyncedLyrics(force=true)
@@ -277,7 +277,7 @@ private fun TimedLyricViewport(cues:List<YouTubeTranscriptCue>,position:State<Lo
             }
         }
         AnimatedVisibility(!following,Modifier.align(Alignment.BottomCenter).padding(bottom=8.dp),enter=fadeIn(),exit=fadeOut()) {
-            TextButton(onClick={following=true},modifier=Modifier.frostedChrome(24,false)) { Text("Resume following",color=Ink) }
+            GlassActionButton(onClick={following=true}) { Text("Resume following",color=Ink) }
         }
     }
 }

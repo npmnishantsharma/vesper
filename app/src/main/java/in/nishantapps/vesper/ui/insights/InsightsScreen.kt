@@ -44,7 +44,7 @@ internal fun InsightsContent(accountRevision:Long,period:InsightPeriod,onPeriod:
         Text("Your listening, on this device.",color=Muted,fontSize=13.sp)
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             InsightPeriod.entries.forEach { p ->
-                FilterChip(selected=p==period,onClick={onPeriod(p)},label={Text(p.label)},modifier=Modifier.weight(1f))
+                GlassChoiceChip(selected=p==period,onClick={onPeriod(p)},label={Text(p.label)},modifier=Modifier.weight(1f))
             }
         }
         val stats=data
@@ -97,7 +97,7 @@ internal fun InsightsContent(accountRevision:Long,period:InsightPeriod,onPeriod:
             }
             Text("Ranks by time listened. A play counts after 10 seconds of active listening. Statistics begin with this update; historical playback times are not estimated.",color=Muted,fontSize=12.sp)
         }
-        TextButton(onClick=onClear,modifier=Modifier.fillMaxWidth()){Text("Clear insights",color=Accent)}
+        GlassActionButton(onClick=onClear,modifier=Modifier.fillMaxWidth()){Text("Clear insights",color=Accent)}
     }
 }
 @Composable private fun InsightMetric(label:String,value:String,modifier:Modifier) {

@@ -1,6 +1,7 @@
 package `in`.nishantapps.vesper.ui.player
 
 import `in`.nishantapps.vesper.core.state.*
+import `in`.nishantapps.vesper.core.model.FeatureFlags
 import `in`.nishantapps.vesper.ui.components.*
 import `in`.nishantapps.vesper.playback.audio.*
 import androidx.compose.foundation.layout.*
@@ -20,8 +21,8 @@ internal fun PlaybackOptions(m: RoomModel,onChoosePreset:()->Unit) {
         Text("Streaming quality",color=Ink,fontSize=17.sp,fontWeight=FontWeight.Medium)
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
             QualityPreference.entries.forEach { q ->
-                FilterChip(selected=audio.quality==q,onClick={m.updateSoundSettings(audio.copy(quality=q))},
-                    label={Text(q.label,fontSize=12.sp)})
+                GlassChoiceChip(selected=audio.quality==q,onClick={m.updateSoundSettings(audio.copy(quality=q))},
+                    label={Text(q.label,fontSize=12.sp)},modifier=Modifier.weight(1f))
             }
         }
         Text("Automatic uses data saver on metered networks. Quality applies when a new stream is prepared; availability depends on the source.",color=Muted,fontSize=12.sp)
@@ -32,15 +33,15 @@ internal fun PlaybackOptions(m: RoomModel,onChoosePreset:()->Unit) {
         if(audio.equalizer) {
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                 Text("Preset",Modifier.weight(1f),color=Muted)
-                TextButton(onClick=onChoosePreset) { Text(audio.preset.label) }
+                GlassActionButton(onClick=onChoosePreset) { Text(audio.preset.label) }
             }
             eqFrequencies.forEachIndexed { i,hz ->
                 val gain=audio.bands.getOrElse(i){0}
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                     Text(if(hz>=1000)"${hz/1000} kHz" else "$hz Hz",Modifier.width(63.dp),fontSize=12.sp,color=Muted)
-                    Slider(value=gain.toFloat(),onValueChange={v->
+                    GlassSlider(value=gain.toFloat(),onValueChange={v->
                         m.updateSoundSettings(audio.copy(preset=EqPreset.CUSTOM,bands=audio.bands.toMutableList().apply { this[i]=v.toInt() }))
-                    },modifier=Modifier.weight(1f),valueRange=-6f..6f,steps=11)
+                    },modifier=Modifier.weight(1f),valueRange=-6f..6f,steps=11,description="Equalizer $hz Hz")
                     Text("${if(gain>0)"+" else ""}$gain dB",Modifier.width(48.dp),fontSize=11.sp,color=Muted)
                 }
             }
@@ -54,9 +55,9 @@ internal fun PlaybackOptions(m: RoomModel,onChoosePreset:()->Unit) {
             Text(if(audio.balance==0)"Centered" else if(audio.balance<0)"Left" else "Right",color=Muted,fontSize=12.sp)
             Text("R · ${(right*100).roundToInt()}%",color=Ink,fontSize=13.sp)
         }
-        Slider(value=audio.balance.toFloat(),onValueChange={m.updateSoundSettings(audio.copy(balance=it.roundToInt()))},
-            valueRange=-100f..100f)
-        TextButton(onClick={m.updateSoundSettings(audio.copy(balance=0))},enabled=audio.balance!=0,
+        GlassSlider(value=audio.balance.toFloat(),onValueChange={m.updateSoundSettings(audio.copy(balance=it.roundToInt()))},
+            valueRange=-100f..100f,description="Stereo balance")
+        GlassActionButton(onClick={m.updateSoundSettings(audio.copy(balance=0))},enabled=audio.balance!=0,
             modifier=Modifier.align(Alignment.CenterHorizontally)) { Text("Center balance") }
         Text("Adjusts Vesper's stereo output only. Mono audio and multichannel tracks are unchanged.",color=Muted,fontSize=12.sp)
         HorizontalDivider(color=Ink.copy(alpha=.08f))
@@ -68,19 +69,21 @@ internal fun PlaybackOptions(m: RoomModel,onChoosePreset:()->Unit) {
         }
         HorizontalDivider(color=Ink.copy(alpha=.08f))
         Text("Playback speed · ${"%.2f".format(m.playbackSpeed)}×",color=Ink)
-        Slider(value=m.playbackSpeed,onValueChange={m.setAudioSettings(it,m.playbackPitch)},valueRange=.5f..2f,steps=5)
+        GlassSlider(value=m.playbackSpeed,onValueChange={m.setAudioSettings(it,m.playbackPitch)},valueRange=.5f..2f,steps=5,description="Playback speed")
         Text("Pitch · ${"%.2f".format(m.playbackPitch)}×",color=Ink)
-        Slider(value=m.playbackPitch,onValueChange={m.setAudioSettings(m.playbackSpeed,it)},valueRange=.75f..1.25f,steps=3)
-        TextButton(onClick={m.setAudioSettings(1f,1f);m.updateSoundSettings(AudioPreferences())}) { Text("Reset audio settings") }
-        HorizontalDivider(color=Ink.copy(alpha=.08f))
-        Text("Sleep timer",color=Ink,fontSize=17.sp)
-        Text(if(m.sleepSeconds>0) "${m.sleepSeconds/60}m ${m.sleepSeconds%60}s remaining" else "Off",color=Muted,fontSize=13.sp)
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-            listOf(15,30,60).forEach { minutes ->
-                OutlinedButton(onClick={m.startSleepTimer(minutes)},modifier=Modifier.weight(1f)) { Text("${minutes}m") }
+        GlassSlider(value=m.playbackPitch,onValueChange={m.setAudioSettings(m.playbackSpeed,it)},valueRange=.75f..1.25f,steps=3,description="Pitch")
+        GlassActionButton(onClick={m.setAudioSettings(1f,1f);m.updateSoundSettings(AudioPreferences())}) { Text("Reset audio settings") }
+        if(FeatureFlags.SLEEP_TIMER) {
+            HorizontalDivider(color=Ink.copy(alpha=.08f))
+            Text("Sleep timer",color=Ink,fontSize=17.sp)
+            Text(if(m.sleepSeconds>0) "${m.sleepSeconds/60}m ${m.sleepSeconds%60}s remaining" else "Off",color=Muted,fontSize=13.sp)
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                listOf(15,30,60).forEach { minutes ->
+                    GlassActionButton(onClick={m.startSleepTimer(minutes)},modifier=Modifier.weight(1f)) { Text("${minutes}m") }
+                }
             }
+            if(m.sleepSeconds>0) GlassActionButton(onClick={m.startSleepTimer(0)}) { Text("Cancel timer") }
         }
-        if(m.sleepSeconds>0) TextButton(onClick={m.startSleepTimer(0)}) { Text("Cancel timer") }
     }
 }
 
@@ -91,6 +94,6 @@ private fun SoundSwitch(title:String,detail:String,checked:Boolean,onChange:(Boo
             Text(title,color=Ink,fontSize=15.sp)
             Text(detail,color=Muted,fontSize=12.sp)
         }
-        Switch(checked=checked,onCheckedChange=onChange)
+        LiquidGlassSwitch(checked=checked,onCheckedChange=onChange)
     }
 }

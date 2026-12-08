@@ -31,7 +31,7 @@ internal fun Modifier.songClickable(m:RoomModel,record:Record,track:Track?=null,
 }
 
 @Composable
-internal fun SongMenuContent(m:RoomModel,target:SongMenuTarget,dismiss:()->Unit,onPlayerOptions:(()->Unit)?=null,onPlaylist:((SongMenuTarget)->Unit)?=null) {
+internal fun SongMenuContent(m:RoomModel,target:SongMenuTarget,dismiss:()->Unit,onPlayerOptions:(()->Unit)?=null,onPlaylist:((SongMenuTarget)->Unit)?=null,onDownload:(()->Unit)?=null) {
     val song=target.song
     val context=LocalContext.current
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=22.dp).padding(bottom=22.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
@@ -47,6 +47,12 @@ internal fun SongMenuContent(m:RoomModel,target:SongMenuTarget,dismiss:()->Unit,
         SongAction(RecordIcons.Queue,"Add to queue") { dismiss();m.enqueueSong(target,false) }
         if(onPlaylist!=null)SongAction(RecordIcons.PlaylistAdd,"Add to playlist") { onPlaylist(target) }
         SongAction(if(song.id in m.liked)RecordIcons.HeartFilled else RecordIcons.Heart,if(song.id in m.liked)"Remove from your shelf" else "Save song") { m.toggleLike(song);dismiss() }
+        if(FeatureFlags.DOWNLOADS) {
+            if(song.remoteKind==null) {
+                if(song.id in m.downloadedIds)SongAction(RecordIcons.Done,"Available offline") { dismiss() }
+                else SongAction(RecordIcons.Download,"Save offline copy") { dismiss();m.saveOfflineCopy(song) }
+            } else if(onDownload!=null)SongAction(RecordIcons.Download,"Download audio file",onDownload)
+        }
         if(song.remoteKind!=null) {
             SongAction(RecordIcons.Radio,"Start radio") { dismiss();m.playRemoteEndpoint(YouTubeWatchEndpoint(song.remoteId.orEmpty())) }
             SongAction(RecordIcons.Share,"Share song") {
@@ -56,7 +62,7 @@ internal fun SongMenuContent(m:RoomModel,target:SongMenuTarget,dismiss:()->Unit,
             }
         }
         if(onPlayerOptions!=null) SongAction(RecordIcons.Settings,"Player settings",onPlayerOptions)
-        TextButton(onClick=dismiss,modifier=Modifier.fillMaxWidth()) { Text("Cancel",color=Muted) }
+        GlassActionButton(onClick=dismiss,modifier=Modifier.fillMaxWidth()) { Text("Cancel",color=Muted) }
     }
 }
 

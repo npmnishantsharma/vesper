@@ -73,7 +73,7 @@ internal fun MixesContent(m:RoomModel,onMix:(Record)->Unit) {
                 }
             }
             if(topArtist!=null) {
-                TextButton(enabled=!loadingMore,onClick={
+                GlassActionButton(enabled=!loadingMore,onClick={
                     loadingMore=true
                     scope.launch {
                         try {
@@ -107,7 +107,7 @@ internal fun MixDetailContent(record:Record,onPlay:(Int)->Unit,onSave:()->Unit,o
         }
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp),verticalAlignment=Alignment.CenterVertically) {
             GlassIcon(RecordIcons.Play,"Play mix",size=54,selected=true){onPlay(0)}
-            TextButton(onClick=onSave) { Icon(RecordIcons.PlaylistAdd,null);Spacer(Modifier.width(6.dp));Text("Save as playlist") }
+            GlassActionButton(onClick=onSave) { Icon(RecordIcons.PlaylistAdd,null);Spacer(Modifier.width(6.dp));Text("Save as playlist") }
         }
         LazyColumn(Modifier.weight(1f,fill=false).fillMaxWidth()) {
             itemsIndexed(record.tracks,key={_,t->t.id}) { index,t ->

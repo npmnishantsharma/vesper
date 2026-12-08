@@ -177,7 +177,7 @@ internal fun AlbumScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->U
                     Column(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 4.dp)) {
                         Text(section.title, color = Ink, fontSize = 19.sp, fontWeight = FontWeight.Medium)
                         section.more?.let { endpoint ->
-                            TextButton(onClick = { m.openBrowse(endpoint, section.title) }) { Text("See all") }
+                            GlassActionButton(onClick = { m.openBrowse(endpoint, section.title) }) { Text("See all") }
                         }
                     }
                 }

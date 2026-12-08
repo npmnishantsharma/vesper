@@ -395,7 +395,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                                 Screen.SEARCH -> SearchScreen(m,searchScroll,if(searchKeyboardVisible)0.dp else chromeClearance,topClearance)
                                 Screen.LIBRARY -> LibraryScreen(m,libraryScroll,{sheet="Add to library"},chromeClearance,topClearance,
                                     onLayout={target->libraryLayoutTarget=target;sheet="Library layout"},
-                                    importDownload={offlineAudio.launch(arrayOf("audio/*"))},
+                                    importDownload={offlineAudio.launch(arrayOf("audio/*"))},downloadAudio={m.clearDownloadError();sheet="Download audio"},
                                     clearHistory={sheet="Clear listening history"},
                                     refreshPlaylists={sheet="Sync playlists"},openMixes={sheet="Made for you"})
                                 Screen.BROWSE -> BrowseScreen(m,browseScroll,chromeClearance,topClearance)
@@ -536,14 +536,16 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                     Box(Modifier.fillMaxWidth()) {
                         SongMenuContent(m,target,m::closeSongMenu,
                             if(m.screen==Screen.PLAYER) ({ m.closeSongMenu();sheet="Player options" }) else null,
-                            onPlaylist={playlistSong=it;m.closeSongMenu();sheet="Add to playlist"})
+                            onPlaylist={playlistSong=it;m.closeSongMenu();sheet="Add to playlist"},
+                            onDownload={m.closeSongMenu();m.clearDownloadError();sheet="Download audio"})
                     }
                 }
                 "sheet:Add to library" -> LibraryAddContent(
                     onCreate={playlistSong=null;sheet="New playlist"},
                     onImportPlaylist={sheet=null;playlistImport.launch(arrayOf("*/*"))},
                     onUpload={sheet=null;audio.launch(arrayOf("audio/*"))},
-                    importBusy=m.playlistTransferBusy)
+                    onDownload={m.clearDownloadError();sheet="Download audio"},importBusy=m.playlistTransferBusy)
+                "sheet:Download audio" -> if(FeatureFlags.DOWNLOADS)DownloadAudioContent(m) {sheet=null}
                 "sheet:Add to playlist" -> playlistSong?.let { target ->
                     Box(Modifier.fillMaxWidth()) {
                         AddToPlaylistContent(m,target,onNew={sheet="New playlist"},onDone={sheet=null})
@@ -575,9 +577,9 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                             verticalArrangement=Arrangement.spacedBy(8.dp)) {
                             Headline("Export playlist",28)
                             Text("Vesper JSON stores song references, not audio files or account credentials. Import local audio on the receiving device first.",color=Muted,fontSize=13.sp)
-                            TextButton(onClick={sheet=null;exportPlaylist(r,false)},enabled=!m.playlistTransferBusy,
+                            GlassActionButton(onClick={sheet=null;exportPlaylist(r,false)},enabled=!m.playlistTransferBusy,
                                 modifier=Modifier.fillMaxWidth()) { Text("Vesper JSON · all songs") }
-                            TextButton(onClick={sheet=null;exportPlaylist(r,true)},enabled=r.hasRemoteTracks && !m.playlistTransferBusy,
+                            GlassActionButton(onClick={sheet=null;exportPlaylist(r,true)},enabled=r.hasRemoteTracks && !m.playlistTransferBusy,
                                 modifier=Modifier.fillMaxWidth()) { Text("M3U · online songs only") }
                         }
                     }
@@ -587,9 +589,9 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                     Column(Modifier.fillMaxWidth().heightIn(max=440.dp).padding(horizontal=22.dp).padding(bottom=22.dp)) {
                         Headline("YouTube Music playlists",26)
                         Text("Refresh your saved playlists. Sync a playlist to create or update a Vesper copy without changing YouTube Music.",color=Muted,fontSize=13.sp)
-                        if(!m.youtubeAccountConnected)TextButton(onClick={sheet="YouTube Music account"}){Text("Connect account")}
+                        if(!m.youtubeAccountConnected)GlassActionButton(onClick={sheet="YouTube Music account"}){Text("Connect account")}
                         else {
-                            TextButton(enabled=!m.remoteLikedPlaylistsLoading,onClick={scope.launch { m.loadLikedPlaylists() }}) { Text("Refresh library") }
+                            GlassActionButton(enabled=!m.remoteLikedPlaylistsLoading,onClick={scope.launch { m.loadLikedPlaylists() }}) { Text("Refresh library") }
                             if(m.remoteLikedPlaylistsLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
                             if(m.playlistSyncBusy)Text("Syncing playlist…",color=Muted,fontSize=12.sp)
                             if(m.remoteLikedPlaylistsFailed)Text("Couldn't refresh playlists. Try again.",color=Muted,fontSize=12.sp)
@@ -598,7 +600,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                                     Row(Modifier.fillMaxWidth().padding(vertical=7.dp),verticalAlignment=Alignment.CenterVertically) {
                                         Cover(r,Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)))
                                         Text(r.title,Modifier.weight(1f).padding(horizontal=10.dp),color=Ink,maxLines=2)
-                                        TextButton(onClick={m.syncYoutubePlaylist(r)},enabled=!m.playlistSyncBusy){Text("Sync")}
+                                        GlassActionButton(onClick={m.syncYoutubePlaylist(r)},enabled=!m.playlistSyncBusy){Text("Sync")}
                                     }
                                 }
                             }
@@ -686,10 +688,10 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                                 color=Muted, fontSize=13.sp)
                             m.youtubeAccountError?.let { Text(it, color=Accent, fontSize=13.sp) }
                             if (m.youtubeAccountSaved) {
-                                TextButton(onClick=m::disconnectYoutubeAccount, enabled=!m.youtubeAccountBusy){Text("Disconnect account")}
+                                GlassActionButton(onClick=m::disconnectYoutubeAccount, enabled=!m.youtubeAccountBusy){Text("Disconnect account")}
                             }
                             if (!m.youtubeAccountConnected) {
-                                Button(onClick={sheet=null;showAccountLogin=true}, enabled=!m.youtubeAccountBusy, modifier=Modifier.fillMaxWidth()){
+                                GlassActionButton(onClick={sheet=null;showAccountLogin=true}, enabled=!m.youtubeAccountBusy, modifier=Modifier.fillMaxWidth()){
                                     Text(if(m.youtubeAccountSaved) "Reconnect account" else "Sign in with Google")
                                 }
                             }
@@ -710,7 +712,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                             Text("Vesper\nMusic, in your hands.\n\nYouTube Music browsing uses our own Kotlin client. Remote playback uses Media3 when a direct audio stream is available. Import local audio for native playback and cover-reactive atmosphere.",color=Muted,lineHeight=24.sp)
                             if (BuildConfig.DEBUG) {
                                 Text("Development diagnostics: only sanitized error types and code locations are sent to your local server.",color=Muted,fontSize=12.sp)
-                                TextButton(onClick={
+                                GlassActionButton(onClick={
                                     ErrorReporter.report("app","test_report")
                                     m.message="Diagnostic test queued."
                                 }) { Text("Send test report") }
@@ -719,12 +721,12 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                         else -> if(r != null) {
                             Text(r.title+" · "+r.artist,color=Muted)
                             if(name=="Album options") r.remoteRadioEndpoint?.let { endpoint ->
-                                TextButton(onClick={sheet=null;m.playRemoteEndpoint(endpoint)}) { Text("Start radio") }
+                                GlassActionButton(onClick={sheet=null;m.playRemoteEndpoint(endpoint)}) { Text("Start radio") }
                             }
                             if(name=="Album options" && r.remoteKind==`in`.nishantapps.vesper.data.catalog.YouTubeKind.PLAYLIST)
-                                TextButton(enabled=!m.playlistSyncBusy,onClick={sheet=null;m.syncYoutubePlaylist(r)}) { Text("Sync to Vesper") }
-                            TextButton(onClick={m.toggleLike(r);sheet=null}){Text(if(r.id in m.liked)"Remove from your shelf" else "Save to your shelf")}
-                            if(r.source==Source.LOCAL)TextButton(onClick={chooseCover(r);sheet=null}){Text("Change cover artwork")}
+                                GlassActionButton(enabled=!m.playlistSyncBusy,onClick={sheet=null;m.syncYoutubePlaylist(r)}) { Text("Sync to Vesper") }
+                            GlassActionButton(onClick={m.toggleLike(r);sheet=null}){Text(if(r.id in m.liked)"Remove from your shelf" else "Save to your shelf")}
+                            if(r.source==Source.LOCAL)GlassActionButton(onClick={chooseCover(r);sheet=null}){Text("Change cover artwork")}
                         }
                     }
                 }

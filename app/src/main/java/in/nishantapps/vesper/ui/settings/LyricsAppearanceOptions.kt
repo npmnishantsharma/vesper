@@ -43,7 +43,7 @@ internal fun LyricsAppearanceOptions(m:RoomModel,onDone:()->Unit) {
             }
         }
         LyricSection("Text size · ${draft.size} sp") {
-            Slider(value=draft.size.toFloat(),onValueChange={draft=draft.copy(size=it.roundToInt())},
+            GlassSlider(value=draft.size.toFloat(),onValueChange={draft=draft.copy(size=it.roundToInt())},
                 valueRange=20f..40f,steps=19,modifier=Modifier.semantics{contentDescription="Lyrics text size"})
         }
         LyricSection("Alignment") {
@@ -55,7 +55,7 @@ internal fun LyricsAppearanceOptions(m:RoomModel,onDone:()->Unit) {
             Text("Auto: start for full lyrics, centered for the current line.",color=Muted,fontSize=11.sp)
         }
         LyricSection("Inactive line blur · ${if(draft.blurTenths==0)"Off" else String.format(java.util.Locale.ROOT,"%.1f dp",draft.blur)}") {
-            Slider(value=draft.blur,onValueChange={draft=draft.copy(blurTenths=(it*10).roundToInt())},
+            GlassSlider(value=draft.blur,onValueChange={draft=draft.copy(blurTenths=(it*10).roundToInt())},
                 valueRange=0f..4f,modifier=Modifier.semantics{contentDescription="Inactive lyric blur"})
         }
         LyricSection("Highlight color") {
@@ -74,10 +74,10 @@ internal fun LyricsAppearanceOptions(m:RoomModel,onDone:()->Unit) {
             }
         }
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-            TextButton(onClick={draft=LyricsAppearance()},modifier=Modifier.weight(1f).glass(24,.75f)) {
+            GlassActionButton(onClick={draft=LyricsAppearance()},modifier=Modifier.weight(1f)) {
                 Text("Reset",color=Ink)
             }
-            TextButton(onClick={m.updateLyricsAppearance(draft);onDone()},modifier=Modifier.weight(1.5f).glass(24,1.3f)) {
+            GlassActionButton(onClick={m.updateLyricsAppearance(draft);onDone()},modifier=Modifier.weight(1.5f)) {
                 Icon(RecordIcons.Done,null,Modifier.size(20.dp),tint=Accent)
                 Spacer(Modifier.width(6.dp))
                 Text("Apply",color=Accent,fontWeight=FontWeight.Medium)

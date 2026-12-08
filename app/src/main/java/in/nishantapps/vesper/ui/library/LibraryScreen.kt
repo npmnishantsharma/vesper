@@ -115,12 +115,12 @@ internal fun libraryGroups(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun LibraryScreen(m:RoomModel,scroll:LazyListState,openAddMenu:()->Unit,bottomClearance:Dp,topClearance:Dp,onLayout:(LibraryLayoutTarget)->Unit,importDownload:()->Unit,clearHistory:()->Unit,refreshPlaylists:()->Unit,openMixes:()->Unit) {
-    val filter=m.libraryFilter
+internal fun LibraryScreen(m:RoomModel,scroll:LazyListState,openAddMenu:()->Unit,bottomClearance:Dp,topClearance:Dp,onLayout:(LibraryLayoutTarget)->Unit,importDownload:()->Unit,downloadAudio:()->Unit,clearHistory:()->Unit,refreshPlaylists:()->Unit,openMixes:()->Unit) {
+    val filter=m.libraryFilter.takeUnless{!FeatureFlags.DOWNLOADS && it==LibraryFilter.DOWNLOADS} ?: LibraryFilter.ALL
     val layouts=m.libraryViews
     val saved=m.records.filter { it.id in m.liked }
     val groups=libraryGroups(m.nativePlaylistRecords+m.remoteLikedPlaylists,saved,
-        if(filter==LibraryFilter.ALL)m.localRecords.filterNot { it.id in m.downloadedIds } else m.localRecords,filter)
+        if(FeatureFlags.DOWNLOADS && filter==LibraryFilter.ALL)m.localRecords.filterNot { it.id in m.downloadedIds } else m.localRecords,filter)
     val history=m.listeningHistory
     val downloads=m.downloadedRecords
     val preview=filter==LibraryFilter.ALL
@@ -142,7 +142,7 @@ internal fun LibraryScreen(m:RoomModel,scroll:LazyListState,openAddMenu:()->Unit
         historyDays(libraryPage(history.sortedByDescending{it.playedAt ?: Long.MIN_VALUE},false,page),zone)
         else emptyList()
     val showHistory=filter==LibraryFilter.ALL || filter==LibraryFilter.HISTORY
-    val showDownloads=filter==LibraryFilter.ALL || filter==LibraryFilter.DOWNLOADS
+    val showDownloads=FeatureFlags.DOWNLOADS && (filter==LibraryFilter.ALL || filter==LibraryFilter.DOWNLOADS)
     val scope=rememberCoroutineScope()
     val pull=rememberPullToRefreshState()
     var refreshing by remember { mutableStateOf(false) }
@@ -169,7 +169,7 @@ internal fun LibraryScreen(m:RoomModel,scroll:LazyListState,openAddMenu:()->Unit
             if(filter==LibraryFilter.HISTORY) {
                 GlassIcon(RecordIcons.Back,"Back to Library",size=42) { m.libraryFilter=LibraryFilter.ALL }
                 Text("History",Modifier.weight(1f),color=Ink,fontSize=24.sp,fontWeight=FontWeight.Medium)
-                if(history.isNotEmpty())TextButton(onClick=clearHistory){Text("Clear history",color=Accent)}
+                if(history.isNotEmpty())GlassActionButton(onClick=clearHistory){Text("Clear history",color=Accent)}
             } else {
                 Text("Library",Modifier.weight(1f),color=Ink,fontSize=24.sp,fontWeight=FontWeight.Medium)
                 GlassIcon(RecordIcons.GridView,"Choose library layout",size=42) { onLayout(LibraryLayoutTarget.ALL) }
@@ -178,7 +178,7 @@ internal fun LibraryScreen(m:RoomModel,scroll:LazyListState,openAddMenu:()->Unit
         }
         if(filter!=LibraryFilter.HISTORY)LazyRow(contentPadding=PaddingValues(horizontal=16.dp,vertical=8.dp),
             horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-            items(LibraryFilter.entries,key={it.name}) { item ->
+            items(LibraryFilter.entries.filter{FeatureFlags.DOWNLOADS || it!=LibraryFilter.DOWNLOADS},key={it.name}) { item ->
                 SearchFilterChip(item.label,filter==item){m.libraryFilter=item}
             }
         }
@@ -226,10 +226,10 @@ internal fun LibraryScreen(m:RoomModel,scroll:LazyListState,openAddMenu:()->Unit
                         libraryPage(downloads,preview,page)),
                         layouts.layout(LibraryLayoutTarget.DOWNLOADS),m)
                     item("downloads-actions") {
-                        if(downloads.isEmpty())LibraryShortcut(RecordIcons.File,"Add downloaded audio",
-                            "Choose an audio file you already have.",importDownload)
-                        else Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End) {
-                            TextButton(onClick=importDownload){Text("Add audio")}
+                        Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                            DownloadStatus(m)
+                            LibraryShortcut(RecordIcons.Download,"Download audio","Save a direct audio-file link.",downloadAudio)
+                            LibraryShortcut(RecordIcons.File,"Add audio from device","Keep a private offline copy.",importDownload)
                         }
                     }
                 }
@@ -251,7 +251,7 @@ internal fun LibraryScreen(m:RoomModel,scroll:LazyListState,openAddMenu:()->Unit
                         Row(Modifier.fillMaxWidth().glass(18).padding(12.dp),
                             verticalAlignment=Alignment.CenterVertically) {
                             Text("Couldn't refresh playlists",Modifier.weight(1f),color=Muted,fontSize=13.sp)
-                            TextButton(onClick={refresh()}){Text("Retry")}
+                            GlassActionButton(onClick={refresh()}){Text("Retry")}
                         }
                     }
                 }
@@ -268,9 +268,9 @@ internal fun LibraryScreen(m:RoomModel,scroll:LazyListState,openAddMenu:()->Unit
                 if(!preview && lastPage>0)item("library-pagination") {
                     Row(Modifier.fillMaxWidth().padding(vertical=10.dp),verticalAlignment=Alignment.CenterVertically,
                         horizontalArrangement=Arrangement.SpaceBetween) {
-                        TextButton(enabled=page>0,onClick={page--}){Text("Previous")}
+                        GlassActionButton(enabled=page>0,onClick={page--}){Text("Previous")}
                         Text("${page+1} / ${lastPage+1}",color=Muted,fontSize=12.sp)
-                        TextButton(enabled=page<lastPage,onClick={page++}){Text("Next")}
+                        GlassActionButton(enabled=page<lastPage,onClick={page++}){Text("Next")}
                     }
                 }
                 if(groups.isEmpty() && !waiting && !showHistory && !showDownloads) {
@@ -298,7 +298,7 @@ internal fun LibraryScreen(m:RoomModel,scroll:LazyListState,openAddMenu:()->Unit
                             Text(title,color=Ink,fontWeight=FontWeight.Medium,fontSize=17.sp)
                             Text(detail,color=Muted,fontSize=13.sp,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
                             if(filter==LibraryFilter.SAVED)
-                                TextButton(onClick={m.navigate(Screen.SEARCH)}){Text("Find music")}
+                                GlassActionButton(onClick={m.navigate(Screen.SEARCH)}){Text("Find music")}
                         }
                     }
                 }
@@ -430,13 +430,14 @@ private fun LibraryArtworkCard(record:Record,modifier:Modifier,ratio:Float=1f,co
 
 
 @Composable
-internal fun LibraryAddContent(onCreate:()->Unit,onImportPlaylist:()->Unit,onUpload:()->Unit,importBusy:Boolean) {
+internal fun LibraryAddContent(onCreate:()->Unit,onImportPlaylist:()->Unit,onUpload:()->Unit,onDownload:()->Unit,importBusy:Boolean) {
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
         .padding(horizontal=20.dp).padding(bottom=24.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
         Headline("Add to library",28)
         LibraryShortcut(RecordIcons.PlaylistAdd,"New playlist","Create a playlist with local and online songs.",onCreate)
         LibraryShortcut(RecordIcons.File,"Import playlist","Open a Vesper JSON, M3U or M3U8 file.",
             if(importBusy)null else onImportPlaylist)
+        if(FeatureFlags.DOWNLOADS)LibraryShortcut(RecordIcons.Download,"Download audio","Save a direct audio-file link.",onDownload)
         LibraryShortcut(RecordIcons.Note,"Upload music","Choose an audio file from your device.",onUpload)
     }
 }

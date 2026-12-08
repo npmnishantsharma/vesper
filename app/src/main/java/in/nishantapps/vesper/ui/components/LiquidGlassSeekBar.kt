@@ -29,23 +29,25 @@ import androidx.compose.ui.unit.dp
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun LiquidGlassSeekBar(value:Float,onValueChange:(Float)->Unit,onValueChangeFinished:()->Unit,
-    enabled:Boolean,modifier:Modifier=Modifier,compact:Boolean=false,preview:Boolean=false) {
+    enabled:Boolean,modifier:Modifier=Modifier,compact:Boolean=false,preview:Boolean=false,
+    valueRange:ClosedFloatingPointRange<Float> = 0f..1f,steps:Int=0,tint:Color=Accent,
+    description:String="Playback position") {
     val interaction=remember{MutableInteractionSource()}
     val dragged by interaction.collectIsDraggedAsState()
     val pressed by interaction.collectIsPressedAsState()
     val animated by animateFloatAsState(if(enabled && (dragged || pressed))1f else 0f,
         spring(dampingRatio=.78f,stiffness=Spring.StiffnessMedium),label="seek lens")
     val expansion=animated.coerceIn(0f,1f)
-    val accent=Accent
+    val accent=tint
     val rtl=LocalLayoutDirection.current==LayoutDirection.Rtl
     val opacity=if(enabled || preview)1f else .40f
     val lensWidth=if(compact)14f+12f*expansion else 18f+16f*expansion
     val lensHeight=if(compact)10f+10f*expansion else 12f+14f*expansion
     val layerHeight=if(compact)32 else 44
     val thumbWidth=if(compact)30 else 38
-    Slider(value=value.coerceIn(0f,1f),onValueChange=onValueChange,onValueChangeFinished=onValueChangeFinished,
+    Slider(value=value.coerceIn(valueRange.start,valueRange.endInclusive),valueRange=valueRange,steps=steps,onValueChange=onValueChange,onValueChangeFinished=onValueChangeFinished,
         enabled=enabled,interactionSource=interaction,
-        modifier=modifier.height(if(compact)36.dp else 48.dp).semantics{contentDescription="Playback position"},
+        modifier=modifier.height(if(compact)36.dp else 48.dp).semantics{contentDescription=description},
         thumb={
             // A fixed measurement keeps the slider's touch mapping stable as the lens expands.
             Canvas(Modifier.size(width=thumbWidth.dp,height=layerHeight.dp)) {
@@ -75,7 +77,7 @@ internal fun LiquidGlassSeekBar(value:Float,onValueChange:(Float)->Unit,onValueC
         },
         track={state->
             BoxWithConstraints(Modifier.fillMaxWidth().height(layerHeight.dp)) {
-                val fraction=state.value.coerceIn(0f,1f)
+                val fraction=((state.value-valueRange.start)/(valueRange.endInclusive-valueRange.start).coerceAtLeast(.0001f)).coerceIn(0f,1f)
                 val physicalFraction=if(rtl)1f-fraction else fraction
                 val lens=rememberSwitchLens(maxWidth.value*physicalFraction,lensWidth,lensHeight,expansion,layerHeight/2f)
                 Canvas(Modifier.fillMaxSize().graphicsLayer {renderEffect=lens}) {

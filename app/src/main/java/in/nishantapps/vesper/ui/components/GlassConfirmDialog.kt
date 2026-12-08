@@ -24,7 +24,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -168,9 +167,9 @@ internal fun GlassConfirmContent(
         Text(title,color=Ink,fontSize=23.sp,fontWeight=FontWeight.Medium,lineHeight=29.sp)
         Text(message,color=Muted,fontSize=14.sp,lineHeight=21.sp)
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End,verticalAlignment=Alignment.CenterVertically) {
-            TextButton(onClick=onDismiss) { Text(dismissText,color=Ink) }
+            GlassActionButton(onClick=onDismiss) { Text(dismissText,color=Ink) }
             Spacer(Modifier.width(8.dp))
-            TextButton(onClick=onConfirm,modifier=Modifier.glass(20)) { Text(confirmText,color=Accent,fontWeight=FontWeight.Medium) }
+            GlassActionButton(onClick=onConfirm,modifier=Modifier) { Text(confirmText,color=Accent,fontWeight=FontWeight.Medium) }
         }
     }
 }

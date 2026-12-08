@@ -43,7 +43,7 @@ internal fun MiniPlayerStyleOptions(m:RoomModel,onDone:()->Unit) {
                 Text(style.description,color=Muted,fontSize=12.sp)
             }
         }
-        TextButton(onClick={m.updateMiniPlayerStyle(draft);onDone()},modifier=Modifier.fillMaxWidth().glass(24,1.3f)) {
+        GlassActionButton(onClick={m.updateMiniPlayerStyle(draft);onDone()},modifier=Modifier.fillMaxWidth()) {
             Icon(RecordIcons.Done,null,Modifier.size(20.dp),tint=Accent)
             Spacer(Modifier.width(8.dp))
             Text("Apply style",color=Accent,fontWeight=FontWeight.Medium)

@@ -61,14 +61,14 @@ internal fun NativePlaylistScreen(m:RoomModel,record:Record,more:(String)->Unit,
                 if(visible.isNotEmpty())m.play(record.copy(tracks=visible),visible.indices.random(),true)
             }
             Spacer(Modifier.weight(1f))
-            TextButton(onClick={more("Playlist songs")}) { Icon(RecordIcons.Add,null);Spacer(Modifier.width(5.dp));Text("Add songs") }
+            GlassActionButton(onClick={more("Playlist songs")}) { Icon(RecordIcons.Add,null);Spacer(Modifier.width(5.dp));Text("Add songs") }
         }
-        OutlinedTextField(query,{query=it.take(200)},Modifier.fillMaxWidth(),singleLine=true,
+        GlassTextField(query,{query=it.take(200)},Modifier.fillMaxWidth(),singleLine=true,
             placeholder={Text("Search in playlist")},leadingIcon={Icon(RecordIcons.Search,null)},
             trailingIcon={if(query.isNotEmpty())IconButton(onClick={query=""}){Icon(RecordIcons.Close,"Clear search")}})
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
             Text(if(sort==PlaylistSort.MANUAL && query.isBlank())"Drag to reorder · Hold for options" else "${visible.size} songs",Modifier.weight(1f),color=Muted,fontSize=11.sp)
-            TextButton(onClick={more("Playlist sort")}) { Text(sort.label,color=Ink) }
+            GlassActionButton(onClick={more("Playlist sort")}) { Text(sort.label,color=Ink) }
         }
         if(visible.isEmpty())Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center) {
             Text(if(record.tracks.isEmpty())"Add some songs to get started." else "No matching songs.",color=Muted)
@@ -90,15 +90,15 @@ internal fun PlaylistEditor(m:RoomModel,existing:NativePlaylist?=null,song:SongM
         verticalArrangement=Arrangement.spacedBy(12.dp)) {
         Headline(if(existing==null)"New playlist" else "Edit playlist",28)
         if(song!=null)Text("Add "+song.song.title,color=Muted,fontSize=13.sp,maxLines=2)
-        OutlinedTextField(title,{title=it.take(100)},Modifier.fillMaxWidth(),singleLine=true,label={Text("Name")})
-        OutlinedTextField(description,{description=it.take(1000)},Modifier.fillMaxWidth(),
+        GlassTextField(title,{title=it.take(100)},Modifier.fillMaxWidth(),singleLine=true,label={Text("Name")})
+        GlassTextField(description,{description=it.take(1000)},Modifier.fillMaxWidth(),
             label={Text("Description (optional)")},minLines=2,maxLines=4)
-        Button(enabled=title.isNotBlank(),modifier=Modifier.fillMaxWidth(),onClick={
+        GlassActionButton(enabled=title.isNotBlank(),modifier=Modifier.fillMaxWidth(),onClick={
             val id=if(existing==null)m.createPlaylist(title,description,song)
                 else existing.id.takeIf { m.renamePlaylist(it,title,description) }
             id?.let(onDone)
         }){Text(if(existing==null)"Create playlist" else "Save changes")}
-        TextButton(onClick=onCancel,modifier=Modifier.fillMaxWidth()){Text("Cancel")}
+        GlassActionButton(onClick=onCancel,modifier=Modifier.fillMaxWidth()){Text("Cancel")}
     }
 }
 
@@ -107,7 +107,7 @@ internal fun AddToPlaylistContent(m:RoomModel,target:SongMenuTarget,onNew:()->Un
     Column(Modifier.fillMaxWidth().heightIn(max=420.dp).padding(horizontal=20.dp).padding(bottom=18.dp)) {
         Headline("Add to playlist",28)
         Text(target.song.title,color=Muted,fontSize=13.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
-        TextButton(onClick=onNew,modifier=Modifier.fillMaxWidth()) {
+        GlassActionButton(onClick=onNew,modifier=Modifier.fillMaxWidth()) {
             Icon(RecordIcons.Add,null);Spacer(Modifier.width(8.dp));Text("New playlist")
         }
         if(m.nativePlaylists.isEmpty())Text("Create your first playlist.",color=Muted,modifier=Modifier.padding(vertical=16.dp))
@@ -127,7 +127,7 @@ internal fun AddToPlaylistContent(m:RoomModel,target:SongMenuTarget,onNew:()->Un
                 HorizontalDivider(color=Ink.copy(alpha=.07f))
             }
         }
-        TextButton(onClick=onDone,modifier=Modifier.fillMaxWidth()){Text("Cancel")}
+        GlassActionButton(onClick=onDone,modifier=Modifier.fillMaxWidth()){Text("Cancel")}
     }
 }
 
@@ -136,10 +136,10 @@ internal fun PlaylistOptions(record:Record,onEdit:()->Unit,onCover:()->Unit,onDe
     onExport:()->Unit,onSync:(()->Unit)?=null,syncBusy:Boolean=false) {
     Column(Modifier.fillMaxWidth().padding(horizontal=22.dp).padding(bottom=22.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
         Headline(record.title,28)
-        TextButton(onClick=onEdit,modifier=Modifier.fillMaxWidth()){Text("Edit name and description")}
-        TextButton(onClick=onCover,modifier=Modifier.fillMaxWidth()){Text("Change cover artwork")}
-        TextButton(onClick=onExport,modifier=Modifier.fillMaxWidth()){Text("Export playlist")}
-        if(onSync!=null)TextButton(onClick=onSync,enabled=!syncBusy,modifier=Modifier.fillMaxWidth()){Text("Sync new songs from YouTube Music")}
-        TextButton(onClick=onDelete,modifier=Modifier.fillMaxWidth()){Text("Delete playlist",color=MaterialTheme.colorScheme.error)}
+        GlassActionButton(onClick=onEdit,modifier=Modifier.fillMaxWidth()){Text("Edit name and description")}
+        GlassActionButton(onClick=onCover,modifier=Modifier.fillMaxWidth()){Text("Change cover artwork")}
+        GlassActionButton(onClick=onExport,modifier=Modifier.fillMaxWidth()){Text("Export playlist")}
+        if(onSync!=null)GlassActionButton(onClick=onSync,enabled=!syncBusy,modifier=Modifier.fillMaxWidth()){Text("Sync new songs from YouTube Music")}
+        GlassActionButton(onClick=onDelete,modifier=Modifier.fillMaxWidth()){Text("Delete playlist",color=MaterialTheme.colorScheme.error)}
     }
 }

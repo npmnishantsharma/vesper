@@ -113,19 +113,19 @@ internal fun BackgroundSettings(initial:BackgroundPreferences,pigment:FluidPigme
                 horizontalArrangement=Arrangement.SpaceBetween) {
                 Text("Color ${index+1}",color=Muted,fontSize=12.sp)
                 Row(verticalAlignment=Alignment.CenterVertically) {
-                    TextButton(enabled=index>0,onClick={
+                    GlassActionButton(enabled=index>0,onClick={
                         val reordered=colors.toMutableList()
                         java.util.Collections.swap(reordered,index,index-1)
                         draft=draft.copy(gradient=reordered)
                         selectedStop=index-1
                     }){Text("Left")}
-                    TextButton(enabled=index<colors.lastIndex,onClick={
+                    GlassActionButton(enabled=index<colors.lastIndex,onClick={
                         val reordered=colors.toMutableList()
                         java.util.Collections.swap(reordered,index,index+1)
                         draft=draft.copy(gradient=reordered)
                         selectedStop=index+1
                     }){Text("Right")}
-                    TextButton(enabled=colors.size>2,onClick={
+                    GlassActionButton(enabled=colors.size>2,onClick={
                         draft=draft.copy(gradient=colors.toMutableList().apply { removeAt(index) })
                         selectedStop=index.coerceAtMost(draft.gradient.lastIndex)
                     }){Text("Remove")}
@@ -140,11 +140,11 @@ internal fun BackgroundSettings(initial:BackgroundPreferences,pigment:FluidPigme
                 Text("Gradient angle",Modifier.weight(1f),color=Ink,fontSize=14.sp)
                 Text("${draft.angle}°",color=Accent,fontSize=13.sp)
             }
-            Slider(draft.angle.toFloat(),{draft=draft.copy(angle=it.roundToInt())},valueRange=0f..360f)
+            GlassSlider(draft.angle.toFloat(),{draft=draft.copy(angle=it.roundToInt())},valueRange=0f..360f)
         }
         if(!draft.mode.fluid)Text("Light colors are gently darkened to keep text and controls readable.",
             color=Muted,fontSize=12.sp,lineHeight=17.sp)
-        TextButton(onClick={onApply(draft)},modifier=Modifier.fillMaxWidth().glass(24,1.3f)) {
+        GlassActionButton(onClick={onApply(draft)},modifier=Modifier.fillMaxWidth()) {
             Icon(RecordIcons.Done,null,Modifier.size(20.dp),tint=Accent)
             Spacer(Modifier.width(8.dp))
             Text("Apply background",color=Accent,fontWeight=FontWeight.Medium)
@@ -165,7 +165,7 @@ private fun BackgroundColorEditor(value:Int,onChange:(Int)->Unit) {
         Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
             Box(Modifier.size(48.dp).clip(RoundedCornerShape(12.dp)).background(color)
                 .border(1.dp,Ink.copy(alpha=.3f),RoundedCornerShape(12.dp)))
-            OutlinedTextField(value=text,onValueChange={
+            GlassTextField(value=text,onValueChange={
                 text=it.take(7)
                 parseBackgroundHex(text)?.let(onChange)
             },modifier=Modifier.weight(1f),label={Text("HEX color")},
@@ -188,9 +188,8 @@ private fun BackgroundColorEditor(value:Int,onChange:(Int)->Unit) {
 private fun BackgroundChannel(label:String,value:Int,tint:Color,onChange:(Int)->Unit) {
     Row(verticalAlignment=Alignment.CenterVertically) {
         Text(label,color=Muted,fontSize=12.sp,modifier=Modifier.width(46.dp))
-        Slider(value.toFloat(),{onChange(it.roundToInt())},modifier=Modifier.weight(1f),
-            valueRange=0f..255f,colors=SliderDefaults.colors(thumbColor=tint,activeTrackColor=tint,
-                inactiveTrackColor=Ink.copy(alpha=.12f)))
+        GlassSlider(value.toFloat(),{onChange(it.roundToInt())},modifier=Modifier.weight(1f),
+            valueRange=0f..255f,tint=tint)
         Text(value.toString(),color=Ink,fontSize=12.sp,modifier=Modifier.width(30.dp))
     }
 }

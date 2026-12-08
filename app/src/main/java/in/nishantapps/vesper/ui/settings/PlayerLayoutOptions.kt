@@ -44,7 +44,7 @@ internal fun PlayerLayoutOptions(m:RoomModel,onDone:()->Unit) {
             }
         }
         Text(draft.description,color=Muted,fontSize=13.sp)
-        TextButton(onClick={m.updatePlayerLayout(draft);onDone()},modifier=Modifier.fillMaxWidth().glass(24,1.3f)) {
+        GlassActionButton(onClick={m.updatePlayerLayout(draft);onDone()},modifier=Modifier.fillMaxWidth()) {
             Icon(RecordIcons.Done,null,Modifier.size(20.dp),tint=Accent)
             Spacer(Modifier.width(8.dp))
             Text("Apply layout",color=Accent,fontWeight=FontWeight.Medium)
