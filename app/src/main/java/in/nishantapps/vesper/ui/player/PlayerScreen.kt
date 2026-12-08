@@ -4,6 +4,7 @@ import `in`.nishantapps.vesper.core.model.*
 import `in`.nishantapps.vesper.core.state.*
 import `in`.nishantapps.vesper.playback.*
 import `in`.nishantapps.vesper.ui.components.*
+import `in`.nishantapps.vesper.ui.onboarding.*
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -156,7 +157,7 @@ internal fun PlayerScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->
                 .playerGestureSurface(track.id,gestures,swipeDirections,onGesture,animate=false,onDragMotion=reportMotion))
 
             GlassIcon(if(lyricsMode)RecordIcons.Close else RecordIcons.Down,if(lyricsMode)"Close lyrics" else "Minimize player",
-                Modifier.align(Alignment.CenterStart),size=42,themed=!vinyl) {
+                Modifier.align(Alignment.CenterStart).tourTarget(TourTarget.PLAYER_MINIMIZE),size=42,themed=!vinyl) {
                 if(lyricsMode) lyricsMode=false else minimize()
             }
             GlassIcon(RecordIcons.More,"Song options",Modifier.align(Alignment.CenterEnd),size=42,themed=!vinyl) { m.openSongMenu(record,track) }
@@ -294,9 +295,9 @@ internal fun PlayerScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->
         }
         Row(Modifier.fillMaxWidth().height(56.dp),verticalAlignment=Alignment.CenterVertically,
             horizontalArrangement=Arrangement.SpaceEvenly) {
-            GlassIcon(RecordIcons.Lyrics,if(lyricsMode)"Close lyrics" else if(immersive)"Expand lyrics" else "Lyrics",selected=lyricsMode,size=44,themed=!vinyl){lyricsMode=!lyricsMode}
+            GlassIcon(RecordIcons.Lyrics,if(lyricsMode)"Close lyrics" else if(immersive)"Expand lyrics" else "Lyrics",modifier=Modifier.tourTarget(TourTarget.PLAYER_LYRICS),selected=lyricsMode,size=44,themed=!vinyl){lyricsMode=!lyricsMode}
             GlassIcon(RecordIcons.Album,if(vinyl)"Vinyl player" else if(immersive)"Current lyric" else "Artwork player",selected=!lyricsMode,size=44,themed=!vinyl){lyricsMode=false}
-            GlassIcon(RecordIcons.Queue,"Queue",size=44,themed=!vinyl){m.loadRemotePlaybackContext();more("Queue")}
+            GlassIcon(RecordIcons.Queue,"Queue",modifier=Modifier.tourTarget(TourTarget.PLAYER_QUEUE),size=44,themed=!vinyl){m.loadRemotePlaybackContext();more("Queue")}
         }
         Spacer(Modifier.height(8.dp))
     }

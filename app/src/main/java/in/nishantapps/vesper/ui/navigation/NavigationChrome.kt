@@ -5,6 +5,7 @@ import `in`.nishantapps.vesper.core.model.*
 import `in`.nishantapps.vesper.core.state.*
 import `in`.nishantapps.vesper.ui.components.*
 import `in`.nishantapps.vesper.ui.player.*
+import `in`.nishantapps.vesper.ui.onboarding.*
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -134,7 +135,14 @@ internal fun NavBar(m:RoomModel,route:Screen,modifier:Modifier=Modifier,backdrop
             Box(Modifier.offset(x=x).width(tabWidth).fillMaxHeight().glass(24,1.35f))
             Row(Modifier.fillMaxSize()) {
                 tabs.forEachIndexed { i,t ->
-                    Box(Modifier.weight(1f).fillMaxHeight().semantics { selected=route==t;contentDescription=t.name.lowercase().replaceFirstChar{it.uppercase()} }.clickable(role=Role.Tab){m.navigate(t)},contentAlignment=Alignment.Center) {
+                    val mark=when(t){
+                        Screen.SEARCH->TourTarget.SEARCH
+                        Screen.LIBRARY->TourTarget.LIBRARY
+                        Screen.SETTINGS->TourTarget.SETTINGS
+                        else->null
+                    }
+                    val target=if(mark!=null)Modifier.tourTarget(mark) else Modifier
+                    Box(Modifier.weight(1f).fillMaxHeight().then(target).semantics { selected=route==t;contentDescription=t.name.lowercase().replaceFirstChar{it.uppercase()} }.clickable(role=Role.Tab){m.navigate(t)},contentAlignment=Alignment.Center) {
                         Icon(icons[i],null,tint=Ink.copy(alpha=if(route==t)1f else .82f))
                     }
                 }
@@ -159,7 +167,7 @@ internal fun MiniPlayer(m:RoomModel,r:Record,backdropBlurred:Boolean,artHandoff:
         },onBounds) { motion,seekBounds ->
             MiniPlayerSurface(style,r.forQueueTrack(t),t.title,t.artist ?: t.queueOrigin(r).artist,
                 m.playing || m.buffering, (m.position.toFloat()/m.duration.coerceAtLeast(1L)).coerceIn(0f,1f),
-                modifier=motion,backdropBlurred=backdropBlurred,onOpen=m::showPlayer,
+                modifier=motion.tourTarget(TourTarget.MINI),backdropBlurred=backdropBlurred,onOpen=m::showPlayer,
                 onToggle=m::toggle,onPrevious=m::previous,onNext=m::next,
                 trackId=t.id,onSeek=if(m.duration>0)m::seek else null,onSeekBounds=seekBounds,artHandoff=artHandoff,metadataHandoff=metadataHandoff)
         }

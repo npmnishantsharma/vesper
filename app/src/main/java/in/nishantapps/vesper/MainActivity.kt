@@ -14,6 +14,7 @@ import `in`.nishantapps.vesper.ui.components.*
 import `in`.nishantapps.vesper.ui.home.*
 import `in`.nishantapps.vesper.ui.library.*
 import `in`.nishantapps.vesper.ui.navigation.*
+import `in`.nishantapps.vesper.ui.onboarding.*
 import `in`.nishantapps.vesper.ui.player.*
 import `in`.nishantapps.vesper.ui.playlists.*
 import `in`.nishantapps.vesper.ui.search.*
@@ -174,6 +175,10 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
     LaunchedEffect(homeEditing) { if(!homeEditing) { homePicker=false;homeMenu=null } }
     val editingHome = m.screen==Screen.HOME && homeEditing
     val context=androidx.compose.ui.platform.LocalContext.current
+    val tour=remember(context){TourController(context.applicationContext)}
+    val tourRegistry=remember{TourRegistry()}
+    val tourTarget=tour.step?.target?.let { tourRegistry.bounds[it] }?.takeIf{it.width>0 && it.height>0}
+
     val homeViewport=remember(m.youtubeAccountRevision) { HomeViewportStore(context,playbackScope(context)) }
     var homeHeaderCollapsed by remember(homeViewport) { mutableStateOf(homeViewport.headerCollapsed) }
     val homeScroll = key(m.youtubeAccountRevision) { rememberLazyListState() }
@@ -255,7 +260,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
     var interacting by remember { mutableStateOf(false) }
     var activityTick by remember { mutableIntStateOf(0) }
     var navIdle by remember { mutableStateOf(false) }
-    val idleAllowed = m.hideIdleNavigation && showChrome && showMini && m.playing && !homeEditing && sheet == null && !showAccountLogin && !confirmHomeReset && !homePicker && homeMenu==null
+    val idleAllowed = tour.group==null && m.hideIdleNavigation && showChrome && showMini && m.playing && !homeEditing && sheet == null && !showAccountLogin && !confirmHomeReset && !homePicker && homeMenu==null
     LaunchedEffect(idleAllowed, interacting, scrolling, activityTick, m.screen, m.searchInput, m.source) {
         navIdle = false
         if (idleAllowed && !interacting && !scrolling) {
@@ -264,6 +269,27 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
         }
     }
     val showNav = !editingHome && !bottomModalOpen && !searchKeyboardVisible && showChrome && (!idleAllowed || !navIdle || interacting || scrolling)
+    // Wait for real controls and navigation animations; never spotlight a missing mini-player.
+    val candidateTour=when {
+        bottomModalOpen || editingHome || searchKeyboardVisible -> null
+        m.screen==Screen.HOME && tour.progress.canShow(TourGroup.HOME) -> TourGroup.HOME
+        m.screen==Screen.PLAYER && miniRecord!=null && tour.progress.canShow(TourGroup.PLAYER) -> TourGroup.PLAYER
+        showMini && tour.progress.canShow(TourGroup.MINI) -> TourGroup.MINI
+        else -> null
+    }
+    LaunchedEffect(candidateTour,tour.group) {
+        if(tour.group!=null && tour.group!=candidateTour)tour.suspendTour()
+        if(candidateTour!=null && tour.group==null) {
+            delay(550)
+            tour.start(candidateTour)
+        }
+    }
+    LaunchedEffect(tour.group,tour.index,tourTarget!=null) {
+        if(tour.group!=null && tourTarget==null) {
+            delay(1800)
+            if(tour.step?.target?.let{tourRegistry.bounds[it]}?.let{it.width>0 && it.height>0}!=true)tour.next()
+        }
+    }
     val navVisibility = remember { MutableTransitionState(showNav) }
     navVisibility.targetState = showNav
     val headerLens = glassHeader && (headerVisibility.currentState || headerVisibility.targetState)
@@ -335,7 +361,10 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
         headerLens || navLens || miniLens || editLens || modalLens || dragRect != null,
         miniCornerRadius=m.miniPlayerStyle.radius.dp
     )
-    SharedTransitionLayout(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize()) {
+    CompositionLocalProvider(LocalTourRegistry provides tourRegistry) {
+    SharedTransitionLayout(Modifier.fillMaxSize().then(if(tourTarget!=null)Modifier.clearAndSetSemantics{} else Modifier)
+        .tourBackdrop(tourTarget)) {
     val playerShared=this
     Box(Modifier.fillMaxSize().background(Night)
         .onPreviewKeyEvent { activityTick++; navIdle = false; false }
@@ -427,7 +456,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                                     account={sheet="YouTube Music account"},
                                     customize={m.navigate(Screen.HOME);homeEditing=true},
                                     playback={sheet="Playback settings"},about={sheet="About"},resetHome={confirmHomeReset=true},
-                                    background={sheet="Background"},openInsights={sheet="Insights"},playerAppearance={sheet="Player layout"},miniAppearance={sheet="Mini-player style"},lyricsAppearance={sheet="Lyrics appearance"})
+                                    background={sheet="Background"},openInsights={sheet="Insights"},playerAppearance={sheet="Player layout"},miniAppearance={sheet="Mini-player style"},lyricsAppearance={sheet="Lyrics appearance"},replayTour={tour.replay();m.navigate(Screen.HOME)})
                             }
                         }
                     }
@@ -738,7 +767,11 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
         }
         // Registered after child screen handlers: a modal always owns the Back action.
         BackHandler(modalLens) { dismissPopup(returnToParent=true) }
-
     }
-}
+    }
+    }
+    // The overlay is a sibling above the recorded/blurred app layer.
+    if(tourTarget!=null)TourOverlay(tour,tourTarget)
+    BackHandler(tour.group!=null){tour.skip()}
+    }
 }

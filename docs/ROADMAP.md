@@ -13,6 +13,8 @@ Keep Vesper lightweight, with a distinctive liquid glass interface and reliable 
 - [x] **Player gestures:** Swipe to change songs, swipe down to minimize, double-tap artwork to like, whole mini-player swipes (left/right change tracks, up expands, down stops playback and dismisses). Individual persistent toggles. Full-player rolling vinyl / sliding artwork exchanges and shared artwork/metadata collapse into the mini-player.
 - [x] **Lyrics customization:** Font, size, alignment, blur intensity and highlight color, with live previews and persistent settings.
 
+- [x] **First-launch introduction:** Spotlight Home navigation, contextual mini-player and player tips, blur/dim background, Skip/Done persistence and replay from Settings; device QA pending.
+
 ## Remaining features
 
 | Feature | Status | Priority |
