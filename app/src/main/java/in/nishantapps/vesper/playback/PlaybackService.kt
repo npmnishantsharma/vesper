@@ -119,8 +119,27 @@ class PlaybackService : MediaSessionService() {
     private val checkpointHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val checkpoint = object : Runnable {
         override fun run() {
-            session?.player?.let { insights.sample(it);lastPlayback.save(it);WidgetUpdates.publish(applicationContext,it) }
+            session?.player?.let { insights.sample(it);lastPlayback.save(it);WidgetUpdates.publish(applicationContext,it);ensureWidgetTick() }
             checkpointHandler.postDelayed(this, 5000L)
+        }
+    }
+
+    // Only a visible lyrics-capable widget needs sub-checkpoint updates.
+    // Read the real player position and avoid a launcher transaction unless the rendered line changes.
+    private var widgetTickScheduled=false
+    private val widgetTick=object:Runnable {
+        override fun run() {
+            widgetTickScheduled=false
+            if(WidgetUpdates.needsLyricTicks()) {
+                session?.player?.let { WidgetUpdates.publish(applicationContext,it) }
+                ensureWidgetTick()
+            }
+        }
+    }
+    private fun ensureWidgetTick() {
+        if(!widgetTickScheduled && session!=null && WidgetUpdates.needsLyricTicks()) {
+            widgetTickScheduled=true
+            checkpointHandler.postDelayed(widgetTick,500L)
         }
     }
 
@@ -207,6 +226,7 @@ class PlaybackService : MediaSessionService() {
                     events.contains(androidx.media3.common.Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED) ||
                     events.contains(androidx.media3.common.Player.EVENT_REPEAT_MODE_CHANGED)) lastPlayback.save(player)
                 WidgetUpdates.publish(applicationContext,player)
+                ensureWidgetTick()
             }
             private var recoveredItem: androidx.media3.common.MediaItem? = null
             private var recoveredIndex = -1
@@ -258,12 +278,14 @@ class PlaybackService : MediaSessionService() {
         session = MediaSession.Builder(this, player).setSessionActivity(activity).build()
         WidgetUpdates.publish(applicationContext,player)
         checkpointHandler.postDelayed(checkpoint, 5000L)
+        ensureWidgetTick()
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
 
     override fun onDestroy() {
         checkpointHandler.removeCallbacks(checkpoint)
+        checkpointHandler.removeCallbacks(widgetTick)
         audioListener?.let(audioPrefs::unregisterOnSharedPreferenceChangeListener)
         audioListener=null
         session?.let { insights.sample(it.player);lastPlayback.save(it.player); WidgetUpdates.publish(applicationContext,it.player,stopped=true); it.player.release(); it.release() }

@@ -29,7 +29,7 @@ import androidx.compose.ui.unit.dp
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun LiquidGlassSeekBar(value:Float,onValueChange:(Float)->Unit,onValueChangeFinished:()->Unit,
-    enabled:Boolean,modifier:Modifier=Modifier) {
+    enabled:Boolean,modifier:Modifier=Modifier,compact:Boolean=false,preview:Boolean=false) {
     val interaction=remember{MutableInteractionSource()}
     val dragged by interaction.collectIsDraggedAsState()
     val pressed by interaction.collectIsPressedAsState()
@@ -38,15 +38,17 @@ internal fun LiquidGlassSeekBar(value:Float,onValueChange:(Float)->Unit,onValueC
     val expansion=animated.coerceIn(0f,1f)
     val accent=Accent
     val rtl=LocalLayoutDirection.current==LayoutDirection.Rtl
-    val opacity=if(enabled)1f else .40f
-    val lensWidth=18f+16f*expansion
-    val lensHeight=12f+14f*expansion
+    val opacity=if(enabled || preview)1f else .40f
+    val lensWidth=if(compact)14f+12f*expansion else 18f+16f*expansion
+    val lensHeight=if(compact)10f+10f*expansion else 12f+14f*expansion
+    val layerHeight=if(compact)32 else 44
+    val thumbWidth=if(compact)30 else 38
     Slider(value=value.coerceIn(0f,1f),onValueChange=onValueChange,onValueChangeFinished=onValueChangeFinished,
         enabled=enabled,interactionSource=interaction,
-        modifier=modifier.height(48.dp).semantics{contentDescription="Playback position"},
+        modifier=modifier.height(if(compact)36.dp else 48.dp).semantics{contentDescription="Playback position"},
         thumb={
             // A fixed measurement keeps the slider's touch mapping stable as the lens expands.
-            Canvas(Modifier.size(width=38.dp,height=44.dp)) {
+            Canvas(Modifier.size(width=thumbWidth.dp,height=layerHeight.dp)) {
                 val w=lensWidth.dp.toPx();val h=lensHeight.dp.toPx()
                 val origin=Offset(center.x-w/2,center.y-h/2)
                 val dimensions=Size(w,h);val corner=CornerRadius(h/2)
@@ -72,12 +74,12 @@ internal fun LiquidGlassSeekBar(value:Float,onValueChange:(Float)->Unit,onValueC
             }
         },
         track={state->
-            BoxWithConstraints(Modifier.fillMaxWidth().height(44.dp)) {
+            BoxWithConstraints(Modifier.fillMaxWidth().height(layerHeight.dp)) {
                 val fraction=state.value.coerceIn(0f,1f)
                 val physicalFraction=if(rtl)1f-fraction else fraction
-                val lens=rememberSwitchLens(maxWidth.value*physicalFraction,lensWidth,lensHeight,expansion,22f)
+                val lens=rememberSwitchLens(maxWidth.value*physicalFraction,lensWidth,lensHeight,expansion,layerHeight/2f)
                 Canvas(Modifier.fillMaxSize().graphicsLayer {renderEffect=lens}) {
-                    val h=(8f+3f*expansion).dp.toPx().coerceAtMost(size.height)
+                    val h=(if(compact)6f+2f*expansion else 8f+3f*expansion).dp.toPx().coerceAtMost(size.height)
                     val y=(size.height-h)/2
                     val origin=Offset(0f,y);val dimensions=Size(size.width,h);val corner=CornerRadius(h/2)
                     drawRoundRect(Brush.verticalGradient(listOf(Color.White.copy(alpha=.20f*opacity),

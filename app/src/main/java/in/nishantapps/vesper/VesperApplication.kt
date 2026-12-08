@@ -8,6 +8,7 @@ class VesperApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         ErrorReporter.install(this)
+        `in`.nishantapps.vesper.widget.WidgetUpdates.initialize(this)
         // Reclaim files left by the retired experimental lyrics engine.
         val retired=listOf("lyrics-en-20m-v1","lyrics-en-install","lyrics-en-download","lyric-ai-cache")
             .map { java.io.File(noBackupFilesDir,it) }

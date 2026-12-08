@@ -7,6 +7,16 @@ import `in`.nishantapps.vesper.data.artwork.CoverMemory
 import `in`.nishantapps.vesper.playback.LastPlaybackStore
 import `in`.nishantapps.vesper.playback.playbackScope
 import `in`.nishantapps.vesper.playback.PlaybackService
+import `in`.nishantapps.vesper.playback.lyrics.*
+import `in`.nishantapps.vesper.data.catalog.YouTubeTranscriptCue
+import `in`.nishantapps.vesper.ui.navigation.MiniPlayerStyle
+import `in`.nishantapps.vesper.ui.player.PlayerLayout
+import `in`.nishantapps.vesper.ui.player.activePlaybackCue
+import `in`.nishantapps.vesper.ui.player.activeSungCue
+import `in`.nishantapps.vesper.ui.theme.*
+import androidx.compose.ui.graphics.toArgb
+import android.view.View
+import kotlin.math.*
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
@@ -17,17 +27,16 @@ import android.os.Looper
 import android.os.SystemClock
 import android.widget.RemoteViews
 import androidx.compose.ui.graphics.asAndroidBitmap
-import androidx.core.graphics.ColorUtils
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
-import androidx.palette.graphics.Palette
 import kotlinx.coroutines.*
 
-internal enum class WidgetSize { SMALL, WIDE, LARGE }
 internal data class WidgetTrack(val title:String,val artist:String,val art:String?,val playing:Boolean,
-    val progress:Int,val scope:String?,val hasTrack:Boolean=true) {
-    companion object { val empty=WidgetTrack("Vesper","Choose a song",null,false,0,null,false) }
+    val position:Long,val duration:Long,val scope:String?,val id:String?,val album:String="",val advancing:Boolean=false) {
+    val hasTrack get()=id!=null
+    val progress get()=widgetProgress(position,duration)
+    companion object { val empty=WidgetTrack("Vesper","Choose a song",null,false,0,0,null,null) }
 }
 
 internal fun widgetProgress(position:Long,duration:Long):Int =
@@ -44,15 +53,21 @@ abstract class MusicWidgetProvider:AppWidgetProvider() {
     override fun onAppWidgetOptionsChanged(context:Context,manager:AppWidgetManager,id:Int,newOptions:android.os.Bundle) {
         onUpdate(context,manager,intArrayOf(id))
     }
+    override fun onDeleted(context:Context,appWidgetIds:IntArray) {
+        WidgetUpdates.refreshFromLauncher(context){}
+    }
 }
-class SmallMusicWidget:MusicWidgetProvider()
 class WideMusicWidget:MusicWidgetProvider()
-class LargeMusicWidget:MusicWidgetProvider()
 
 /** Bound controller uses the same session/queue as the full player, including cold restoration. */
 class WidgetActionReceiver:BroadcastReceiver() {
     override fun onReceive(context:Context,intent:Intent) {
         val action=intent.action ?: return
+        if(action==LYRICS) {
+            val id=intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID,AppWidgetManager.INVALID_APPWIDGET_ID)
+            WidgetUpdates.toggleLyrics(context,id)
+            return
+        }
         if(action !in setOf(TOGGLE,PREVIOUS,NEXT))return
         val app=context.applicationContext
         val pending=goAsync()
@@ -102,6 +117,7 @@ class WidgetActionReceiver:BroadcastReceiver() {
         const val TOGGLE="in.nishantapps.vesper.widget.TOGGLE"
         const val PREVIOUS="in.nishantapps.vesper.widget.PREVIOUS"
         const val NEXT="in.nishantapps.vesper.widget.NEXT"
+        const val LYRICS="in.nishantapps.vesper.widget.LYRICS"
         const val OPEN="in.nishantapps.vesper.widget.OPEN"
     }
 }
@@ -109,29 +125,57 @@ private fun Context.mainExecutorCompat()=java.util.concurrent.Executor{r->Handle
 
 internal object WidgetUpdates {
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
-    private data class Target(val size:WidgetSize,val receiver:Class<out MusicWidgetProvider>,val layout:Int)
-    private val targets=listOf(Target(WidgetSize.SMALL,SmallMusicWidget::class.java,R.layout.widget_small),
-        Target(WidgetSize.WIDE,WideMusicWidget::class.java,R.layout.widget_wide),
-        Target(WidgetSize.LARGE,LargeMusicWidget::class.java,R.layout.widget_large))
+    private val aggregator=LyricsAggregator()
     private var live:WidgetTrack?=null
-    private var lastRendered:WidgetTrack?=null
     private var artKey:Pair<String?,String?>?=null
     private var art:WidgetArt?=null
     private var artworkJob:Job?=null
     private var attemptedAt=0L
+    private var lyricKey:Pair<String?,LyricQuery>?=null
+    private var lyricJob:Job?=null
+    private var cues:List<YouTubeTranscriptCue> = emptyList()
+    private var credit=""
+    private var lyricAttempted=false
+    private var prefsListener:SharedPreferences.OnSharedPreferenceChangeListener?=null
+    private val rendered=mutableMapOf<Int,RenderKey>()
+    private var backgroundKey:Pair<BackgroundPreferences,WidgetArt?>?=null
+    private var background:Bitmap?=null
+    private var ticks=false
+    private const val LYRICS_OPTION="vesper_widget_lyrics_mode"
+    private data class Choice(val presentation:WidgetPresentation,val mode:WidgetLyricsMode,val spacious:Boolean) {
+        val lyrics get()=mode!=WidgetLyricsMode.OFF
+    }
+    private data class RenderKey(val portrait:Choice,val landscape:Choice,val title:String,val artist:String,
+        val id:String?,val account:String?,val playing:Boolean,val progress:Int,val art:WidgetArt?,
+        val preferences:BackgroundPreferences,val lyric:LyricFrame)
+    private data class LyricFrame(val past:String="",val current:String="",val next:String="",val credit:String="")
 
+    fun initialize(context:Context) {
+        if(prefsListener!=null)return
+        val app=context.applicationContext
+        val listener=SharedPreferences.OnSharedPreferenceChangeListener { _,key ->
+            if(key==null || key in setOf("player_layout","mini_player_style","background_preferences","connected","revision"))
+                scope.launch{runCatching{refresh(app,true)}}
+        }
+        prefsListener=listener
+        app.getSharedPreferences("record_room",Context.MODE_PRIVATE).registerOnSharedPreferenceChangeListener(listener)
+        app.getSharedPreferences("youtube_account",Context.MODE_PRIVATE).registerOnSharedPreferenceChangeListener(listener)
+    }
+    fun needsLyricTicks()=ticks
     fun publish(context:Context,player:Player,stopped:Boolean=false) {
         val item=player.currentMediaItem
         val md=item?.mediaMetadata
-        val account=if(item?.mediaId?.startsWith("yt-track-")==true)md?.extras?.getString("vesper.scope") else null
-        live=if(item==null || (item.mediaId.startsWith("yt-track-") && account!=playbackScope(context)))WidgetTrack.empty
+        val remote=item?.mediaId?.startsWith("yt-track-")==true
+        val account=if(remote)md?.extras?.getString("vesper.scope") else null
+        live=if(item==null || (remote && account!=playbackScope(context)))WidgetTrack.empty
         else WidgetTrack(md?.title?.toString().orEmpty().ifBlank{"Track"}.take(160),md?.artist?.toString().orEmpty().take(160),
             md?.artworkUri?.toString(),!stopped && player.playWhenReady &&
                 (player.isPlaying || player.playbackState==Player.STATE_BUFFERING),
-            widgetProgress(player.currentPosition,player.duration.takeIf{it>0} ?: (md?.extras?.getInt("vesper.seconds") ?: 0)*1000L),account)
+            player.currentPosition.coerceAtLeast(0),player.duration.takeIf{it>0} ?: (md?.extras?.getInt("vesper.seconds") ?: 0)*1000L,
+            account,item.mediaId,md?.albumTitle?.toString().orEmpty().take(160),!stopped && player.isPlaying)
         runCatching { refresh(context.applicationContext,false) }
     }
-    fun detach(){live=null}
+    fun detach(){live=null;ticks=false}
     fun refreshFromLauncher(context:Context,done:()->Unit) {
         scope.launch {
             try { refresh(context.applicationContext,true)?.let { withTimeoutOrNull(6500){it.join()} } }
@@ -139,107 +183,251 @@ internal object WidgetUpdates {
             finally { done() }
         }
     }
+    fun toggleLyrics(context:Context,id:Int) {
+        val app=context.applicationContext
+        val manager=AppWidgetManager.getInstance(app)
+        if(id !in manager.getAppWidgetIds(ComponentName(app,WideMusicWidget::class.java)))return
+        val prefs=app.getSharedPreferences("record_room",Context.MODE_PRIVATE)
+        val options=manager.getAppWidgetOptions(id)
+        val player=PlayerLayout.decode(prefs.getString("player_layout",null))
+        val next=WidgetLyricsMode.next(WidgetLyricsMode.resolve(options.getString(LYRICS_OPTION),player),player)
+        manager.updateAppWidgetOptions(id,android.os.Bundle().apply{putString(LYRICS_OPTION,next.name)})
+        refreshFromLauncher(app){}
+    }
     private fun current(context:Context):WidgetTrack {
         live?.let { return if(it.scope!=null && it.scope!=playbackScope(context))WidgetTrack.empty else it }
         val saved=LastPlaybackStore(context).read() ?: return WidgetTrack.empty
         val t=saved.record.tracks.getOrNull(saved.index) ?: return WidgetTrack.empty
         val origin=t.queueOrigin(saved.record)
         return WidgetTrack(t.title.take(160),(t.artist ?: origin.artist).take(160),t.artUri ?: origin.artUri,
-            false,widgetProgress(saved.position,t.seconds*1000L),saved.scope.takeIf{t.isRemoteTrack})
+            false,saved.position,t.seconds*1000L,saved.scope.takeIf{t.isRemoteTrack},t.id,origin.title.take(160))
     }
+    private fun cancelLyrics() {
+        ticks=false;lyricJob?.cancel();lyricJob=null;lyricKey=null;cues=emptyList();credit="";lyricAttempted=false
+    }
+    private fun updateLyrics(context:Context,track:WidgetTrack,wanted:Boolean) {
+        if(!wanted || !track.hasTrack) { cancelLyrics();return }
+        val seconds=((track.duration+500)/1000L).toInt()
+        if(seconds !in 1..3600 || track.artist.isBlank()) { cancelLyrics();return }
+        val query=LyricQuery(track.id?.removePrefix("yt-track-")?.takeIf{track.scope!=null && it.matches(Regex("[A-Za-z0-9_-]{11}"))},
+            track.title,track.artist,track.album,seconds)
+        val key=track.scope to query
+        if(lyricKey!=key){cancelLyrics();lyricKey=key}
+        ticks=track.advancing
+        if(lyricAttempted)return
+        lyricAttempted=true
+        lyricJob=scope.launch {
+            val results=mutableListOf<RichLyrics>()
+            val order=listOf(LyricsSource.BETTER,LyricsSource.PAXSENIX,LyricsSource.UNISON,LyricsSource.SIMPMUSIC,LyricsSource.QQ,LyricsSource.KUGOU)
+            // Same provider clients as the in-app player. Only run while a full widget requests lyrics.
+            try {
+                aggregator.lookup(query,LyricsSource.defaults,false) { _,result ->
+                    if(lyricKey==key && result!=null) {
+                        results+=result
+                        bestLyrics(results,order)?.let {
+                            cues=it.cues;credit=it.provider.label
+                            refresh(context,false)
+                        }
+                    }
+                }
+                if(lyricKey==key && cues.isEmpty()) {
+                    val fallback=lookupSyncedLyrics(query.title,query.artist,query.seconds)
+                    if(lyricKey==key){cues=fallback;credit=if(fallback.isNotEmpty())"LRCLIB" else ""}
+                }
+            } catch(e:CancellationException){throw e} catch(_:Exception){}
+            finally {
+                if(lyricKey==key){lyricJob=null;runCatching{refresh(context,false)}}
+            }
+        }
+    }
+    private fun lyricFrame(track:WidgetTrack):LyricFrame {
+        if(!track.hasTrack)return LyricFrame(current="Choose a song")
+        if(cues.isEmpty())return LyricFrame(current=if(lyricJob?.isActive==true)"Loading lyrics…" else "Lyrics unavailable")
+        val index=activeSungCue(cues,track.position)
+        val anchor=activePlaybackCue(cues,track.position)
+        return LyricFrame(cues.getOrNull(if(index>=0)index-1 else anchor)?.text.orEmpty().take(240),
+            cues.getOrNull(index)?.text.orEmpty().take(500),
+            cues.getOrNull(if(index>=0)index+1 else anchor+1)?.text.orEmpty().take(240),credit)
+    }
+
     private fun refresh(context:Context,force:Boolean):Job? {
         val manager=AppWidgetManager.getInstance(context)
-        val installed=targets.mapNotNull { target ->
-            manager.getAppWidgetIds(ComponentName(context,target.receiver)).takeIf{it.isNotEmpty()}?.let{target to it}
-        }
-        if(installed.isEmpty()) {
-            artworkJob?.cancel();artworkJob=null;artKey=null;art=null;lastRendered=null
+        val ids=manager.getAppWidgetIds(ComponentName(context,WideMusicWidget::class.java))
+        if(ids.isEmpty()) {
+            artworkJob?.cancel();artworkJob=null;artKey=null;art=null;rendered.clear();background=null;backgroundKey=null;cancelLyrics()
             return null
+        }
+        rendered.keys.retainAll(ids.toSet())
+        val prefs=context.getSharedPreferences("record_room",Context.MODE_PRIVATE)
+        val mini=MiniPlayerStyle.decode(prefs.getString("mini_player_style",null))
+        val player=PlayerLayout.decode(prefs.getString("player_layout",null))
+        val bg=BackgroundPreferences.decode(prefs.getString("background_preferences",null))
+        val choices=ids.associateWith { id ->
+            val options=manager.getAppWidgetOptions(id)
+            val mode=WidgetLyricsMode.resolve(options.getString(LYRICS_OPTION),player)
+            val minW=options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH,220).coerceAtLeast(1)
+            val minH=options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT,100).coerceAtLeast(1)
+            val maxW=options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH,minW).coerceAtLeast(minW)
+            val maxH=options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT,minH).coerceAtLeast(minH)
+            fun choice(w:Int,h:Int):Choice {
+                val p=widgetPresentation(w,h,mini,player)
+                return Choice(p,if(p.full)mode else WidgetLyricsMode.OFF,h>=280)
+            }
+            // Android supplies portrait/landscape bounds. Avoid selecting a tall layout
+            // from the landscape width paired with portrait height.
+            choice(minW,maxH) to choice(maxW,minH)
         }
         val snapshot=current(context)
         val key=snapshot.art to snapshot.scope
         val changed=artKey!=key
         if(changed) { artworkJob?.cancel();artworkJob=null;artKey=key;art=null;attemptedAt=0L }
-        if(force || changed || lastRendered!=snapshot) {
-            for((target,ids) in installed) {
-                if(force || changed || target.size==WidgetSize.LARGE || lastRendered?.copy(progress=snapshot.progress)!=snapshot)
-                    runCatching { manager.updateAppWidget(ids,views(context,target,snapshot,art)) }
+        updateLyrics(context,snapshot,choices.values.any{it.first.lyrics || it.second.lyrics})
+        val bgKey=bg to art
+        if(backgroundKey!=bgKey) {
+            backgroundKey=bgKey;background=widgetBackground(bg,art?.pigment)
+        }
+        val frame=lyricFrame(snapshot)
+        for((id,pair) in choices) {
+            val (portrait,landscape)=pair
+            val hasProgress=portrait.presentation.progress || landscape.presentation.progress
+            val hasLyrics=portrait.lyrics || landscape.lyrics
+            val renderKey=RenderKey(portrait,landscape,snapshot.title,snapshot.artist,snapshot.id,snapshot.scope,snapshot.playing,
+                if(hasProgress)snapshot.progress else 0,art,bg,if(hasLyrics)frame else LyricFrame())
+            if(force || rendered[id]!=renderKey) {
+                val ok=runCatching {
+                    val pv=views(context,id,portrait,snapshot,frame)
+                    val rv=if(portrait==landscape)pv else RemoteViews(views(context,id,landscape,snapshot,frame),pv)
+                    manager.updateAppWidget(id,rv)
+                }.isSuccess
+                if(ok)rendered[id]=renderKey
             }
-            lastRendered=snapshot
         }
         val uri=snapshot.art ?: return null
         if(art!=null || artworkJob?.isActive==true || (attemptedAt!=0L && SystemClock.elapsedRealtime()-attemptedAt<60_000))return artworkJob
         attemptedAt=SystemClock.elapsedRealtime()
         artworkJob=scope.launch {
-            val loaded=runCatching {
-                val image=CoverMemory.load(context,uri)?.asAndroidBitmap() ?: return@runCatching null
-                withContext(Dispatchers.Default){ makeWidgetArt(image) }
-            }.getOrNull()
+            val loaded=try {
+                val image=CoverMemory.load(context,uri)
+                if(image==null)null else withContext(Dispatchers.Default){makeWidgetArt(image)}
+            } catch(e:CancellationException){throw e} catch(_:Exception){null}
             if(artKey==key && loaded!=null && current(context).let{it.art to it.scope}==key) {
-                art=loaded
-                refresh(context,true)
+                art=loaded;refresh(context,true)
             }
         }
         return artworkJob
     }
-    private fun views(context:Context,target:Target,track:WidgetTrack,art:WidgetArt?):RemoteViews {
-        val rv=RemoteViews(context.packageName,target.layout)
+    private fun views(context:Context,id:Int,choice:Choice,track:WidgetTrack,frame:LyricFrame):RemoteViews {
+        val p=choice.presentation
+        val layout=when(p) {
+            WidgetPresentation.TINY->R.layout.widget_tiny
+            WidgetPresentation.SQUARE->R.layout.widget_small
+            WidgetPresentation.COMPACT->R.layout.widget_compact
+            WidgetPresentation.CAPSULE->R.layout.widget_wide
+            WidgetPresentation.ARTWORK->R.layout.widget_artwork
+            WidgetPresentation.IMMERSIVE->R.layout.widget_immersive
+            else->R.layout.widget_full
+        }
+        val rv=RemoteViews(context.packageName,layout)
         val open=PendingIntent.getActivity(context,710,Intent(context,MainActivity::class.java).setAction(WidgetActionReceiver.OPEN)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        fun button(id:Int,action:String,request:Int) {
-            rv.setOnClickPendingIntent(id,if(track.hasTrack)PendingIntent.getBroadcast(context,request,
+        fun button(viewId:Int,action:String,request:Int) {
+            rv.setOnClickPendingIntent(viewId,if(track.hasTrack)PendingIntent.getBroadcast(context,request,
                 Intent(context,WidgetActionReceiver::class.java).setAction(action),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT) else open)
         }
         rv.setTextViewText(R.id.widget_title,track.title)
-        if(target.size!=WidgetSize.SMALL)rv.setTextViewText(R.id.widget_artist,track.artist)
-        if(art!=null) {
-            rv.setImageViewBitmap(R.id.widget_art,art.cover)
-            rv.setImageViewBitmap(R.id.widget_background,if(target.size==WidgetSize.WIDE)art.wide else art.square)
-            rv.setInt(R.id.widget_play,"setColorFilter",art.accent)
-        } else {
-            rv.setImageViewResource(R.id.widget_art,R.drawable.widget_note)
-            rv.setImageViewResource(R.id.widget_background,0)
-            rv.setInt(R.id.widget_play,"setColorFilter",Color.WHITE)
+        if(p.artist)rv.setTextViewText(R.id.widget_artist,track.artist)
+        background?.let{rv.setImageViewBitmap(R.id.widget_background,it)}
+        if(p.artwork) {
+            val cover=if(p==WidgetPresentation.VINYL)art?.vinyl else art?.cover
+            if(cover!=null)rv.setImageViewBitmap(R.id.widget_art,cover) else rv.setImageViewResource(R.id.widget_art,R.drawable.widget_note)
+            rv.setOnClickPendingIntent(R.id.widget_art,open)
+        }
+        if(p==WidgetPresentation.IMMERSIVE) {
+            art?.cover?.let{rv.setImageViewBitmap(R.id.widget_thumbnail,it)}
+            rv.setOnClickPendingIntent(R.id.widget_thumbnail,open)
         }
         rv.setImageViewResource(R.id.widget_play,if(track.playing)R.drawable.widget_pause else R.drawable.widget_play)
+        rv.setInt(R.id.widget_play,"setColorFilter",art?.accent ?: Color.WHITE)
         rv.setContentDescription(R.id.widget_play,if(track.playing)"Pause" else "Play")
         rv.setOnClickPendingIntent(R.id.widget_root,open)
-        rv.setOnClickPendingIntent(R.id.widget_art,open)
         rv.setOnClickPendingIntent(R.id.widget_title,open)
         button(R.id.widget_play,WidgetActionReceiver.TOGGLE,711)
-        if(target.size!=WidgetSize.SMALL) {
-            button(R.id.widget_previous,WidgetActionReceiver.PREVIOUS,712)
-            button(R.id.widget_next,WidgetActionReceiver.NEXT,713)
+        if(p.transport)button(R.id.widget_previous,WidgetActionReceiver.PREVIOUS,712)
+        if(p.transport || p==WidgetPresentation.CAPSULE)button(R.id.widget_next,WidgetActionReceiver.NEXT,713)
+        if(p.progress) {
+            rv.setProgressBar(R.id.widget_progress,100,track.progress,false)
+            rv.setOnClickPendingIntent(R.id.widget_progress,open)
         }
-        if(target.size==WidgetSize.LARGE)rv.setProgressBar(R.id.widget_progress,100,track.progress,false)
+        if(p.full) {
+            rv.setViewVisibility(R.id.widget_art,if(choice.lyrics)View.GONE else View.VISIBLE)
+            rv.setViewVisibility(R.id.widget_lyrics_body,if(choice.lyrics)View.VISIBLE else View.GONE)
+            val full=choice.mode==WidgetLyricsMode.FULL
+            rv.setViewVisibility(R.id.widget_past,if(full && choice.spacious && frame.past.isNotBlank())View.VISIBLE else View.GONE)
+            rv.setViewVisibility(R.id.widget_upcoming,if(full && frame.next.isNotBlank())View.VISIBLE else View.GONE)
+            rv.setViewVisibility(R.id.widget_credit,if(choice.spacious && frame.credit.isNotBlank())View.VISIBLE else View.GONE)
+            rv.setTextViewText(R.id.widget_past,frame.past)
+            rv.setTextViewText(R.id.widget_current,frame.current)
+            rv.setTextViewText(R.id.widget_upcoming,frame.next)
+            rv.setTextViewText(R.id.widget_credit,frame.credit)
+            rv.setTextViewTextSize(R.id.widget_current,android.util.TypedValue.COMPLEX_UNIT_SP,
+                if(choice.spacious)22f else 18f)
+            rv.setInt(R.id.widget_lyrics_toggle,"setColorFilter",if(choice.lyrics)art?.accent ?: 0xffd8d8ec.toInt() else Color.WHITE)
+            rv.setContentDescription(R.id.widget_lyrics_toggle,when(choice.mode){
+                WidgetLyricsMode.OFF->"Show lyrics"
+                WidgetLyricsMode.FOCUS->"Expand lyrics"
+                WidgetLyricsMode.FULL->"Hide lyrics"
+            })
+            val intent=Intent(context,WidgetActionReceiver::class.java).setAction(WidgetActionReceiver.LYRICS)
+                .setData(android.net.Uri.parse("vesper-widget://lyrics/$id")).putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID,id)
+            rv.setOnClickPendingIntent(R.id.widget_lyrics_toggle,PendingIntent.getBroadcast(context,id,intent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+        }
         return rv
     }
 }
 
-private data class WidgetArt(val cover:Bitmap,val square:Bitmap,val wide:Bitmap,val accent:Int)
-private fun makeWidgetArt(source:Bitmap):WidgetArt {
+private data class WidgetArt(val cover:Bitmap,val vinyl:Bitmap,val pigment:FluidPigment,val accent:Int)
+private fun makeWidgetArt(image:androidx.compose.ui.graphics.ImageBitmap):WidgetArt {
+    val source=image.asAndroidBitmap()
     val side=minOf(source.width,source.height)
     val cropped=Bitmap.createBitmap(source,(source.width-side)/2,(source.height-side)/2,side,side)
-    val small=Bitmap.createScaledBitmap(cropped,192,192,true)
-    val cover=Bitmap.createBitmap(192,192,Bitmap.Config.ARGB_8888)
+    val small=Bitmap.createScaledBitmap(cropped,160,160,true)
+    val cover=Bitmap.createBitmap(160,160,Bitmap.Config.ARGB_8888)
     val paint=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     paint.shader=BitmapShader(small,Shader.TileMode.CLAMP,Shader.TileMode.CLAMP)
-    Canvas(cover).drawRoundRect(0f,0f,192f,192f,18f,18f,paint)
-    val palette=Palette.from(small).maximumColorCount(8).generate()
-    val hue=palette.getVibrantColor(palette.getDominantColor(0xff71657d.toInt()))
-    val dark=ColorUtils.blendARGB(hue,0xff141118.toInt(),.72f)
-    val accent=ColorUtils.blendARGB(hue,Color.WHITE,.66f)
-    fun bg(w:Int,h:Int):Bitmap {
-        val bitmap=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)
-        val p=Paint(Paint.ANTI_ALIAS_FLAG).apply { shader=LinearGradient(0f,0f,w*.6f,h.toFloat(),
-            intArrayOf(dark,ColorUtils.blendARGB(dark,Color.BLACK,.37f),0xff151219.toInt()),null,Shader.TileMode.CLAMP) }
-        val c=Canvas(bitmap);val radius=minOf(w,h)*.10f
-        c.drawRoundRect(0f,0f,w.toFloat(),h.toFloat(),radius,radius,p)
-        p.shader=null;p.color=0x40ffffff;p.style=Paint.Style.STROKE;p.strokeWidth=1f
-        c.drawRoundRect(1f,1f,w-1f,h-1f,radius,radius,p)
-        return bitmap
+    Canvas(cover).drawRoundRect(0f,0f,160f,160f,16f,16f,paint)
+    val vinyl=Bitmap.createBitmap(192,192,Bitmap.Config.ARGB_8888)
+    val c=Canvas(vinyl)
+    paint.shader=null;paint.color=0xff19171c.toInt();c.drawCircle(96f,96f,94f,paint)
+    paint.style=Paint.Style.STROKE;paint.strokeWidth=.8f
+    for(radius in 46..92 step 4){paint.color=0xff3e3a40.toInt();c.drawCircle(96f,96f,radius.toFloat(),paint)}
+    paint.style=Paint.Style.FILL
+    c.save();val path=Path().apply{addCircle(96f,96f,42f,Path.Direction.CW)};c.clipPath(path)
+    c.drawBitmap(small,null,RectF(54f,54f,138f,138f),paint);c.restore()
+    paint.color=0xff17161a.toInt();c.drawCircle(96f,96f,4f,paint)
+    val pigment=extractFluidPigment(image)
+    return WidgetArt(cover,vinyl,pigment,artworkAccent(pigment).toArgb())
+}
+
+/** RemoteViews cannot host the fluid simulation. Static modes use exactly the
+ * app's readable colors and angle; liquid modes use a still artwork palette. */
+private fun widgetBackground(prefs:BackgroundPreferences,pigment:FluidPigment?):Bitmap {
+    val colors=if(!prefs.mode.fluid)staticBackgroundColors(prefs,pigment).map{it.toArgb()}
+    else (pigment?.colors?.take(4) ?: listOf(0xff393044.toInt(),0xff242238.toInt()))
+        .map{readableBackground(if(prefs.mode==BackgroundMode.DARK_LIQUID)darkLiquidColor(it) else it).toArgb()}+0xff151219.toInt()
+    val size=128
+    val b=Bitmap.createBitmap(size,size,Bitmap.Config.ARGB_8888)
+    val paint=Paint(Paint.ANTI_ALIAS_FLAG)
+    if(colors.size<=1)paint.color=colors.firstOrNull() ?: 0xff151219.toInt()
+    else {
+        val radians=prefs.angle*PI/180
+        val dx=cos(radians).toFloat();val dy=sin(radians).toFloat()
+        val extent=(abs(dx)+abs(dy))*size/2
+        paint.shader=LinearGradient(size/2f-dx*extent,size/2f-dy*extent,size/2f+dx*extent,size/2f+dy*extent,
+            colors.toIntArray(),null,Shader.TileMode.CLAMP)
     }
-    return WidgetArt(cover,bg(240,240),bg(320,132),accent)
+    Canvas(b).drawRect(0f,0f,size.toFloat(),size.toFloat(),paint)
+    return b
 }

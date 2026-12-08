@@ -150,7 +150,8 @@ internal fun MiniPlayer(m:RoomModel,r:Record,backdropBlurred:Boolean,onBounds:(R
         MiniPlayerSurface(style,r.forQueueTrack(t),t.title,t.artist ?: t.queueOrigin(r).artist,
             m.playing || m.buffering, (m.position.toFloat()/m.duration.coerceAtLeast(1L)).coerceIn(0f,1f),
             backdropBlurred=backdropBlurred,onBounds=onBounds,onOpen=m::showPlayer,
-            onToggle=m::toggle,onPrevious=m::previous,onNext=m::next)
+            onToggle=m::toggle,onPrevious=m::previous,onNext=m::next,
+            trackId=t.id,onSeek=if(m.duration>0)m::seek else null)
     }
 }
 
@@ -159,7 +160,8 @@ internal fun MiniPlayer(m:RoomModel,r:Record,backdropBlurred:Boolean,onBounds:(R
 internal fun MiniPlayerSurface(style:MiniPlayerStyle,record:Record?,title:String,artist:String,
     playing:Boolean,progress:Float,modifier:Modifier=Modifier,backdropBlurred:Boolean=false,
     onBounds:((Rect)->Unit)?=null,onOpen:(()->Unit)?=null,onToggle:(()->Unit)?=null,
-    onPrevious:(()->Unit)?=null,onNext:(()->Unit)?=null) {
+    onPrevious:(()->Unit)?=null,onNext:(()->Unit)?=null,
+    trackId:String?=null,onSeek:((Float)->Unit)?=null) {
     val expanded=style==MiniPlayerStyle.ARTWORK
     val compact=style==MiniPlayerStyle.COMPACT
     val artworkSize=if(expanded)88 else if(compact)36 else 44
@@ -184,8 +186,7 @@ internal fun MiniPlayerSurface(style:MiniPlayerStyle,record:Record?,title:String
         val playIcon=if(playing)RecordIcons.Pause else RecordIcons.Play
         val playLabel=if(playing)"Pause" else "Play"
         if(expanded) {
-            // Explicit line heights and vertical padding keep the contents inside
-            // the fixed-height card, rather than allowing the progress strip to clip.
+            // Reserve space for the glass lens to expand without overlapping the transport buttons.
             Column(Modifier.weight(1f).fillMaxHeight().padding(start=16.dp,top=12.dp,bottom=12.dp),
                 verticalArrangement=Arrangement.SpaceBetween) {
                 Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(3.dp)) {
@@ -193,13 +194,18 @@ internal fun MiniPlayerSurface(style:MiniPlayerStyle,record:Record?,title:String
                         maxLines=1,overflow=TextOverflow.Ellipsis)
                     Text(artist,color=Muted,fontSize=12.sp,lineHeight=15.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
                 }
-                val smooth by animateFloatAsState(progress.coerceIn(0f,1f),tween(180,easing=LinearEasing),label="mini progress")
-                Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
-                    .background(Ink.copy(alpha=.17f)).semantics {
-                        contentDescription="Playback progress"
-                        progressBarRangeInfo=ProgressBarRangeInfo(progress.coerceIn(0f,1f),0f..1f)
-                    }) {
-                    Box(Modifier.fillMaxWidth(smooth.coerceIn(0f,1f)).fillMaxHeight().background(accent,RoundedCornerShape(2.dp)))
+                key(trackId) {
+                    val smooth by animateFloatAsState(progress.coerceIn(0f,1f),tween(180,easing=LinearEasing),label="mini progress")
+                    var dragging by remember { mutableStateOf(false) }
+                    var draft by remember { mutableFloatStateOf(0f) }
+                    val commit by rememberUpdatedState(onSeek)
+                    LiquidGlassSeekBar(value=if(dragging)draft else smooth,
+                        onValueChange={dragging=true;draft=it},
+                        onValueChangeFinished={
+                            if(dragging)commit?.invoke(draft)
+                            dragging=false
+                        },enabled=onSeek!=null,compact=true,preview=onOpen==null,
+                        modifier=Modifier.fillMaxWidth())
                 }
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly,
                     verticalAlignment=Alignment.CenterVertically) {
