@@ -14,6 +14,8 @@ import `in`.nishantapps.vesper.data.catalog.YouTubeWatchEndpoint
 import `in`.nishantapps.vesper.ui.player.orderedPlaybackCues
 import `in`.nishantapps.vesper.ui.navigation.MiniPlayerStyle
 import `in`.nishantapps.vesper.ui.player.PlayerLayout
+import `in`.nishantapps.vesper.ui.player.LyricsAppearance
+import `in`.nishantapps.vesper.ui.player.LyricAlignment
 import `in`.nishantapps.vesper.ui.player.activePlaybackCue
 import `in`.nishantapps.vesper.ui.player.activeSungCue
 import `in`.nishantapps.vesper.ui.theme.*
@@ -157,14 +159,14 @@ internal object WidgetUpdates {
     }
     private data class RenderKey(val portrait:Choice,val landscape:Choice,val title:String,val artist:String,
         val id:String?,val account:String?,val playing:Boolean,val progress:Int,val art:WidgetArt?,
-        val preferences:BackgroundPreferences,val lyric:LyricFrame)
+        val preferences:BackgroundPreferences,val lyric:LyricFrame,val appearance:LyricsAppearance?)
     private data class LyricFrame(val past:String="",val current:String="",val next:String="",val credit:String="")
 
     fun initialize(context:Context) {
         if(prefsListener!=null)return
         val app=context.applicationContext
         val listener=SharedPreferences.OnSharedPreferenceChangeListener { _,key ->
-            if(key==null || key in setOf("player_layout","mini_player_style","background_preferences","connected","revision"))
+            if(key==null || key in setOf("player_layout","mini_player_style","background_preferences","lyrics_appearance","connected","revision"))
                 scope.launch{runCatching{refresh(app,true)}}
         }
         prefsListener=listener
@@ -323,6 +325,7 @@ internal object WidgetUpdates {
         val mini=MiniPlayerStyle.decode(prefs.getString("mini_player_style",null))
         val player=PlayerLayout.decode(prefs.getString("player_layout",null))
         val bg=BackgroundPreferences.decode(prefs.getString("background_preferences",null))
+        val appearance=LyricsAppearance.decode(prefs.getString("lyrics_appearance",null))
         val choices=ids.associateWith { id ->
             val options=manager.getAppWidgetOptions(id)
             val mode=WidgetLyricsMode.resolve(options.getString(LYRICS_OPTION),player)
@@ -353,11 +356,11 @@ internal object WidgetUpdates {
             val hasProgress=portrait.presentation.progress || landscape.presentation.progress
             val hasLyrics=portrait.lyrics || landscape.lyrics
             val renderKey=RenderKey(portrait,landscape,snapshot.title,snapshot.artist,snapshot.id,snapshot.scope,snapshot.playing,
-                if(hasProgress)snapshot.progress else 0,art,bg,if(hasLyrics)frame else LyricFrame())
+                if(hasProgress)snapshot.progress else 0,art,bg,if(hasLyrics)frame else LyricFrame(),appearance.takeIf{hasLyrics})
             if(force || rendered[id]!=renderKey) {
                 val ok=runCatching {
-                    val pv=views(context,id,portrait,snapshot,frame)
-                    val rv=if(portrait==landscape)pv else RemoteViews(views(context,id,landscape,snapshot,frame),pv)
+                    val pv=views(context,id,portrait,snapshot,frame,appearance)
+                    val rv=if(portrait==landscape)pv else RemoteViews(views(context,id,landscape,snapshot,frame,appearance),pv)
                     manager.updateAppWidget(id,rv)
                 }.isSuccess
                 if(ok)rendered[id]=renderKey
@@ -377,7 +380,7 @@ internal object WidgetUpdates {
         }
         return artworkJob
     }
-    private fun views(context:Context,id:Int,choice:Choice,track:WidgetTrack,frame:LyricFrame):RemoteViews {
+    private fun views(context:Context,id:Int,choice:Choice,track:WidgetTrack,frame:LyricFrame,appearance:LyricsAppearance):RemoteViews {
         val p=choice.presentation
         val layout=when(p) {
             WidgetPresentation.TINY->R.layout.widget_tiny
@@ -428,16 +431,37 @@ internal object WidgetUpdates {
             rv.setViewVisibility(R.id.widget_past,if(full && choice.spacious && frame.past.isNotBlank())View.VISIBLE else View.GONE)
             rv.setViewVisibility(R.id.widget_upcoming,if(full && frame.next.isNotBlank())View.VISIBLE else View.GONE)
             rv.setViewVisibility(R.id.widget_credit,if(choice.spacious && frame.credit.isNotBlank())View.VISIBLE else View.GONE)
-            rv.setTextViewText(R.id.widget_past,frame.past)
-            rv.setTextViewText(R.id.widget_current,frame.current)
+            val alignment=when(appearance.alignment) {
+                LyricAlignment.START->android.text.Layout.Alignment.ALIGN_NORMAL
+                LyricAlignment.END->android.text.Layout.Alignment.ALIGN_OPPOSITE
+                else->android.text.Layout.Alignment.ALIGN_CENTER
+            }
+            // Standard parcelable spans survive the RemoteViews process boundary.
+            fun styled(value:String):CharSequence=android.text.SpannableString(value).apply {
+                if(isNotEmpty()) {
+                    setSpan(android.text.style.TypefaceSpan(appearance.font.androidFamily),0,length,
+                        android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    setSpan(android.text.style.AlignmentSpan.Standard(alignment),0,length,
+                        android.text.Spanned.SPAN_PARAGRAPH)
+                }
+            }
+            val accent=art?.accent ?: 0xffd8d8ec.toInt()
+            val highlight=appearance.highlight.color(androidx.compose.ui.graphics.Color(0xfffcf7f3),
+                androidx.compose.ui.graphics.Color(accent)).toArgb()
+            rv.setTextColor(R.id.widget_current,highlight)
+            rv.setTextViewText(R.id.widget_past,styled(frame.past))
+            rv.setTextViewText(R.id.widget_current,styled(frame.current))
             val retry=track.hasTrack && cues.isEmpty() && lyricJob?.isActive!=true
             rv.setOnClickPendingIntent(R.id.widget_current,if(retry)PendingIntent.getBroadcast(context,714,
                 Intent(context,WidgetActionReceiver::class.java).setAction(WidgetActionReceiver.RETRY_LYRICS),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT) else open)
-            rv.setTextViewText(R.id.widget_upcoming,frame.next)
+            rv.setTextViewText(R.id.widget_upcoming,styled(frame.next))
             rv.setTextViewText(R.id.widget_credit,frame.credit)
             rv.setTextViewTextSize(R.id.widget_current,android.util.TypedValue.COMPLEX_UNIT_SP,
-                if(choice.spacious)22f else 18f)
+                (appearance.size*(if(choice.spacious).76f else .62f)).coerceIn(14f,if(choice.spacious)30f else 24f))
+            for(view in listOf(R.id.widget_past,R.id.widget_upcoming))
+                rv.setTextViewTextSize(view,android.util.TypedValue.COMPLEX_UNIT_SP,
+                    (appearance.size*.414f).coerceIn(10f,16f))
             rv.setInt(R.id.widget_lyrics_toggle,"setColorFilter",if(choice.lyrics)art?.accent ?: 0xffd8d8ec.toInt() else Color.WHITE)
             rv.setContentDescription(R.id.widget_lyrics_toggle,when(choice.mode){
                 WidgetLyricsMode.OFF->"Show lyrics"

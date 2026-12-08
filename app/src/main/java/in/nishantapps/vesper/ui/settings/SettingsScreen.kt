@@ -4,6 +4,7 @@ import `in`.nishantapps.vesper.BuildConfig
 import `in`.nishantapps.vesper.core.model.*
 import `in`.nishantapps.vesper.core.state.*
 import `in`.nishantapps.vesper.ui.components.*
+import `in`.nishantapps.vesper.ui.player.PlayerGesture
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -22,7 +23,7 @@ import androidx.compose.ui.unit.sp
 @Composable
 internal fun SettingsScreen(
     m:RoomModel, scroll:ScrollState, topClearance:Dp,bottomClearance:Dp,
-    account:()->Unit,customize:()->Unit,playback:()->Unit,about:()->Unit,resetHome:()->Unit,background:()->Unit,openInsights:()->Unit,playerAppearance:()->Unit,miniAppearance:()->Unit
+    account:()->Unit,customize:()->Unit,playback:()->Unit,about:()->Unit,resetHome:()->Unit,background:()->Unit,openInsights:()->Unit,playerAppearance:()->Unit,miniAppearance:()->Unit,lyricsAppearance:()->Unit
 ) {
     val options=m.homePreferences
     Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal=20.dp)
@@ -81,12 +82,22 @@ internal fun SettingsScreen(
             SettingsDivider()
             SettingsLink("Mini-player style",m.miniPlayerStyle.label,miniAppearance)
             SettingsDivider()
+            SettingsLink("Lyrics appearance","Font, size, alignment, blur and highlight",lyricsAppearance)
+            SettingsDivider()
             SettingsLink("Background",m.backgroundPreferences.mode.label,background)
             SettingsDivider()
             SettingsToggle("Motion-reactive fluid","Respond to the movement of your phone",m.motionBackground,m::updateMotionBackground)
             SettingsDivider()
             SettingsToggle("Auto-hide navigation","Hide the navigation after 5 seconds of inactivity while playing",
                 m.hideIdleNavigation,m::updateHideIdleNavigation)
+        }
+        SettingsGroup("Player gestures") {
+            PlayerGesture.entries.forEachIndexed { i,gesture ->
+                if(i>0)SettingsDivider()
+                SettingsToggle(gesture.label,gesture.detail,m.playerGestures.enabled(gesture)) {
+                    m.updatePlayerGesture(gesture,it)
+                }
+            }
         }
         SettingsGroup("Playback") {
             SettingsLink("Playback settings","Quality, equalizer, stereo balance and playback controls",playback)

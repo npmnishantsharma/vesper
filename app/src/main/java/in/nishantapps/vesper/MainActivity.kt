@@ -335,6 +335,8 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
         headerLens || navLens || miniLens || editLens || modalLens || dragRect != null,
         miniCornerRadius=m.miniPlayerStyle.radius.dp
     )
+    SharedTransitionLayout(Modifier.fillMaxSize()) {
+    val playerShared=this
     Box(Modifier.fillMaxSize().background(Night)
         .onPreviewKeyEvent { activityTick++; navIdle = false; false }
         .pointerInput(Unit) {
@@ -361,6 +363,13 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
             AnimatedContent(targetState=m.screen,modifier=Modifier.fillMaxSize(),transitionSpec={
                 if (initialState==Screen.LOADING && targetState==Screen.ALBUM) {
                     fadeIn(tween(630)) togetherWith fadeOut(tween(420,delayMillis=80))
+                } else if(initialState==Screen.PLAYER) {
+                    fadeIn(tween(380,delayMillis=30)) togetherWith
+                        (slideOutVertically(tween(420,easing=FastOutSlowInEasing)){(it*.62f).toInt()}+
+                            fadeOut(tween(300))+scaleOut(tween(420),targetScale=.88f))
+                } else if(targetState==Screen.PLAYER) {
+                    (slideInVertically(tween(420,easing=FastOutSlowInEasing)){(it*.42f).toInt()}+
+                        fadeIn(tween(320))+scaleIn(tween(420),initialScale=.94f)) togetherWith fadeOut(tween(300))
                 } else {
                     (fadeIn(tween(300,delayMillis=35))+scaleIn(tween(340),initialScale=.985f)) togetherWith
                         (fadeOut(tween(220))+scaleOut(tween(250),targetScale=1.014f))
@@ -396,12 +405,29 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                                     if(r?.isNativePlaylist==true)NativePlaylistScreen(m,r,{sheet=it},if(miniRecord!=null)m.miniPlayerStyle.albumClearance.dp else 0.dp,playlistSort)
                                     else AlbumScreen(m,chooseCover,{ sheet=it },if(miniRecord != null) m.miniPlayerStyle.albumClearance.dp else 0.dp)
                                 }
-                                Screen.PLAYER -> PlayerScreen(m,chooseCover,{sheet=it})
+                                Screen.PLAYER -> {
+                                    val visibility=this@AnimatedContent
+                                    val handoff=with(playerShared) {
+                                        Modifier.sharedBounds(rememberSharedContentState("now-playing-artwork"),
+                                            animatedVisibilityScope=visibility,
+                                            boundsTransform={_,_->tween(460,easing=FastOutSlowInEasing)},
+                                            resizeMode=SharedTransitionScope.ResizeMode.ScaleToBounds(),
+                                            enter=fadeIn(tween(260)),exit=fadeOut(tween(260)))
+                                    }
+                                    val metadata=with(playerShared) {
+                                        Modifier.sharedBounds(rememberSharedContentState("now-playing-metadata"),
+                                            animatedVisibilityScope=visibility,
+                                            boundsTransform={_,_->tween(460,easing=FastOutSlowInEasing)},
+                                            resizeMode=SharedTransitionScope.ResizeMode.ScaleToBounds(),
+                                            enter=fadeIn(tween(220)),exit=fadeOut(tween(220)))
+                                    }
+                                    PlayerScreen(m,chooseCover,{sheet=it},artHandoff=handoff,metadataHandoff=metadata)
+                                }
                                 Screen.SETTINGS -> SettingsScreen(m,settingsScroll,topClearance,chromeClearance,
                                     account={sheet="YouTube Music account"},
                                     customize={m.navigate(Screen.HOME);homeEditing=true},
                                     playback={sheet="Playback settings"},about={sheet="About"},resetHome={confirmHomeReset=true},
-                                    background={sheet="Background"},openInsights={sheet="Insights"},playerAppearance={sheet="Player layout"},miniAppearance={sheet="Mini-player style"})
+                                    background={sheet="Background"},openInsights={sheet="Insights"},playerAppearance={sheet="Player layout"},miniAppearance={sheet="Mini-player style"},lyricsAppearance={sheet="Lyrics appearance"})
                             }
                         }
                     }
@@ -445,7 +471,23 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                     enter=slideInVertically(tween(320,easing=FastOutSlowInEasing)){it}+expandVertically(tween(300),expandFrom=Alignment.Top,clip=false)+fadeIn(tween(220)),
                     exit=slideOutVertically(tween(300,easing=FastOutSlowInEasing)){it}+shrinkVertically(tween(300),shrinkTowards=Alignment.Top,clip=false)+fadeOut(tween(200))) {
                     Box(Modifier.fillMaxWidth().padding(bottom=miniBottom)) {
-                        miniRecord?.let{ MiniPlayer(m,it,backdropBlurred=lensEffect != null && miniBounds != null) { miniBounds = it } }
+                        val visibility=this@AnimatedVisibility
+                        val handoff=with(playerShared) {
+                            Modifier.sharedBounds(rememberSharedContentState("now-playing-artwork"),
+                                animatedVisibilityScope=visibility,
+                                boundsTransform={_,_->tween(460,easing=FastOutSlowInEasing)},
+                                resizeMode=SharedTransitionScope.ResizeMode.ScaleToBounds(),
+                                enter=fadeIn(tween(260)),exit=fadeOut(tween(260)))
+                        }
+                        val metadata=with(playerShared) {
+                            Modifier.sharedBounds(rememberSharedContentState("now-playing-metadata"),
+                                animatedVisibilityScope=visibility,
+                                boundsTransform={_,_->tween(460,easing=FastOutSlowInEasing)},
+                                resizeMode=SharedTransitionScope.ResizeMode.ScaleToBounds(),
+                                enter=fadeIn(tween(220)),exit=fadeOut(tween(220)))
+                        }
+                        miniRecord?.let{ MiniPlayer(m,it,backdropBlurred=lensEffect != null && miniBounds != null,
+                            artHandoff=handoff,metadataHandoff=metadata) { miniBounds = it } }
                     }
                 }
                 AnimatedVisibility(navVisibility,
@@ -613,6 +655,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                     })
                 "sheet:Player layout" -> PlayerLayoutOptions(m) {sheet=null}
                 "sheet:Mini-player style" -> MiniPlayerStyleOptions(m) {sheet=null}
+                "sheet:Lyrics appearance" -> LyricsAppearanceOptions(m) {sheet=null}
                 "sheet:Background" -> Box(Modifier.fillMaxWidth()) {
                     BackgroundSettings(m.backgroundPreferences,prepared?.pigment,
                         onApply={m.updateBackgroundPreferences(it);sheet=null})
@@ -655,6 +698,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                             Text(r?.title.orEmpty(),color=Ink,maxLines=1,overflow=TextOverflow.Ellipsis)
                             TextButton(onClick={sheet="Playback settings"}) { Text("Playback settings") }
                             TextButton(onClick={sheet="Player layout"}) { Text("Player layout") }
+                            TextButton(onClick={sheet="Lyrics appearance"}) { Text("Lyrics appearance") }
                             if(r?.remoteKind!=null) {
                                 TextButton(onClick={sheet="YouTube Music account"}) { Text("YouTube Music account") }
                                 if(m.remoteRelatedRecords.isNotEmpty()) TextButton(onClick={sheet="Related music"}) { Text("Related music") }
@@ -704,4 +748,5 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
         BackHandler(modalLens) { dismissPopup(returnToParent=true) }
 
     }
+}
 }

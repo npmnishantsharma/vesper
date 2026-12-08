@@ -4,6 +4,7 @@ import `in`.nishantapps.vesper.R
 import `in`.nishantapps.vesper.core.model.*
 import `in`.nishantapps.vesper.core.state.*
 import `in`.nishantapps.vesper.ui.components.*
+import `in`.nishantapps.vesper.ui.player.*
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -143,15 +144,25 @@ internal fun NavBar(m:RoomModel,route:Screen,modifier:Modifier=Modifier,backdrop
     }
 }
 @Composable
-internal fun MiniPlayer(m:RoomModel,r:Record,backdropBlurred:Boolean,onBounds:(Rect)->Unit) {
+internal fun MiniPlayer(m:RoomModel,r:Record,backdropBlurred:Boolean,artHandoff:Modifier=Modifier,metadataHandoff:Modifier=Modifier,onBounds:(Rect)->Unit) {
     val t=r.tracks.getOrNull(m.trackIndex) ?: return
     val style=m.miniPlayerStyle
     Box(Modifier.fillMaxWidth().padding(horizontal=style.margin.dp)) {
-        MiniPlayerSurface(style,r.forQueueTrack(t),t.title,t.artist ?: t.queueOrigin(r).artist,
-            m.playing || m.buffering, (m.position.toFloat()/m.duration.coerceAtLeast(1L)).coerceIn(0f,1f),
-            backdropBlurred=backdropBlurred,onBounds=onBounds,onOpen=m::showPlayer,
-            onToggle=m::toggle,onPrevious=m::previous,onNext=m::next,
-            trackId=t.id,onSeek=if(m.duration>0)m::seek else null)
+        SwipeableMiniPlayer(t.id,m.playerGestures,{gesture ->
+            when(gesture) {
+                PlayerGesture.MINI_NEXT->m.next()
+                PlayerGesture.MINI_PREVIOUS->m.previousSong()
+                PlayerGesture.DISMISS->m.dismissPlayback()
+                PlayerGesture.EXPAND->m.showPlayer()
+                else->Unit
+            }
+        },onBounds) { motion,seekBounds ->
+            MiniPlayerSurface(style,r.forQueueTrack(t),t.title,t.artist ?: t.queueOrigin(r).artist,
+                m.playing || m.buffering, (m.position.toFloat()/m.duration.coerceAtLeast(1L)).coerceIn(0f,1f),
+                modifier=motion,backdropBlurred=backdropBlurred,onOpen=m::showPlayer,
+                onToggle=m::toggle,onPrevious=m::previous,onNext=m::next,
+                trackId=t.id,onSeek=if(m.duration>0)m::seek else null,onSeekBounds=seekBounds,artHandoff=artHandoff,metadataHandoff=metadataHandoff)
+        }
     }
 }
 
@@ -161,7 +172,7 @@ internal fun MiniPlayerSurface(style:MiniPlayerStyle,record:Record?,title:String
     playing:Boolean,progress:Float,modifier:Modifier=Modifier,backdropBlurred:Boolean=false,
     onBounds:((Rect)->Unit)?=null,onOpen:(()->Unit)?=null,onToggle:(()->Unit)?=null,
     onPrevious:(()->Unit)?=null,onNext:(()->Unit)?=null,
-    trackId:String?=null,onSeek:((Float)->Unit)?=null) {
+    trackId:String?=null,onSeek:((Float)->Unit)?=null,onSeekBounds:((Rect)->Unit)?=null,artHandoff:Modifier=Modifier,metadataHandoff:Modifier=Modifier) {
     val expanded=style==MiniPlayerStyle.ARTWORK
     val compact=style==MiniPlayerStyle.COMPACT
     val artworkSize=if(expanded)88 else if(compact)36 else 44
@@ -177,7 +188,7 @@ internal fun MiniPlayerSurface(style:MiniPlayerStyle,record:Record?,title:String
         .then(if(onOpen!=null)Modifier.clickable(role=Role.Button,onClick=onOpen)
             .semantics{contentDescription="Open now playing"} else Modifier)
         .padding(horizontal=if(expanded)14.dp else 10.dp),verticalAlignment=Alignment.CenterVertically) {
-        val artworkModifier=Modifier.size(artworkSize.dp).clip(RoundedCornerShape(if(expanded)16.dp else if(compact)10.dp else 12.dp))
+        val artworkModifier=Modifier.size(artworkSize.dp).then(artHandoff).clip(RoundedCornerShape(if(expanded)16.dp else if(compact)10.dp else 12.dp))
         if(record!=null)Cover(record,artworkModifier)
         else Box(artworkModifier.background(Brush.linearGradient(listOf(accent.copy(alpha=.7f),Night))),
             contentAlignment=Alignment.Center) {
@@ -189,7 +200,7 @@ internal fun MiniPlayerSurface(style:MiniPlayerStyle,record:Record?,title:String
             // Reserve space for the glass lens to expand without overlapping the transport buttons.
             Column(Modifier.weight(1f).fillMaxHeight().padding(start=16.dp,top=12.dp,bottom=12.dp),
                 verticalArrangement=Arrangement.SpaceBetween) {
-                Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(3.dp)) {
+                Column(Modifier.fillMaxWidth().then(metadataHandoff),verticalArrangement=Arrangement.spacedBy(3.dp)) {
                     Text(title,color=Ink,fontSize=15.sp,lineHeight=19.sp,fontWeight=FontWeight.SemiBold,
                         maxLines=1,overflow=TextOverflow.Ellipsis)
                     Text(artist,color=Muted,fontSize=12.sp,lineHeight=15.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
@@ -205,7 +216,9 @@ internal fun MiniPlayerSurface(style:MiniPlayerStyle,record:Record?,title:String
                             if(dragging)commit?.invoke(draft)
                             dragging=false
                         },enabled=onSeek!=null,compact=true,preview=onOpen==null,
-                        modifier=Modifier.fillMaxWidth())
+                        modifier=Modifier.fillMaxWidth().then(if(onSeekBounds!=null)Modifier.onGloballyPositioned {
+                            onSeekBounds(Rect(it.positionInRoot(),Size(it.size.width.toFloat(),it.size.height.toFloat())))
+                        } else Modifier))
                 }
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly,
                     verticalAlignment=Alignment.CenterVertically) {
@@ -215,7 +228,7 @@ internal fun MiniPlayerSurface(style:MiniPlayerStyle,record:Record?,title:String
                 }
             }
         } else {
-            Column(Modifier.weight(1f).padding(horizontal=10.dp)) {
+            Column(Modifier.weight(1f).padding(horizontal=10.dp).then(metadataHandoff)) {
                 Text(title,fontWeight=FontWeight.Medium,color=Ink,fontSize=if(compact)13.sp else 14.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
                 if(!compact)Text(artist,fontSize=11.sp,color=Ink.copy(alpha=.84f),maxLines=1,overflow=TextOverflow.Ellipsis)
             }

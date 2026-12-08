@@ -1304,6 +1304,16 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         miniPlayerStyle=value
         prefs.edit().putString("mini_player_style",value.name).apply()
     }
+    internal var playerGestures by mutableStateOf(PlayerGesturePreferences.decode(prefs.getInt("player_gestures_v2",prefs.getInt("player_gestures",31) or 224))); private set
+    internal fun updatePlayerGesture(gesture:PlayerGesture,enabled:Boolean) {
+        playerGestures=playerGestures.with(gesture,enabled)
+        prefs.edit().putInt("player_gestures_v2",playerGestures.mask).apply()
+    }
+    internal var lyricsAppearance by mutableStateOf(LyricsAppearance.decode(prefs.getString("lyrics_appearance",null))); private set
+    internal fun updateLyricsAppearance(value:LyricsAppearance) {
+        lyricsAppearance=value
+        prefs.edit().putString("lyrics_appearance",value.encode()).apply()
+    }
     internal var backgroundPreferences by mutableStateOf(BackgroundPreferences.decode(
         prefs.getString("background_preferences",null))); private set
     internal fun updateBackgroundPreferences(value:BackgroundPreferences) {
@@ -1364,6 +1374,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     private var playerOrigin = Screen.HOME
     private var opening = 0
     private var controller: MediaController? = null
+    private var dismissingPlayback=false
     private val future = MediaController.Builder(app, SessionToken(app,ComponentName(app,PlaybackService::class.java))).buildAsync()
     init {
         historyStore.observe(historyListener)
@@ -1372,6 +1383,9 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         future.addListener({
             runCatching { future.get() }.onSuccess { c ->
                 controller = c
+                if(dismissingPlayback) {
+                    c.pause();c.stop();c.clearMediaItems()
+                }
                 ready = true
                 c.setPlaybackParameters(androidx.media3.common.PlaybackParameters(playbackSpeed,playbackPitch))
                 c.addListener(object : Player.Listener {
@@ -1417,6 +1431,10 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     private fun sync() {
         val c = controller ?: return
         val id = c.currentMediaItem?.mediaId
+        if(dismissingPlayback) {
+            if(id!=null)return
+            dismissingPlayback=false
+        }
         if(id != null) (currentRecord?.takeIf { r -> r.tracks.any { it.id == id } }
             ?: records.firstOrNull { r -> r.tracks.any { it.id == id } }
             ?: lastPlayback.read()?.record?.takeIf { r -> r.tracks.any { it.id == id } })?.let { r ->
@@ -1593,6 +1611,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         }
         message = null
         val startIndex = index.coerceIn(0,items.lastIndex)
+        dismissingPlayback=false
         currentRecord=record
         c.setMediaItems(items,startIndex,0L)
         c.shuffleModeEnabled=shuffled
@@ -1640,6 +1659,27 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
+    internal fun dismissPlayback() {
+        // Stop actual audio, cancel deferred queue/lyrics work and prevent
+        // a dismissed session from being restored on a future launch.
+        dismissingPlayback=true
+        pendingPlay?.cancel();pendingPlay=null
+        playbackExtrasJob?.cancel();playbackExtrasGeneration++;playbackExtrasTrackId=null
+        queueGeneration++;queueEndpoint=null;queueVideoId=null
+        remoteQueueTracks=emptyList();remoteQueueContinuation=null;remoteQueueLoading=false;remoteQueueError=null
+        removedQueueIds.clear()
+        richLyricsJob?.cancel();richLyricsGeneration++;richLyricsTrackId=null;richLyrics=null;richLyricsLoading=false
+        syncedJob?.cancel();syncedTrackId=null;syncedLyrics=emptyList();syncedLoading=false
+        transcriptJob?.cancel();transcriptTrackId=null;remoteTranscript=emptyList();remoteTranscriptLoading=false
+        remoteLyrics=null;nativeTimedLyrics=emptyList();remoteLyricsLoading=false;remoteRelatedRecords=emptyList()
+        sleepJob?.cancel();sleepSeconds=0
+        remotePlaybackError=null
+        currentRecord=null;trackIndex=0;playing=false;buffering=false;position=0L;duration=0L
+        if(screen==Screen.PLAYER)back()
+        controller?.let { it.pause();it.stop();it.clearMediaItems() }
+        lastPlayback.clear()
+    }
+
     fun showPlayer() { if(currentRecord!=null && screen!=Screen.PLAYER) { playerOrigin=screen; screen=Screen.PLAYER } }
     fun toggle() {
         controller?.let { c ->
@@ -1664,6 +1704,10 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     }
     fun previous() {
         controller?.let { if(it.currentPosition>3000) it.seekTo(0) else if(it.hasPreviousMediaItem()) it.seekToPreviousMediaItem() else it.seekTo(0) }; sync()
+    }
+    internal fun previousSong() {
+        controller?.let { if(it.hasPreviousMediaItem())it.seekToPreviousMediaItem() else it.seekTo(0) }
+        sync()
     }
     fun toggleShuffle() {
         controller?.let { it.shuffleModeEnabled=!it.shuffleModeEnabled }; sync()

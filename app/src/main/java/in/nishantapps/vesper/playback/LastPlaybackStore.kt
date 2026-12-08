@@ -32,9 +32,14 @@ internal class LastPlaybackStore(private val context: Context) {
         LastPlaybackCodec.decode(JSONObject(raw), playbackScope(context))
     }.getOrNull()
 
+    fun clear() {
+        prefs.edit().remove("queue").remove("pigment").apply()
+    }
+
     fun save(player: Player) {
         val index = player.currentMediaItemIndex
-        if (player.mediaItemCount == 0 || index !in 0 until player.mediaItemCount) return
+        if (player.mediaItemCount == 0) { clear();return }
+        if (index !in 0 until player.mediaItemCount) return
         val active = player.currentMediaItem ?: return
         val scope = playbackScope(context)
         val snapshot = playbackFromItems(

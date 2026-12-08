@@ -67,7 +67,7 @@ import kotlin.math.*
 
 /** Shared controls and lyrics transition; only artwork and seeking presentation vary. */
 @Composable
-internal fun PlayerScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->Unit) {
+internal fun PlayerScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->Unit,artHandoff:Modifier=Modifier,metadataHandoff:Modifier=Modifier) {
     var lyricsMode by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val record=m.currentRecord ?: return
     val track=record.tracks.getOrNull(m.trackIndex) ?: return
@@ -98,11 +98,48 @@ internal fun PlayerScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->
     val fraction=(m.position.toFloat()/m.duration.coerceAtLeast(1)).coerceIn(0f,1f)
     val smooth by animateFloatAsState(fraction,tween(180,easing=LinearEasing),label="progress")
     val seek by rememberUpdatedState<(Float)->Unit>(m::seek)
-    Column(Modifier.fillMaxSize().padding(horizontal=20.dp),horizontalAlignment=Alignment.CenterHorizontally) {
+    val gestures=m.playerGestures
+    val swipeDirections=remember { setOf(PlayerGesture.NEXT,PlayerGesture.PREVIOUS,PlayerGesture.MINIMIZE) }
+    var motion by remember { mutableStateOf(Offset.Zero) }
+    var minimizing by remember { mutableStateOf(false) }
+    val motionX by animateFloatAsState(motion.x,if(motion.x!=0f)snap() else spring(dampingRatio=.8f,stiffness=Spring.StiffnessMedium),label="player swipe x")
+    val motionY by animateFloatAsState(motion.y,if(motion.y!=0f)snap() else spring(dampingRatio=.8f,stiffness=Spring.StiffnessMedium),label="player swipe y")
+    var direction by remember { mutableIntStateOf(1) }
+    LaunchedEffect(m.screen) {
+        if(m.screen==Screen.PLAYER && minimizing) {
+            minimizing=false;motion=Offset.Zero
+        }
+    }
+    val reportMotion:(Offset)->Unit={ if(!minimizing)motion=it }
+    fun changeSong(next:Boolean,strictPrevious:Boolean=true) {
+        direction=if(next)1 else -1
+        if(next)m.next() else if(strictPrevious)m.previousSong() else m.previous()
+    }
+    fun minimize() {
+        if(m.screen==Screen.PLAYER){minimizing=true;m.back()}
+    }
+    val onGesture:(PlayerGesture)->Unit={ gesture ->
+        if(m.screen==Screen.PLAYER && m.currentRecord?.tracks?.getOrNull(m.trackIndex)?.id==track.id) {
+            when(gesture) {
+                PlayerGesture.NEXT->changeSong(true)
+                PlayerGesture.PREVIOUS->changeSong(false)
+                PlayerGesture.MINIMIZE->minimize()
+                PlayerGesture.LIKE->m.toggleLike(SongMenuTarget(record,track).song)
+                else->Unit
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxSize().graphicsLayer {
+        translationY=motionY
+    }.padding(horizontal=20.dp),horizontalAlignment=Alignment.CenterHorizontally) {
         Box(Modifier.fillMaxWidth().height(48.dp)) {
+            Box(Modifier.fillMaxSize().padding(horizontal=56.dp)
+                .playerGestureSurface(track.id,gestures,swipeDirections,onGesture,animate=false,onDragMotion=reportMotion))
+
             GlassIcon(if(lyricsMode)RecordIcons.Close else RecordIcons.Down,if(lyricsMode)"Close lyrics" else "Minimize player",
                 Modifier.align(Alignment.CenterStart),size=42,themed=!vinyl) {
-                if(lyricsMode) lyricsMode=false else m.back()
+                if(lyricsMode) lyricsMode=false else minimize()
             }
             GlassIcon(RecordIcons.More,"Song options",Modifier.align(Alignment.CenterEnd),size=42,themed=!vinyl) { m.openSongMenu(record,track) }
         }
@@ -114,10 +151,19 @@ internal fun PlayerScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->
                 Row(Modifier.fillMaxWidth().height(76.dp).glass(22,.95f)
                     .background(Brush.horizontalGradient(listOf(Accent.copy(alpha=.11f),Accent.copy(alpha=.025f))))
                     .padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically) {
-                    Cover(r,Modifier.size(60.dp).clip(RoundedCornerShape(14.dp)),description="Album artwork")
-                    Column(Modifier.weight(1f).padding(horizontal=12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
-                        Text(track.title,color=Ink,fontSize=23.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
-                        Text(track.artist ?: r.artist,color=Muted,fontSize=14.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    Box(Modifier.size(60.dp).playerGestureSurface(track.id,gestures,swipeDirections,onGesture,
+                        doubleTap=true,onDragMotion=reportMotion)) {
+                        TrackArtworkExchange(track.id,r,direction,false,Modifier.fillMaxSize().then(artHandoff),motionX) { item ->
+                            Cover(item,Modifier.fillMaxSize().clip(RoundedCornerShape(14.dp)),description="Album artwork")
+                        }
+                    }
+                    Column(Modifier.weight(1f).playerGestureSurface(track.id,gestures,swipeDirections,onGesture,onDragMotion=reportMotion).padding(horizontal=12.dp).then(metadataHandoff),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                        TrackTextExchange(track.id,track.title,track.artist ?: r.artist,direction) { title,artist ->
+                            Column {
+                                Text(title,color=Ink,fontSize=23.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
+                                Text(artist,color=Muted,fontSize=14.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                            }
+                        }
                     }
                     val song=SongMenuTarget(record,track).song
                     GlassIcon(if(song.id in m.liked)RecordIcons.HeartFilled else RecordIcons.Heart,
@@ -146,27 +192,18 @@ internal fun PlayerScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->
                 PlayerLyrics(m,Modifier.fillMaxSize(),visible=lyricsMode)
             }
             // Keep this node mounted (and its rotation state intact) throughout the transition.
-            Box(Modifier.offset(x=discX,y=discY).size(artworkWidth,artworkHeight),contentAlignment=Alignment.Center) {
+            Box(Modifier.offset(x=discX,y=discY).size(artworkWidth,artworkHeight)
+                .playerGestureSurface(track.id,gestures,swipeDirections,onGesture,doubleTap=true,
+                    ringSeek=if(vinyl)seek else null,onDragMotion=reportMotion),
+                contentAlignment=Alignment.Center) {
+                TrackArtworkExchange(track.id,r,direction,vinyl,Modifier.fillMaxSize().then(artHandoff),motionX) { item ->
                 if(vinyl) {
-                Vinyl(r,m.playing,Modifier.fillMaxSize(.965f),glow=true)
+                Vinyl(item,m.playing && item.id==r.id,Modifier.fillMaxSize(.965f),glow=true)
                 val wheelAccent=Accent
                 Canvas(Modifier.fillMaxSize().semantics {
                     progressBarRangeInfo=ProgressBarRangeInfo(fraction,0f..1f)
                     contentDescription="Playback position"
                     setProgress{seek(it);true}
-                }.pointerInput(Unit){
-                    fun pos(p:Offset):Float {
-                        val a=atan2((p.y-size.height/2f).toDouble(),(p.x-size.width/2f).toDouble())
-                        return (((a+PI/2+2*PI)%(2*PI))/(2*PI)).toFloat()
-                    }
-                    detectDragGestures(onDragStart={seek(pos(it))}) { change,_->change.consume();seek(pos(change.position))}
-                }.pointerInput(Unit) {
-                    detectTapGestures { p->
-                        if(hypot(p.x-size.width/2f,p.y-size.height/2f)>=size.width*.32f) {
-                            val a=atan2((p.y-size.height/2f).toDouble(),(p.x-size.width/2f).toDouble())
-                            seek((((a+PI/2+2*PI)%(2*PI))/(2*PI)).toFloat())
-                        }
-                    }
                 }) {
                     val radius=(size.minDimension/2-5.dp.toPx()).coerceAtLeast(0f)
                     val origin=Offset(center.x-radius,center.y-radius)
@@ -184,8 +221,9 @@ internal fun PlayerScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->
                     val corner=between(22.dp,12.dp)
                     val shape=RoundedCornerShape(corner)
                     Box(Modifier.fillMaxSize().shadow(8.dp*(1f-progress),shape,clip=false).clip(shape)) {
-                        Cover(r,Modifier.fillMaxSize(),description="Album artwork")
+                        Cover(item,Modifier.fillMaxSize(),description="Album artwork")
                     }
+                }
                 }
             }
             // Fade metadata briefly while its path crosses the moving disc.
@@ -193,11 +231,15 @@ internal fun PlayerScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->
             Row(Modifier.offset(x=infoX,y=infoY).width(infoWidth).height(infoHeight)
                 .graphicsLayer { alpha=infoAlpha },
                 verticalAlignment=Alignment.CenterVertically) {
-                Column(Modifier.weight(1f).padding(end=8.dp)) {
-                    Text(track.title,color=Ink,fontSize=(36f-19f*progress).sp,
-                        fontWeight=if(lyricsMode)FontWeight.SemiBold else FontWeight.Light,
-                        letterSpacing=(-1.6f*(1f-progress)).sp,maxLines=1,overflow=TextOverflow.Ellipsis)
-                    Text(r.artist,color=Muted,fontSize=(17f-4f*progress).sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                Column(Modifier.weight(1f).playerGestureSurface(track.id,gestures,swipeDirections,onGesture,onDragMotion=reportMotion).padding(end=8.dp).then(metadataHandoff)) {
+                    TrackTextExchange(track.id,track.title,r.artist,direction) { title,artist ->
+                        Column {
+                            Text(title,color=Ink,fontSize=(36f-19f*progress).sp,
+                                fontWeight=if(lyricsMode)FontWeight.SemiBold else FontWeight.Light,
+                                letterSpacing=(-1.6f*(1f-progress)).sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                            Text(artist,color=Muted,fontSize=(17f-4f*progress).sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                        }
+                    }
                 }
                 val song=SongMenuTarget(record,track).song
                 GlassIcon(if(song.id in m.liked)RecordIcons.HeartFilled else RecordIcons.Heart,
@@ -229,20 +271,20 @@ internal fun PlayerScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->
         Row(Modifier.fillMaxWidth().height(68.dp),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
             if(vinyl) {
                 IconButton(onClick=m::toggleShuffle){Icon(RecordIcons.Shuffle,if(m.shuffle)"Shuffle on" else "Shuffle off",tint=if(m.shuffle)Accent else Ink)}
-                IconButton(onClick=m::previous){Icon(RecordIcons.Previous,"Previous",Modifier.size(29.dp),tint=Ink)}
+                IconButton(onClick={changeSong(false,false)}){Icon(RecordIcons.Previous,"Previous",Modifier.size(29.dp),tint=Ink)}
             } else {
                 GlassIcon(RecordIcons.Shuffle,if(m.shuffle)"Shuffle on" else "Shuffle off",size=42,
                     selected=m.shuffle,themed=true,onClick=m::toggleShuffle)
-                GlassIcon(RecordIcons.Previous,"Previous",size=48,glyphSize=27,themed=true,onClick=m::previous)
+                GlassIcon(RecordIcons.Previous,"Previous",size=48,glyphSize=27,themed=true,onClick={changeSong(false,false)})
             }
             GlassIcon(if(m.playing||m.buffering)RecordIcons.Pause else RecordIcons.Play,
                 if(m.playing||m.buffering)"Pause" else "Play",size=64,selected=m.playing||m.buffering,themed=!vinyl,onClick=m::toggle)
             if(vinyl) {
-                IconButton(onClick=m::next){Icon(RecordIcons.Next,"Next",Modifier.size(29.dp),tint=Ink)}
+                IconButton(onClick={changeSong(true)}){Icon(RecordIcons.Next,"Next",Modifier.size(29.dp),tint=Ink)}
                 IconButton(onClick=m::toggleRepeat){Icon(if(m.repeatOne)RecordIcons.RepeatOne else RecordIcons.Repeat,
                     if(m.repeatOne)"Repeat one" else if(m.repeat)"Repeat all" else "Repeat off",tint=if(m.repeat)Accent else Ink)}
             } else {
-                GlassIcon(RecordIcons.Next,"Next",size=48,glyphSize=27,themed=true,onClick=m::next)
+                GlassIcon(RecordIcons.Next,"Next",size=48,glyphSize=27,themed=true,onClick={changeSong(true)})
                 GlassIcon(if(m.repeatOne)RecordIcons.RepeatOne else RecordIcons.Repeat,
                     if(m.repeatOne)"Repeat one" else if(m.repeat)"Repeat all" else "Repeat off",size=42,
                     selected=m.repeat,themed=true,onClick=m::toggleRepeat)

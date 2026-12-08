@@ -97,16 +97,17 @@ internal fun PlayerLyrics(m:RoomModel, modifier:Modifier=Modifier,visible:Boolea
     }
     val loading=m.lyricsLoadingFor(track.id) || m.captionsLoadingFor(track.id) ||
         m.syncedLoadingFor(track.id) || m.wordLyricsLoadingFor(track.id)
-    val fontSize=29
+    val appearance=m.lyricsAppearance
+    val fontSize=appearance.size
     Box(modifier) {
         key(track.id,timed) {
             when {
-                timed && immersive -> ImmersiveLyricViewport(cues,rich,clock,focused,Modifier.fillMaxSize(),fontSize) { cue ->
+                timed && immersive -> ImmersiveLyricViewport(cues,rich,clock,focused,Modifier.fillMaxSize(),appearance) { cue ->
                     if(m.duration>0)m.seek((cue.startOffsetMs.toFloat()/m.duration).coerceIn(0f,1f))
                 }
                 timed -> if(focused) {
-                    CurrentLyricViewport(cues,rich,clock,Modifier.fillMaxSize())
-                } else TimedLyricViewport(cues,clock,Modifier.fillMaxSize(),fontSize,rich) { cue ->
+                    CurrentLyricViewport(cues,rich,clock,Modifier.fillMaxSize(),appearance)
+                } else TimedLyricViewport(cues,clock,Modifier.fillMaxSize(),appearance,rich) { cue ->
                     if(m.duration>0)m.seek((cue.startOffsetMs.toFloat()/m.duration).coerceIn(0f,1f))
                 }
                 focused && text.isNotBlank() -> Column(Modifier.align(Alignment.Center).padding(16.dp),
@@ -120,7 +121,9 @@ internal fun PlayerLyrics(m:RoomModel, modifier:Modifier=Modifier,visible:Boolea
                     LazyColumn(Modifier.fillMaxSize().lyricEdges(),contentPadding=PaddingValues(top=20.dp,bottom=36.dp),
                         verticalArrangement=Arrangement.spacedBy(19.dp)) {
                         itemsIndexed(lines) { _,line ->
-                            Text(line,color=Ink.copy(alpha=.88f),fontSize=fontSize.sp,lineHeight=(fontSize+6).sp,fontWeight=FontWeight.Bold)
+                            Text(line,color=Ink.copy(alpha=.88f),fontSize=fontSize.sp,lineHeight=(fontSize+6).sp,
+                                fontWeight=FontWeight.Bold,fontFamily=appearance.font.family,
+                                textAlign=appearance.alignment.resolve(false),modifier=Modifier.fillMaxWidth())
                         }
                     }
                 }
@@ -152,7 +155,7 @@ internal fun PlayerLyrics(m:RoomModel, modifier:Modifier=Modifier,visible:Boolea
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun ImmersiveLyricViewport(cues:List<YouTubeTranscriptCue>,rich:RichLyrics?,
-    position:State<Long>,focused:Boolean,modifier:Modifier,fontSize:Int,onSeek:(YouTubeTranscriptCue)->Unit) {
+    position:State<Long>,focused:Boolean,modifier:Modifier,appearance:LyricsAppearance,onSeek:(YouTubeTranscriptCue)->Unit) {
     SharedTransitionLayout(modifier.clipToBounds()) {
         AnimatedContent(targetState=focused,modifier=Modifier.fillMaxSize(),
             transitionSpec={
@@ -169,8 +172,8 @@ private fun ImmersiveLyricViewport(cues:List<YouTubeTranscriptCue>,rich:RichLyri
                     enter=fadeIn(tween(320,delayMillis=90)),
                     exit=fadeOut(tween(250)))
             }
-            if(single)CurrentLyricViewport(cues,rich,position,Modifier.fillMaxSize(),sharedRow)
-            else TimedLyricViewport(cues,position,Modifier.fillMaxSize(),fontSize,rich,
+            if(single)CurrentLyricViewport(cues,rich,position,Modifier.fillMaxSize(),appearance,sharedRow)
+            else TimedLyricViewport(cues,position,Modifier.fillMaxSize(),appearance,rich,
                 initiallyAnchored=true,sharedRow=sharedRow,onSeek=onSeek)
         }
     }
@@ -180,10 +183,12 @@ private fun ImmersiveLyricViewport(cues:List<YouTubeTranscriptCue>,rich:RichLyri
  * timings for plain lyrics, and no held line during a known instrumental gap. */
 @Composable
 private fun CurrentLyricViewport(cues:List<YouTubeTranscriptCue>,rich:RichLyrics?,
-    position:State<Long>,modifier:Modifier,sharedRow:@Composable (Int)->Modifier={Modifier}) {
+    position:State<Long>,modifier:Modifier,appearance:LyricsAppearance,sharedRow:@Composable (Int)->Modifier={Modifier}) {
     val active by remember(cues,position) { derivedStateOf { activeSungCue(cues,position.value) } }
     BoxWithConstraints(modifier,contentAlignment=Alignment.Center) {
-        val fontSize=if(maxHeight<180.dp)24 else 34
+        val fontSize=appearance.focusedSize(maxHeight<180.dp)
+        val alignment=appearance.alignment.resolve(true)
+        val highlight=appearance.highlight.color(Ink,Accent)
         AnimatedContent(targetState=active,modifier=Modifier.fillMaxWidth(),
             transitionSpec={fadeIn(tween(220)) togetherWith fadeOut(tween(110))},
             contentAlignment=Alignment.Center,label="current lyric") { index ->
@@ -194,9 +199,9 @@ private fun CurrentLyricViewport(cues:List<YouTubeTranscriptCue>,rich:RichLyrics
                 Column(Modifier.fillMaxWidth().then(sharedRow(index)).heightIn(max=maxHeight).verticalScroll(rememberScrollState()).padding(vertical=8.dp),
                     horizontalAlignment=Alignment.CenterHorizontally) {
                     if(line!=null && line.words.isNotEmpty()) {
-                        KaraokeLine(line,position,fontSize,TextAlign.Center)
-                    } else Text(cue.text,color=Ink,fontSize=fontSize.sp,lineHeight=(fontSize+9).sp,
-                        fontWeight=FontWeight.Bold,textAlign=TextAlign.Center,modifier=Modifier.fillMaxWidth())
+                        KaraokeLine(line,position,fontSize,appearance,alignment,focused=true)
+                    } else Text(cue.text,color=highlight,fontSize=fontSize.sp,lineHeight=(fontSize+9).sp,
+                        fontWeight=FontWeight.Bold,fontFamily=appearance.font.family,textAlign=alignment,modifier=Modifier.fillMaxWidth())
                 }
             }
         }
@@ -204,9 +209,12 @@ private fun CurrentLyricViewport(cues:List<YouTubeTranscriptCue>,rich:RichLyrics
 }
 
 @Composable
-private fun TimedLyricViewport(cues:List<YouTubeTranscriptCue>,position:State<Long>,modifier:Modifier,fontSize:Int,
+private fun TimedLyricViewport(cues:List<YouTubeTranscriptCue>,position:State<Long>,modifier:Modifier,appearance:LyricsAppearance,
     rich:RichLyrics?,initiallyAnchored:Boolean=false,sharedRow:@Composable (Int)->Modifier={Modifier},
     onSeek:(YouTubeTranscriptCue)->Unit) {
+    val fontSize=appearance.size
+    val alignment=appearance.alignment.resolve(false)
+    val highlight=appearance.highlight.color(Ink,Accent)
     var following by remember { mutableStateOf(true) }
     val anchor by remember(cues,position) { derivedStateOf { activePlaybackCue(cues,position.value) } }
     val active by remember(cues,position) { derivedStateOf { activeSungCue(cues,position.value) } }
@@ -241,16 +249,18 @@ private fun TimedLyricViewport(cues:List<YouTubeTranscriptCue>,position:State<Lo
                 val mutedColor=Ink.copy(alpha=if(i<anchor).30f else .42f)
                 // Manual browsing only pauses automatic scrolling. The playback clock
                 // remains the sole source of emphasis, including during a user's drag.
-                val animatedColor by animateColorAsState(if(selected)Ink else mutedColor,
+                val animatedColor by animateColorAsState(if(selected)highlight else mutedColor,
                     tween(340),label="lyric emphasis")
                 // Clear immediately when no vocal interval is active.
                 val color=if(active<0)mutedColor else animatedColor
-                val blur by animateDpAsState(if(selected)0.dp else 1.6.dp,tween(340),label="lyric focus")
+                val blur by animateDpAsState(if(selected)0.dp else appearance.blur.dp,tween(340),label="lyric focus")
                 val line=rich?.lines?.getOrNull(i)
                 Column(Modifier.fillMaxWidth().then(sharedRow(i)).clickable { onSeek(cue);following=true }.blur(blur)) {
                     if(i==active && line!=null && line.words.isNotEmpty()) {
-                        KaraokeLine(line,position,fontSize)
-                    } else Text(cue.text,color=color,fontSize=fontSize.sp,lineHeight=(fontSize+6).sp,fontWeight=FontWeight.Bold)
+                        KaraokeLine(line,position,fontSize,appearance,alignment)
+                    } else Text(cue.text,color=color,fontSize=fontSize.sp,lineHeight=(fontSize+6).sp,
+                        fontWeight=FontWeight.Bold,fontFamily=appearance.font.family,textAlign=alignment,
+                        modifier=Modifier.fillMaxWidth())
 
                 }
             }
@@ -276,9 +286,10 @@ private fun TimedLyricViewport(cues:List<YouTubeTranscriptCue>,position:State<Lo
  *  Only the active row reads the frame clock in its draw phase.
  */
 @Composable
-private fun KaraokeLine(line:WordLyricLine,position:State<Long>,fontSize:Int,textAlign:TextAlign=TextAlign.Start) {
-    var layout by remember(line.cue.text,fontSize) { mutableStateOf<TextLayoutResult?>(null) }
-    val lit=Ink
+private fun KaraokeLine(line:WordLyricLine,position:State<Long>,fontSize:Int,appearance:LyricsAppearance,
+    textAlign:TextAlign=TextAlign.Start,focused:Boolean=false) {
+    var layout by remember(line.cue.text,fontSize,appearance.font,textAlign) { mutableStateOf<TextLayoutResult?>(null) }
+    val lit=appearance.highlight.color(Ink,Accent)
     Text(line.cue.text,modifier=Modifier.fillMaxWidth().drawWithContent {
         drawContent()
         val result=layout ?: return@drawWithContent
@@ -326,8 +337,8 @@ private fun KaraokeLine(line:WordLyricLine,position:State<Long>,fontSize:Int,tex
             }
         }
         clipPath(completed) { drawText(result,color=lit) }
-    },color=Ink.copy(alpha=.35f),fontSize=fontSize.sp,lineHeight=(fontSize+6).sp,fontWeight=FontWeight.Bold,
-        textAlign=textAlign,onTextLayout={layout=it})
+    },color=Ink.copy(alpha=.35f),fontSize=fontSize.sp,lineHeight=(fontSize+if(focused)9 else 6).sp,fontWeight=FontWeight.Bold,
+        fontFamily=appearance.font.family,textAlign=textAlign,onTextLayout={layout=it})
 }
 
 private fun Modifier.lyricEdges():Modifier = graphicsLayer { compositingStrategy=CompositingStrategy.Offscreen }
