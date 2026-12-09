@@ -1,6 +1,7 @@
 package `in`.nishantapps.vesper.playback
 
 import `in`.nishantapps.vesper.BuildConfig
+import `in`.nishantapps.vesper.data.downloads.offlineFile
 import `in`.nishantapps.vesper.playback.audio.resolvedQuality
 import com.metrolist.innertubex.extraction.AudioQuality
 
@@ -67,7 +68,9 @@ internal class RemoteMediaSourceFactory(
     }
     override fun createMediaSource(item: MediaItem): MediaSource {
         if (item.localConfiguration?.uri?.scheme != "vesper-yt") return local.createMediaSource(item)
-        return RemoteMediaSource(item, context, provider, cache, http, errorPolicy, drmProvider)
+        // Keep the original MediaItem identity and account scope in the playlist.
+        // The composite source resolves the local file at preparation time, including restored queues.
+        return RemoteMediaSource(item, context, provider, cache, http, errorPolicy, drmProvider,local)
     }
 }
 
@@ -79,7 +82,8 @@ private class RemoteMediaSource(
     private val cache: DirectAudioCache,
     private val http: DataSource.Factory,
     private val policy: LoadErrorHandlingPolicy,
-    private val drmProvider: DrmSessionManagerProvider?
+    private val drmProvider: DrmSessionManagerProvider?,
+    private val localFactory:DefaultMediaSourceFactory
 ) : CompositeMediaSource<Int>() {
     private var child: MediaSource? = null
     private var scope: CoroutineScope? = null
@@ -94,6 +98,17 @@ private class RemoteMediaSource(
         failure = null
         val token = ++generation
         quality=resolvedQuality(context)
+        if(item.mediaMetadata.extras?.getString("vesper.scope")==playbackScope(context)) {
+            val video=item.localConfiguration?.uri?.lastPathSegment
+            val file=video?.let { offlineFile(context,"yt-song-$it") }
+            if(file!=null) {
+                val source=localFactory.createMediaSource(item.buildUpon().setUri(Uri.fromFile(file)).build())
+                child=source
+                prepareChildSource(0,source)
+                debugPlayback("transport_prepared_offline")
+                return
+            }
+        }
         val handler = Handler(checkNotNull(Looper.myLooper()))
         val worker = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         scope = worker

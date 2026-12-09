@@ -93,16 +93,20 @@ internal fun SongMenuContent(m:RoomModel,target:SongMenuTarget,dismiss:()->Unit,
                             Icon(RecordIcons.Done,null,Modifier.size(19.dp),tint=green)
                         }
                         Spacer(Modifier.width(17.dp))
-                        Text("Downloaded",color=Ink,fontSize=17.sp)
+                        Text("Downloaded",color=Ink,fontSize=17.sp,modifier=Modifier.weight(1f))
+                        IconButton(onClick={m.removeSongDownload(song)}){Icon(RecordIcons.Close,"Remove download",tint=Muted)}
                     }
-                } else if(m.downloadProgress?.title==song.title) {
+                } else if(m.downloadProgress?.sourceKey==song.id) {
                     Row(Modifier.fillMaxWidth().heightIn(min=53.dp).padding(horizontal=4.dp),verticalAlignment=Alignment.CenterVertically) {
                         CircularProgressIndicator(Modifier.size(25.dp),strokeWidth=2.dp,color=Accent)
                         Spacer(Modifier.width(20.dp))
-                        Text("Downloading…",color=Ink,fontSize=17.sp)
+                        Text("Downloading…"+(m.downloadProgress?.fraction?.let{" ${(it*100).toInt()}%"} ?: ""),color=Ink,fontSize=17.sp,modifier=Modifier.weight(1f))
+                        IconButton(onClick=m::cancelDownload){Icon(RecordIcons.Close,"Cancel download",tint=Muted)}
                     }
-                } else SongAction(RecordIcons.Download,"Download",enabled=m.downloadProgress==null){m.saveOfflineCopy(song)}
-                if(!downloaded)m.downloadError?.let { Text(it,color=Muted,fontSize=12.sp,modifier=Modifier.padding(start=49.dp)) }
+                } else if(m.pendingDownloads.any{it.id==song.id}) {
+                    SongAction(RecordIcons.Close,"Queued · cancel"){m.cancelQueuedDownload(song.id)}
+                } else SongAction(RecordIcons.Download,"Download"){m.saveOfflineCopy(song)}
+                if(!downloaded && m.failedDownloads.any{it.id==song.id})m.downloadError?.let { Text(it,color=Muted,fontSize=12.sp,modifier=Modifier.padding(start=49.dp)) }
             }
             links.album?.let { album -> SongAction(RecordIcons.Album,"Go to album"){dismiss();m.open(album.asRecord())} }
             if(links.artists.isNotEmpty()) {

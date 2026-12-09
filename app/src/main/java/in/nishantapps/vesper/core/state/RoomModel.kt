@@ -1456,11 +1456,33 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         val obj=JSONObject(prefs.getString("downloaded_sources","{}")!!)
         obj.keys().asSequence().associateWith { obj.getString(it) }
     }.getOrDefault(emptyMap())
-    internal var downloadedSourceIds by mutableStateOf(downloadSources.keys); private set
+    internal var downloadedSourceIds by mutableStateOf(downloadSources.filterValues {
+        it in downloadedIds && savedAudioFile(File(app.noBackupFilesDir,"downloads"),it)!=null
+    }.keys); private set
     internal val downloadedRecords get()=localRecords.filter { it.id in downloadedIds }
     internal var downloadProgress by mutableStateOf<DownloadProgress?>(null); private set
     internal var downloadError by mutableStateOf<String?>(null); private set
     private var downloadJob:Job?=null
+    internal var pendingDownloads by mutableStateOf<List<Record>>(emptyList());private set
+    internal var failedDownloads by mutableStateOf<List<Record>>(emptyList());private set
+    internal val downloadStorageBytes get()=downloadedIds.sumOf {
+        savedAudioFile(File(app.noBackupFilesDir,"downloads"),it)?.length() ?: 0L
+    }
+    internal fun cancelQueuedDownload(id:String){pendingDownloads=pendingDownloads.filterNot{it.id==id}}
+    internal fun retryFailedDownload(id:String) {
+        val song=failedDownloads.firstOrNull{it.id==id} ?: return
+        failedDownloads=failedDownloads.filterNot{it.id==id}
+        saveOfflineCopy(song)
+    }
+    internal fun downloadCollection(record:Record) {
+        record.tracks.distinctBy{it.id}.forEach { saveOfflineCopy(SongMenuTarget(record,it).song) }
+    }
+    private fun nextDownload() {
+        val next=pendingDownloads.firstOrNull() ?: return
+        pendingDownloads=pendingDownloads.drop(1)
+        saveOfflineCopy(next)
+        if(downloadProgress==null)nextDownload()
+    }
     internal fun downloadAudio(url:String) {
         if(!FeatureFlags.DOWNLOADS)return
         if(directAudioUri(url)==null){downloadError="Enter a direct HTTPS audio-file URL.";return}
@@ -1470,24 +1492,38 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         if(!FeatureFlags.DOWNLOADS)return
         val track=song.tracks.singleOrNull() ?: return
         if(song.id in downloadedIds || song.id in downloadedSourceIds){message="Already in Downloads";return}
+        if(downloadProgress!=null) {
+            if(downloadProgress?.sourceKey!=song.id && pendingDownloads.none{it.id==song.id} && pendingDownloads.size<150)
+                pendingDownloads=pendingDownloads+song
+            return
+        }
+        val accountRevision=youtubeAccountRevision
         if(track.isRemoteTrack) {
             // Catalog tracks save only when the provider serves a plain audio file the app may keep.
             val videoId=track.id.removePrefix("yt-track-")
             if(!videoId.matches(Regex("[A-Za-z0-9_-]{11}"))){downloadError="This track can't be saved offline.";return}
-            startOfflineDownload(song.title,song.id,track.artUri ?: song.artUri) { store,progress->
+            startOfflineDownload(song.title,song.id,track.artUri ?: song.artUri,song) { store,progress->
                 val stream=youtube.resolveAudio(videoId)
+                if(accountRevision!=youtubeAccountRevision)error("Account changed. Retry download.")
                 if(!stream.canSaveOffline())error("This track only plays in adaptive streaming mode and can't be saved offline.")
                 store.download(stream.url,stream.headers,song.title,song.artist,progress)
             }
         } else {
-            startOfflineDownload(song.title,song.id,track.artUri ?: song.artUri) { store,progress->store.copy(Uri.parse(track.uri),song.title,progress) }
+            startOfflineDownload(song.title,song.id,track.artUri ?: song.artUri,song) { store,progress->store.copy(Uri.parse(track.uri),song.title,progress) }
         }
     }
     internal fun cancelDownload(){downloadJob?.cancel()}
+    internal fun removeSongDownload(song:Record) {
+        val id=downloadSources[song.id] ?: song.id
+        removeDownload(id)
+    }
     internal fun clearDownloadError(){downloadError=null}
     internal fun removeDownload(id:String) {
         if(!FeatureFlags.DOWNLOADS)return
         if(id !in downloadedIds){message="This isn't a saved download.";return}
+        if(currentRecord?.tracks?.any { t->t.id==id || downloadSources["yt-song-"+t.id.removePrefix("yt-track-")]==id }==true) {
+            message="Remove this song from the playback queue before deleting its download.";return
+        }
         viewModelScope.launch {
             withContext(Dispatchers.IO){ AudioDownloads(app).delete(id) }
             localRecords=localRecords.filterNot { it.id==id }
@@ -1499,17 +1535,17 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
             message="Download removed"
         }
     }
-    private fun startOfflineDownload(title:String,sourceKey:String?=null,artUri:String?=null,fetch:suspend (AudioDownloads,(Long,Long?)->Unit)->SavedAudio) {
+    private fun startOfflineDownload(title:String,sourceKey:String?=null,artUri:String?=null,retrySong:Record?=null,fetch:suspend (AudioDownloads,(Long,Long?)->Unit)->SavedAudio) {
         if(downloadProgress!=null)return
         downloadError=null
-        downloadProgress=DownloadProgress(title)
+        downloadProgress=DownloadProgress(title,sourceKey=sourceKey)
         downloadJob=viewModelScope.launch {
             var saved:SavedAudio?=null
             var registered=false
             try {
                 val result=withContext(Dispatchers.IO) {
                     val result=fetch(AudioDownloads(app)){bytes,total->
-                        downloadProgress=DownloadProgress(title,bytes,total)
+                        downloadProgress=DownloadProgress(title,bytes,total,sourceKey)
                     }
                     saved=result
                     val withCover=AudioDownloads(app).withOfflineCover(result,artUri)
@@ -1527,10 +1563,11 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
                 message=if(!artUri.isNullOrBlank() && result.artUri==null)
                     "Audio saved; cover unavailable" else "Saved to Downloads"
             } catch(e:kotlinx.coroutines.CancellationException){throw e}
-            catch(e:Exception){downloadError=e.message?.takeIf{it.length<=120 && !it.contains("https://")} ?: "Couldn't save this audio.";message=downloadError}
+            catch(e:Exception){if(retrySong!=null)failedDownloads=(failedDownloads+retrySong).distinctBy{it.id};downloadError=e.message?.takeIf{it.length<=120 && !it.contains("https://")} ?: "Couldn't save this audio.";message=downloadError}
             finally {
                 if(!registered)saved?.let{it.file.delete();it.cover?.delete()}
                 downloadProgress=null;downloadJob=null
+                if(viewModelScope.coroutineContext[Job]?.isActive==true)nextDownload()
             }
         }
     }

@@ -227,6 +227,7 @@ internal fun LibraryScreen(m:RoomModel,scroll:LazyListState,openAddMenu:()->Unit
                         layouts.layout(LibraryLayoutTarget.DOWNLOADS),m)
                     item("downloads-actions") {
                         Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                            Text(String.format(java.util.Locale.ROOT,"%.1f MB downloaded",m.downloadStorageBytes/1048576.0),color=Muted,fontSize=13.sp)
                             DownloadStatus(m)
                             LibraryShortcut(RecordIcons.Download,"Download audio","Save a direct audio-file link.",downloadAudio)
                             LibraryShortcut(RecordIcons.File,"Add audio from device","Keep a private offline copy.",importDownload)

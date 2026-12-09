@@ -16,7 +16,7 @@ import java.util.UUID
 
 internal const val MAX_AUDIO_BYTES=250L*1024*1024
 
-internal data class DownloadProgress(val title:String,val bytes:Long=0,val total:Long?=null) {
+internal data class DownloadProgress(val title:String,val bytes:Long=0,val total:Long?=null,val sourceKey:String?=null) {
     val fraction:Float? get()=total?.takeIf{it>0}?.let{(bytes.toDouble()/it).coerceIn(0.0,1.0).toFloat()}
 }
 
@@ -125,7 +125,7 @@ internal class AudioDownloads(private val context:Context) {
 
     /** Removes a saved copy and its extracted or downloaded cover. */
     fun delete(id:String):Boolean {
-        if(!id.startsWith("local-"))return false
+        if(!validSavedAudioId(id))return false
         val audio=File(directory,"$id.audio").delete()
         val partial=File(directory,"$id.part").delete()
         File(directory,"$id.jpg").delete()
@@ -193,4 +193,20 @@ internal class AudioDownloads(private val context:Context) {
             if(!completed){audio.delete();cover.delete()}
         }
     }
+}
+
+internal fun validSavedAudioId(id:String)=id.matches(Regex("local-[a-fA-F0-9-]{36}"))
+
+/** Resolve only app-owned, registered copies, never arbitrary paths from catalog metadata. */
+internal fun savedAudioFile(directory:File,id:String?):File? {
+    if(id==null || !validSavedAudioId(id))return null
+    val file=File(directory,"$id.audio")
+    return file.takeIf{it.isFile && it.length()>0 && it.canonicalFile.parentFile==directory.canonicalFile}
+}
+
+internal fun offlineFile(context:Context,sourceKey:String):File? {
+    val prefs=context.getSharedPreferences("record_room",Context.MODE_PRIVATE)
+    val id=runCatching{org.json.JSONObject(prefs.getString("downloaded_sources","{}")!!).optString(sourceKey)}.getOrNull()
+    if(id !in prefs.getStringSet("downloaded_audio",emptySet()).orEmpty())return null
+    return savedAudioFile(File(context.noBackupFilesDir,"downloads"),id)
 }

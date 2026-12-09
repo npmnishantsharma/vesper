@@ -155,6 +155,9 @@ internal fun AlbumScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->U
         }
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(9.dp),verticalAlignment=Alignment.CenterVertically) {
             GlassIcon(RecordIcons.Play,"Play album",size=54,selected=true){m.play(r)}
+            if(FeatureFlags.DOWNLOADS && r.tracks.isNotEmpty() && r.remoteKind!=YouTubeKind.ARTIST) {
+                GlassIcon(RecordIcons.Download,"Download collection",size=48){m.downloadCollection(r)}
+            }
         }
         // Only the track viewport scrolls and fades. Header and album controls stay pinned.
         LazyColumn(

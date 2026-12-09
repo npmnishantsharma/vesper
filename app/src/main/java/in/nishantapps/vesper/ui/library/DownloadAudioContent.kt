@@ -56,5 +56,20 @@ internal fun DownloadStatus(m:RoomModel) {
             }
         }
     }
+    if(m.pendingDownloads.isNotEmpty()) {
+        Text("Queued · ${m.pendingDownloads.size}",color=Muted,fontSize=13.sp)
+        m.pendingDownloads.forEach { song ->
+            Row(Modifier.fillMaxWidth().padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically) {
+                Text(song.title,color=Ink,fontSize=14.sp,modifier=Modifier.weight(1f))
+                GlassIcon(RecordIcons.Close,"Cancel queued download",size=34){m.cancelQueuedDownload(song.id)}
+            }
+        }
+    }
+    m.failedDownloads.forEach { song ->
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+            Text(song.title+" · Failed",color=Muted,fontSize=13.sp,modifier=Modifier.weight(1f))
+            GlassActionButton(onClick={m.retryFailedDownload(song.id)}){Text("Retry")}
+        }
+    }
     m.downloadError?.let{Text(it,color=Accent,fontSize=13.sp)}
 }
