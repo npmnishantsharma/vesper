@@ -6,8 +6,6 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -30,6 +28,8 @@ import androidx.media3.transformer.Composition as MediaComposition
 import `in`.nishantapps.vesper.core.model.*
 import `in`.nishantapps.vesper.core.state.RoomModel
 import `in`.nishantapps.vesper.data.artwork.openCoverStream
+import `in`.nishantapps.vesper.playback.remoteMediaUri
+import `in`.nishantapps.vesper.playback.playbackItem
 import `in`.nishantapps.vesper.ui.components.*
 import `in`.nishantapps.vesper.ui.player.PlayerLayout
 import kotlinx.coroutines.*
@@ -41,14 +41,21 @@ import kotlin.math.roundToLong
 @Composable
 internal fun ShareClipContent(m:RoomModel,song:Record) {
     val context=LocalContext.current
-    val scope=rememberCoroutineScope()
     val track=song.tracks.singleOrNull()
-    val uri=track?.uri?.let(Uri::parse)
-    if(track==null || song.source!=Source.LOCAL || uri?.scheme !in setOf("content","file")) {
-        Text("Video export needs a local audio file you have permission to share. For streaming tracks, use Share song to send the music link.",color=Muted)
+    val isRemote=track?.isRemoteTrack==true
+    val localUri=if(!isRemote)track?.uri?.let(Uri::parse)?.takeIf { it.scheme in setOf("content","file") } else null
+    val remoteUri=if(isRemote)track?.remoteMediaUri() else null
+    if(track==null || (!isRemote && localUri==null) || (isRemote && remoteUri==null)) {
+        Text("Video export needs a local audio file or a YouTube Music track you have permission to share.",color=Muted)
         return
     }
-    val localUri=uri ?: return
+    // Keep the existing local/remote playback path, including account validation.
+    val clipUri=remoteUri ?: localUri ?: return
+    val remoteAudio=remember(song.id,m.youtubeAccountRevision) { if(isRemote)ClipRemoteAudio(context.applicationContext) else null }
+    val sourceItem=remember(song.id,track.id,m.youtubeAccountRevision) {
+        playbackItem(context,song,track)
+    } ?: return
+    DisposableEffect(remoteAudio) { onDispose { remoteAudio?.close() } }
     var duration by remember(song.id) { mutableLongStateOf(0L) }
     var cover by remember(song.id) { mutableStateOf<Bitmap?>(null) }
     var prepared by remember(song.id) { mutableStateOf(false) }
@@ -58,25 +65,88 @@ internal fun ShareClipContent(m:RoomModel,song:Record) {
     var mode by remember { mutableStateOf(if(m.playerLayout==PlayerLayout.IMMERSIVE)ClipMode.LYRICS else ClipMode.PLAYER) }
     var ratio by remember { mutableStateOf(ClipRatio.STORY) }
     var consent by remember { mutableStateOf(false) }
-    var importedCues by remember { mutableStateOf<List<ClipCue>?>(null) }
-    val appCues=m.captionsFor(track.id).map { ClipCue(it.startOffsetMs,it.text) }
-    val cues=importedCues ?: appCues
+    // Timed lyrics come automatically from the lyrics APIs (see
+    // RoomModel.fetchClipLyrics). The user never uploads an LRC file.
+    var apiCues by remember(song.id) { mutableStateOf<List<ClipCue>?>(null) }
+    var lyricsSource by remember(song.id) { mutableStateOf<String?>(null) }
+    var lyricsLoading by remember(song.id) { mutableStateOf(true) }
+    LaunchedEffect(song.id,track.id) {
+        lyricsLoading=true
+        try {
+            val result=m.fetchClipLyrics(song,track)
+            apiCues=result.first.map { ClipCue(it.startOffsetMs,it.text) }
+            lyricsSource=result.second
+        } catch(e:CancellationException){throw e}
+        catch(e:Exception){apiCues=emptyList();lyricsSource=null}
+        finally { lyricsLoading=false }
+    }
+    val cues=apiCues.orEmpty()
     val needsLyrics=mode!=ClipMode.PLAYER || m.playerLayout==PlayerLayout.IMMERSIVE
     val length=minOf(seconds*1000L,duration)
     val maxStart=(duration-length).coerceAtLeast(0)
     val startMs=start.coerceIn(0,maxStart)
     val reactive=m.motionBackground && m.backgroundPreferences.mode.fluid
-    data class EnergyResult(val start:Long,val length:Long,val values:List<Float>)
+    data class EnergyResult(val start:Long,val length:Long,val revision:Long,val file:File,val values:List<Float>)
     var analysis by remember(song.id) { mutableStateOf<EnergyResult?>(null) }
-    val energyReady=!reactive || (analysis?.start==startMs && analysis?.length==length)
-    val energy=analysis?.takeIf { reactive && it.start==startMs && it.length==length }?.values.orEmpty()
-    LaunchedEffect(localUri,startMs,length,reactive,prepared) {
-        if(!reactive || !prepared || length<=0)return@LaunchedEffect
-        delay(250)
-        val result=try { withContext(Dispatchers.IO) { clipAudioEnergy(context,localUri,startMs,length) } }
-            catch(e:CancellationException){throw e}
-            catch(e:Exception){emptyList()}
-        analysis=EnergyResult(startMs,length,result)
+    var preparingAudio by remember { mutableStateOf(false) }
+    var analysisError by remember { mutableStateOf<String?>(null) }
+    var retryAudio by remember { mutableIntStateOf(0) }
+    val accountRevision=m.youtubeAccountRevision
+    val matching=analysis?.takeIf { it.start==startMs && it.length==length &&
+        it.revision==accountRevision && it.file.isFile && consent }
+    val energyReady=matching!=null
+    val energy=matching?.values.orEmpty()
+    // One clipped AAC input for analysis, preview and final muxing. No full-track
+    // copy, no new network extraction path, and no file in the Downloads library.
+    LaunchedEffect(sourceItem,startMs,length,reactive,prepared,consent,retryAudio,accountRevision) {
+        analysis?.file?.delete();analysis=null;analysisError=null
+        if(!prepared || length<=0 || !consent) { preparingAudio=false;return@LaunchedEffect }
+        preparingAudio=true
+        var temp:File?=null
+        var retained=false
+        try {
+            delay(350)
+            val dir=File(context.cacheDir,"clip-audio").apply{mkdirs()}
+            dir.listFiles()?.filter { it.isFile && it.lastModified()<System.currentTimeMillis()-24*60*60*1000L }
+                ?.forEach { it.delete() }
+            temp=File(dir,"audio-${UUID.randomUUID()}.m4a")
+            val clipped=sourceItem.buildUpon().setClippingConfiguration(
+                MediaItem.ClippingConfiguration.Builder().setStartPositionMs(startMs)
+                    .setEndPositionMs(startMs+length).build()).build()
+            val result=withTimeout(90_000L) { prepareClipAudio(context,clipped,remoteAudio,temp) }
+            require(temp.isFile && temp.length()>0 && result.audioMimeType!=null) { "No audio output" }
+            // Prevent accidental use of an untrimmed source. The encoder may
+            // add a little AAC padding, but the segment must be the requested length.
+            val actual=withContext(Dispatchers.IO) {
+                val retriever=MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(temp.absolutePath)
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                        ?: error("Unknown audio duration")
+                } finally { retriever.release() }
+            }
+            require(isExpectedClipDuration(length,actual)) { "Clip duration mismatch" }
+            val values=if(reactive)try {
+                withContext(Dispatchers.IO) { clipAudioEnergy(context,Uri.fromFile(temp),0,minOf(length,actual)) }
+            } catch(e:CancellationException){throw e}
+            catch(e:Exception){
+                analysisError="Audio energy analysis failed (${e.javaClass.simpleName}); video export is still available."
+                emptyList()
+            } else emptyList()
+            ensureActive()
+            analysis=EnergyResult(startMs,length,accountRevision,temp,values)
+            retained=true
+        } catch(e:TimeoutCancellationException) {
+            analysisError="Audio preparation timed out. Retry or choose a shorter clip."
+        } catch(e:CancellationException){throw e}
+        catch(e:Exception) {
+            // Error types/codes only; do not expose signed URLs or account data.
+            analysisError=if(e is ExportException)"Audio preparation failed: ${e.errorCodeName} (${e.errorCode})."
+                else "Audio preparation failed (${e.javaClass.simpleName})."
+        } finally {
+            if(!retained)temp?.delete()
+            preparingAudio=false
+        }
     }
     val style=ClipStyle(song,m.playerLayout,m.backgroundPreferences,m.motionBackground,m.lyricsAppearance,mode,ratio,
         startMs,length,duration,if(consent)cues else emptyList(),energy)
@@ -108,52 +178,52 @@ internal fun ShareClipContent(m:RoomModel,song:Record) {
         } catch(e:Exception) { error="Couldn't open the Android share menu." }
     }
     DisposableEffect(song.id) {
-        onDispose { stopPreview();cancelExport() }
+        onDispose { stopPreview();cancelExport();analysis?.file?.delete() }
     }
-    LaunchedEffect(song.id,localUri) {
+    LaunchedEffect(accountRevision) { stopPreview();cancelExport() }
+    LaunchedEffect(song.id,clipUri,isRemote) {
         prepared=false
         try {
-            val result=withContext(Dispatchers.IO) {
-                val retriever=MediaMetadataRetriever()
-                val ms=try {
-                    retriever.setDataSource(context,localUri)
-                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-                } finally { retriever.release() }
-                val bitmap=runCatching {
-                    song.artworkUri(context)?.let { art ->
-                        openCoverStream(context,art)?.use { BitmapFactory.decodeStream(it) }
-                    }
-                }.getOrNull()
-                ms to bitmap
-            }
-            duration=result.first
-            cover=result.second
-            start=if(m.currentRecord?.tracks?.getOrNull(m.trackIndex)?.id==track.id)
-                (m.position-3000).coerceAtLeast(0L) else 0L
-            prepared=true
-            if(duration<=0)error="Couldn't read audio duration."
-        } catch(e:CancellationException){throw e}
-        catch(e:Exception){error="Couldn't read this local audio file."}
-    }
-    val lyricPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { selected ->
-        if(selected!=null)scope.launch {
-            try {
-                val parsed=withContext(Dispatchers.IO) {
-                    val raw=context.contentResolver.openInputStream(selected)?.bufferedReader()?.use { reader ->
-                        val buffer=CharArray(4096);val result=StringBuilder()
-                        while(true) {
-                            val n=reader.read(buffer);if(n<0)break
-                            require(result.length+n<=256_000) { "Lyric file too large" };result.append(buffer,0,n)
+            if(isRemote) {
+                // Prefer the actual current player duration over rounded catalog seconds.
+                val bitmap=withContext(Dispatchers.IO) {
+                    runCatching {
+                        song.artworkUri(context)?.let { art ->
+                            openCoverStream(context,art)?.use { BitmapFactory.decodeStream(it) }
                         }
-                        result.toString()
-                    } ?: error("Cannot open")
-                    parseClipLrc(raw)
+                    }.getOrNull()
                 }
-                if(parsed.isEmpty())error="No timed lyric lines found. Choose an LRC file."
-                else { importedCues=parsed;error=null }
-            } catch(e:CancellationException){throw e}
-            catch(e:Exception){error="Couldn't read the timed lyrics file."}
-        }
+                duration=if(m.currentRecord?.tracks?.getOrNull(m.trackIndex)?.id==track.id && m.duration>0)
+                    m.duration else track.seconds.toLong()*1000L
+                cover=bitmap
+                start=if(m.currentRecord?.tracks?.getOrNull(m.trackIndex)?.id==track.id)
+                    (m.position-3000).coerceAtLeast(0L) else 0L
+                prepared=true
+                if(duration<=0)error="Song duration unavailable. Play the track in Vesper first, then reopen sharing."
+            } else {
+                val uri=localUri ?: return@LaunchedEffect
+                val result=withContext(Dispatchers.IO) {
+                    val retriever=MediaMetadataRetriever()
+                    val ms=try {
+                        retriever.setDataSource(context,uri)
+                        retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                    } finally { retriever.release() }
+                    val bitmap=runCatching {
+                        song.artworkUri(context)?.let { art ->
+                            openCoverStream(context,art)?.use { BitmapFactory.decodeStream(it) }
+                        }
+                    }.getOrNull()
+                    ms to bitmap
+                }
+                duration=result.first
+                cover=result.second
+                start=if(m.currentRecord?.tracks?.getOrNull(m.trackIndex)?.id==track.id)
+                    (m.position-3000).coerceAtLeast(0L) else 0L
+                prepared=true
+                if(duration<=0)error="Couldn't read audio duration."
+            }
+        } catch(e:CancellationException){throw e}
+        catch(e:Exception){error=if(isRemote)"Couldn't load this YouTube Music track." else "Couldn't read this local audio file."}
     }
     // The preview uses the exact same renderer as the encoded video.
     LaunchedEffect(style,cover,prepared,preview) {
@@ -178,21 +248,27 @@ internal fun ShareClipContent(m:RoomModel,song:Record) {
             delay(200)
         }
     }
-    fun mediaClip()=MediaItem.Builder().setUri(localUri)
-        .setClippingConfiguration(MediaItem.ClippingConfiguration.Builder()
-            .setStartPositionMs(startMs).setEndPositionMs(startMs+length).build()).build()
+    fun mediaClip()=MediaItem.Builder().setUri(Uri.fromFile(requireNotNull(matching).file)).build()
     val busy=export!=null
-    val valid=prepared && energyReady && length>0 && consent && (!needsLyrics || cues.isNotEmpty())
+    val valid=prepared && energyReady && length>0 && consent && (!needsLyrics || (!lyricsLoading && cues.isNotEmpty()))
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-        Text("${m.playerLayout.label} · ${m.backgroundPreferences.mode.label} · ${if(m.motionBackground)"Motion on" else "Motion off"}",color=Muted)
+        Text("${m.playerLayout.label} · ${m.backgroundPreferences.mode.label} · ${if(m.motionBackground)"Motion on" else "Motion off"}${if(isRemote)" · YouTube Music (streaming)" else ""}",color=Muted)
         image?.let {
             Box(Modifier.fillMaxWidth().heightIn(max=330.dp),contentAlignment=Alignment.Center) {
                 Image(it.asImageBitmap(),"Clip preview",Modifier.heightIn(max=330.dp).aspectRatio(ratio.w.toFloat()/ratio.h))
             }
         }
         if(!prepared && error==null)LinearProgressIndicator(Modifier.fillMaxWidth())
-        if(prepared && !energyReady)Text("Analyzing clip audio for background motion…",color=Muted)
-        if(reactive && energyReady && energy.isEmpty())Text("Audio analysis unavailable; using gentle fluid motion.",color=Muted)
+        if(preparingAudio) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            Text("Preparing clip audio and background motion…",color=Muted)
+        }
+        analysisError?.let {
+            Text(it,color=MaterialTheme.colorScheme.error)
+            OutlinedButton(onClick={retryAudio++},enabled=!busy && !preparingAudio){Text("Retry audio preparation")}
+        }
+        if(reactive && energyReady && energy.isEmpty())Text("Audio decoded, but energy analysis failed; using gentle fluid motion.",color=Muted)
+        if(reactive && energyReady && energy.isNotEmpty())Text("Audio-reactive motion ready · ${energy.size} energy samples",color=Muted)
         Text("Clip duration",color=Ink)
         Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
             listOf(5,10,15,30).forEach { n ->
@@ -213,8 +289,11 @@ internal fun ShareClipContent(m:RoomModel,song:Record) {
             }
         }
         if(needsLyrics) {
-            Text(if(cues.isEmpty())"Choose your own timed LRC lyrics to use this view." else "${cues.size} timed lyric lines · uses your lyrics appearance",color=Muted)
-            OutlinedButton(onClick={lyricPicker.launch(arrayOf("text/*","application/octet-stream"))},enabled=!busy){Text("Import timed lyrics")}
+            Text(when {
+                lyricsLoading -> "Fetching timed lyrics from the lyrics API…"
+                cues.isEmpty() -> "No timed lyrics found for this song from the lyrics API."
+                else -> "${cues.size} timed lyric lines · from ${lyricsSource ?: "lyrics API"} · uses your lyrics appearance"
+            },color=Muted)
         }
         Row(verticalAlignment=Alignment.CenterVertically) {
             Checkbox(checked=consent,onCheckedChange={stopPreview();consent=it},enabled=!busy)
@@ -253,34 +332,40 @@ internal fun ShareClipContent(m:RoomModel,song:Record) {
                         override fun getBitmap(presentationTimeUs:Long):Bitmap=renderer.render(presentationTimeUs/1000)
                     }
                     val video=EditedMediaItem.Builder(MediaItem.Builder().setUri(Uri.fromFile(seed))
-                        .setImageDurationMs(length).build()).setDurationUs(length*1000).setFrameRate(30)
+                        .setMimeType("image/png").setImageDurationMs(length).build()).setDurationUs(length*1000).setFrameRate(30)
                         .setEffects(Effects(emptyList(),listOf(OverlayEffect(listOf(overlay))))).build()
                     val audio=EditedMediaItem.Builder(mediaClip()).setRemoveVideo(true).build()
                     val composition=MediaComposition.Builder(listOf(EditedMediaItemSequence(listOf(video)),EditedMediaItemSequence(listOf(audio)))).build()
-                    val transformer=Transformer.Builder(context).setVideoMimeType(MimeTypes.VIDEO_H264)
+                    val builder=Transformer.Builder(context).setVideoMimeType(MimeTypes.VIDEO_H264)
                         .setAudioMimeType(MimeTypes.AUDIO_AAC).setPortraitEncodingEnabled(true)
+                    val transformer=builder
                         .addListener(object:Transformer.Listener {
                             override fun onCompleted(composition:MediaComposition,exportResult:ExportResult) {
                                 if(exportFile!=output)return
                                 seed.delete();seedFile=null;exportFile=null;export=null
-                                if(output.isFile && output.length()>0){completedFile=output;share(output)}
-                                else error="The exported video is empty."
+                                if(output.isFile && output.length()>0 &&
+                                    exportResult.videoFrameCount>0 && exportResult.audioMimeType!=null) {
+                                    completedFile=output;share(output)
+                                } else {
+                                    output.delete()
+                                    error="Export did not contain both audio and video. Try again."
+                                }
                             }
                             override fun onError(composition:MediaComposition,exportResult:ExportResult,exportException:ExportException) {
                                 if(exportFile!=output)return
                                 seed.delete();output.delete();seedFile=null;exportFile=null;export=null
-                                error="Video export failed (${exportException.errorCode}). Try a shorter clip."
+                                error="Video export failed: ${exportException.errorCodeName} (${exportException.errorCode})."
                             }
                         }).build()
                     export=transformer
                     transformer.start(composition,output.absolutePath)
-                } catch(e:Exception){cancelExport();error="Couldn't start video export."}
+                } catch(e:Exception){cancelExport();error="Couldn't start video export (${e.javaClass.simpleName})."}
             }) {Text("Export & share MP4")}
             completedFile?.takeIf{it.exists()}?.let{file ->
                 OutlinedButton(onClick={share(file)},modifier=Modifier.fillMaxWidth()){Text("Share last exported video")}
             }
         }
         error?.let{Text(it,color=MaterialTheme.colorScheme.error)}
-        Text("720p · 30 fps · H.264 video + AAC audio. Keep this sheet open until export finishes.",color=Muted,style=MaterialTheme.typography.bodySmall)
+        Text("720p · 30 fps · H.264 video + AAC audio. Keep this sheet open until export finishes."+(if(isRemote)" Only the selected audio segment is prepared temporarily in private cache, not saved to Downloads." else ""),color=Muted,style=MaterialTheme.typography.bodySmall)
     }
 }

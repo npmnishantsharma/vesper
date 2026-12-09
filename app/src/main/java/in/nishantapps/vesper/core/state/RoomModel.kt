@@ -633,6 +633,96 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     }
     fun syncedLoadingFor(trackId:String)=syncedTrackId==trackId && syncedLoading
 
+    /**
+     * Timed lyrics for share clips, fetched automatically from the same public
+     * lyrics APIs used by the player. The user never uploads an LRC file.
+     * Works for local and YouTube Music tracks, whether or not the track is
+     * currently playing. Results are cached in [SharedLyricLines] for 15
+     * minutes, scoped to the current account revision.
+     *
+     * Priority: already-loaded player lyrics (word-timed RichLyrics, then
+     * native/synced/captions), shared cache, LyricsAggregator (Better Lyrics,
+     * Paxsenix, Unison, SimpMusic, QQ, KuGou, then LyricsPlus mirrors),
+     * LRCLIB synced lyrics, YouTube captions transcript, native YouTube Music
+     * timed lyrics. Returns the cues and a short source label, or an empty
+     * list with a null label when no timed lyrics are available.
+     */
+    suspend fun fetchClipLyrics(record: Record, track: Track): Pair<List<YouTubeTranscriptCue>, String?> {
+        val seconds = when {
+            track.id == currentRecord?.tracks?.getOrNull(trackIndex)?.id && duration in 1000L..3600000L ->
+                ((duration + 500) / 1000).toInt()
+            track.seconds in 1..3600 -> track.seconds
+            else -> 0
+        }
+        if (seconds !in 1..3600) return Pair<List<YouTubeTranscriptCue>, String?>(emptyList(), null)
+        val scope = playbackScope(app)
+        // 1) Lyrics already loaded for the player (no extra network call).
+        wordLyricsFor(track.id)?.let { rich ->
+            val shared = richLyricLines(rich)
+            if (shared.cues.isNotEmpty()) return shared.cues to shared.source
+        }
+        captionsFor(track.id).takeIf { it.isNotEmpty() }?.let { return it to timingSource(track.id) }
+        // 2) Shared cache (populated by the player or a previous clip fetch).
+        SharedLyricLines.get(LyricLineKey(scope, track.id, seconds))?.let { return it.cues to it.source }
+        val origin = track.queueOrigin(record)
+        val artist = track.artist ?: origin.artist
+        // 3) LyricsAggregator: the same providers as the in-player word lyrics.
+        val results = mutableMapOf<LyricsSource, RichLyrics>()
+        try {
+            lyricsAggregator.lookup(
+                LyricQuery(track.id.removePrefix("yt-track-").takeIf { track.isRemoteTrack },
+                    track.title, artist, origin.title.takeUnless { it == track.title }.orEmpty(), seconds),
+                LyricsSource.defaults, false
+            ) { source, result -> if (result != null) results[source] = result }
+            if (bestLyrics(results.values.toList(), lyricProviderOrder)?.hasWordTiming != true) {
+                lyricsAggregator.lookup(
+                    LyricQuery(track.id.removePrefix("yt-track-").takeIf { track.isRemoteTrack },
+                        track.title, artist, origin.title.takeUnless { it == track.title }.orEmpty(), seconds),
+                    setOf(LyricsSource.LYRICSPLUS), false
+                ) { source, result -> if (result != null) results[source] = result }
+            }
+        } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+        catch (error: Exception) { ErrorReporter.report("share_clip", "word_lyrics", error) }
+        bestLyrics(results.values.toList(), lyricProviderOrder)?.let { rich ->
+            val shared = richLyricLines(rich)
+            SharedLyricLines.put(LyricLineKey(scope, track.id, seconds), shared)
+            return shared.cues to shared.source
+        }
+        // 4) LRCLIB synced lyrics (same lookup as loadSyncedLyrics).
+        try {
+            val synced = lookupSyncedLyrics(track.title, artist, seconds)
+            if (synced.isNotEmpty()) {
+                SharedLyricLines.put(LyricLineKey(scope, track.id, seconds), LyricLines(synced, "LRCLIB", 25))
+                return synced to "LRCLIB"
+            }
+        } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+        catch (error: Exception) { ErrorReporter.report("share_clip", "synced_lyrics", error) }
+        // 5) YouTube captions transcript, then native YouTube Music timed lyrics.
+        if (track.isRemoteTrack) {
+            val videoId = track.id.removePrefix("yt-track-")
+            if (videoId.matches(Regex("[A-Za-z0-9_-]{11}"))) {
+                try {
+                    val cues = orderedPlaybackCues(youtube.transcript(videoId))
+                    if (cues.isNotEmpty()) {
+                        SharedLyricLines.put(LyricLineKey(scope, track.id, seconds), LyricLines(cues, "YouTube captions", 10))
+                        return cues to "YouTube captions"
+                    }
+                } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+                catch (error: Exception) { ErrorReporter.report("share_clip", "transcript", error) }
+                try {
+                    val page = youtube.nextPage(YouTubeWatchEndpoint(videoId))
+                    val native = orderedPlaybackCues(page.lyrics?.let { youtube.lyrics(it) }?.cues.orEmpty())
+                    if (native.isNotEmpty()) {
+                        SharedLyricLines.put(LyricLineKey(scope, track.id, seconds), LyricLines(native, "YouTube Music", 30))
+                        return native to "YouTube Music"
+                    }
+                } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+                catch (error: Exception) { ErrorReporter.report("share_clip", "native_lyrics", error) }
+            }
+        }
+        return Pair<List<YouTubeTranscriptCue>, String?>(emptyList(), null)
+    }
+
     fun loadSyncedLyrics(force:Boolean=false) {
         val record=currentRecord ?: return
         val track=record.tracks.getOrNull(trackIndex) ?: return
