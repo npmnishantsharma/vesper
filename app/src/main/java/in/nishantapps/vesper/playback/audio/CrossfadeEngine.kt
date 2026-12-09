@@ -1,7 +1,7 @@
 package `in`.nishantapps.vesper.playback.audio
 
 import `in`.nishantapps.vesper.playback.debugPlayback
-
+import `in`.nishantapps.vesper.core.diagnostics.ErrorReporter
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -11,254 +11,399 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
-/** Mixing gains for the overlap. Different songs crossfade with equal power; identical content hands off linearly. */
 internal object FadeMath {
     fun fadeOut(progress: Float): Float = cos(progress.coerceIn(0f, 1f) * PI / 2).toFloat()
     fun fadeIn(progress: Float): Float = sin(progress.coerceIn(0f, 1f) * PI / 2).toFloat()
-    /** Both decks play the same content during the handoff, so gains must sum to one. */
     fun handoff(progress: Float): Float = progress.coerceIn(0f, 1f)
 }
 
-internal enum class DeckPhase { IDLE, ARMING, READY, PLAYING, HANDOFF }
+internal enum class DeckPhase { IDLE, ARMING, READY, STARTING, PLAYING, HANDOFF, BLENDING }
 internal enum class FadeAction { NONE, ARM, START_FADE }
+internal enum class HandoffAction { WAIT, ALIGN, BLEND, SWITCH, FALLBACK }
 
-/** Pure scheduling decisions for the crossfade deck; the engine supplies the player side effects. */
+/** Scheduling is deliberately separate from Android player side effects. */
 internal object CrossfadePlanner {
-    /** Next-track loading starts this long before the boundary so remote URL resolution can finish. */
     const val PREPARE_AHEAD_MS = 12_000L
+    const val MIN_OVERLAP_MS = 750L
+    const val HANDOFF_MS = 120L
+    const val HANDOFF_TIMEOUT_MS = 3_000L
+    const val ALIGN_TOLERANCE_MS = 60L
+    const val MAX_CORRECTIONS = 1
 
     fun fadeProgress(remainingMs: Long, crossfadeMs: Long): Float =
         if (crossfadeMs <= 0L) 0f else (1f - remainingMs.toFloat() / crossfadeMs).coerceIn(0f, 1f)
 
     fun crossfading(crossfadeMs: Long, durationMs: Long, hasNext: Boolean, repeatOne: Boolean, live: Boolean): Boolean =
-        crossfadeMs > 0L && durationMs > 0L && hasNext && !repeatOne && !live
+        crossfadeMs > 0L && durationMs >= MIN_OVERLAP_MS * 2 && hasNext && !repeatOne && !live
 
-    fun tick(phase: DeckPhase, remainingMs: Long, crossfadeMs: Long, deckReady: Boolean): FadeAction {
-        if (crossfadeMs <= 0L) return FadeAction.NONE
+    /** Leave room at both ends, particularly for unusually short queue items. */
+    fun overlap(requestedMs:Long, outgoingMs:Long, incomingMs:Long):Long =
+        minOf(requestedMs, outgoingMs / 2, incomingMs / 2).coerceAtLeast(0L)
+
+    fun prepareWindow(crossfadeMs:Long,speed:Float=1f):Long =
+        crossfadeMs + (PREPARE_AHEAD_MS * speed.coerceIn(.5f,2f)).toLong()
+
+    fun tick(phase: DeckPhase, remainingMs: Long, crossfadeMs: Long, deckReady: Boolean,
+        eligible:Boolean=true, playing:Boolean=true, speed:Float=1f): FadeAction {
+        if (!eligible || !playing || crossfadeMs <= 0L || remainingMs < MIN_OVERLAP_MS) return FadeAction.NONE
         return when {
-            phase == DeckPhase.IDLE && remainingMs <= maxOf(crossfadeMs, PREPARE_AHEAD_MS) -> FadeAction.ARM
+            phase == DeckPhase.IDLE && remainingMs <= prepareWindow(crossfadeMs,speed) -> FadeAction.ARM
             phase == DeckPhase.READY && deckReady && remainingMs <= crossfadeMs -> FadeAction.START_FADE
             else -> FadeAction.NONE
         }
     }
+
+    fun handoff(primaryPlaying:Boolean, deckPlaying:Boolean, driftMs:Long, elapsedMs:Long,
+        corrections:Int, seekPending:Boolean):HandoffAction {
+        if (!deckPlaying) return HandoffAction.FALLBACK
+        if (!primaryPlaying || seekPending) {
+            return if(elapsedMs >= HANDOFF_TIMEOUT_MS)HandoffAction.FALLBACK else HandoffAction.WAIT
+        }
+        if (abs(driftMs)<=ALIGN_TOLERANCE_MS) return HandoffAction.BLEND
+        if (elapsedMs>=HANDOFF_TIMEOUT_MS || corrections>=MAX_CORRECTIONS) return HandoffAction.SWITCH
+        return HandoffAction.ALIGN
+    }
 }
 
 /**
- * True crossfade and gapless transitions on top of a normal Media3 playlist.
- *
- * The primary [ExoPlayer] keeps its queue, shuffle order, auto-advance and the MediaSession,
- * so with crossfade off nothing changes: transitions stay native and fully gapless. With
- * crossfade on, a second "deck" player loads the upcoming item early, fades in over the tail
- * of the current one, and at the boundary the primary player continues the deck's audio from
- * the exact deck position with a short identical-content handoff — one seamless stream.
- *
- * Everything degrades to a native transition if the deck is not ready in time (for example a
- * remote stream that is still resolving), so playback never stalls on the crossfade machinery.
+ * Two-player overlap on an otherwise native Media3 playlist. The primary remains the sole
+ * MediaSession / audio-focus owner. A prepared deck never plays while the primary is paused.
+ * In an interrupted overlap prefer ordinary playback over an out-of-sync second song.
+ * Native transitions with overlap disabled are untouched (actual gaplessness depends on media).
  */
 @UnstableApi
 internal class CrossfadeEngine(
     private val deckFactory: () -> ExoPlayer,
-    private val clock: () -> Long = { SystemClock.elapsedRealtime() }
+    private val clock: () -> Long = { SystemClock.elapsedRealtime() },
+    private val onAudibleGains:(Float,Float)->Unit={_,_->}
 ) {
+    private data class Target(val fromIndex:Int,val from:MediaItem,val toIndex:Int,val to:MediaItem)
     private var primary: ExoPlayer? = null
     private var deck: ExoPlayer? = null
-    private var crossfadeMs = 0L
+    private var requestedMs = 0L
+    private var activeMs = 0L
     private var phase = DeckPhase.IDLE
-    private var handoffDeadline = 0L
-    private var internalSeek = false
-    private var released = false
+    private var target:Target?=null
+    private var blocked:Pair<Int,MediaItem?>?=null
+    private var fadeWindowMs=0L
+    private var startedAt=0L
+    private var handoffElapsed=0L
+    private var blendElapsed=0L
+    private var corrections=0
+    private var seekAt=0L
+    private var expectedSeek:Long?=null
+    private var seeking=false
+    private var lastTick=0L
+    private var released=false
+    private var primaryGain=1f
+    private var deckGain=0f
     private val handler = Handler(Looper.getMainLooper())
 
     fun attach(player: ExoPlayer) {
-        primary = player
+        primary=player
+        lastTick=clock()
         player.addListener(listener)
         handler.removeCallbacks(tick)
         handler.post(tick)
     }
 
-    /** Seconds of overlap; zero restores pure gapless playlist transitions. */
+    /** Freeze an audible overlap's duration; changes apply to the next transition. */
     fun updateCrossfade(seconds: Int) {
-        val next = seconds.coerceIn(0, MAX_CROSSFADE_SECONDS) * 1000L
-        if (next == crossfadeMs) return
-        crossfadeMs = next
-        if (crossfadeMs <= 0L && phase != DeckPhase.IDLE) cancelFade("disabled")
+        val next=seconds.coerceIn(0,MAX_CROSSFADE_SECONDS)*1000L
+        if(next==requestedMs)return
+        requestedMs=next
+        if(phase==DeckPhase.ARMING || phase==DeckPhase.READY)cancelFade("setting_changed",false)
     }
 
     fun release() {
-        released = true
+        released=true
         handler.removeCallbacks(tick)
-        primary?.let { it.removeListener(listener); it.volume = 1f }
-        primary = null
-        deck?.let { it.pause(); it.stop(); it.clearMediaItems(); it.release() }
-        deck = null
+        primary?.removeListener(listener)
+        cancelFade("release",false)
+        deck?.let { it.removeListener(deckListener);it.release() }
+        deck=null;primary=null
+        onAudibleGains(0f,0f)
     }
 
-    private val tick = object : Runnable {
+    private val tick=object:Runnable {
         override fun run() {
-            if (released) return
-            runCatching { step() }
-            handler.postDelayed(this, if (phase == DeckPhase.PLAYING || phase == DeckPhase.HANDOFF) TICK_FAST_MS else TICK_MS)
+            if(released)return
+            val now=clock()
+            val elapsed=(now-lastTick).coerceIn(0L,250L)
+            lastTick=now
+            try { step(now,elapsed) }
+            catch(e:Exception) {
+                ErrorReporter.report("playback","crossfade",e)
+                cancelFade("exception")
+            }
+            if(!released)handler.postDelayed(this,if(phase==DeckPhase.IDLE)200L else 40L)
         }
     }
 
-    private fun step() {
-        val player = primary ?: return
-        if (crossfadeMs <= 0L) {
-            if (phase != DeckPhase.IDLE) cancelFade("disabled")
+    private fun intended(player:Player)=player.playWhenReady &&
+        player.playbackSuppressionReason==Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
+        player.playbackState!=Player.STATE_IDLE && player.playbackState!=Player.STATE_ENDED
+
+    private fun gains(out:Float,incoming:Float) {
+        val a=out.coerceIn(0f,1f);val b=incoming.coerceIn(0f,1f)
+        if(primaryGain!=a){primaryGain=a;primary?.volume=a}
+        if(deckGain!=b){deckGain=b;deck?.volume=b}
+        publishGains()
+    }
+
+    private fun publishGains()=onAudibleGains(
+        if(primary?.isPlaying==true)primaryGain else 0f,
+        if(deck?.isPlaying==true)deckGain else 0f)
+
+    private fun nextTarget(player:Player):Target? {
+        val from=player.currentMediaItem ?: return null
+        val next=player.nextMediaItemIndex
+        if(next==C.INDEX_UNSET || next==player.currentMediaItemIndex || next !in 0 until player.mediaItemCount)return null
+        return Target(player.currentMediaItemIndex,from,next,player.getMediaItemAt(next))
+    }
+
+    private fun isHandoff()=phase==DeckPhase.HANDOFF || phase==DeckPhase.BLENDING
+
+    private fun step(now:Long,elapsed:Long) {
+        val player=primary ?: return
+        val current=deck
+        if(isHandoff()) {
+            handoffStep(player,current,elapsed,now)
             return
         }
-        if (phase != DeckPhase.IDLE && deck?.playerError != null) {
-            cancelFade("deck_error")
+        val candidate=nextTarget(player)
+        val remaining=player.duration-player.currentPosition
+        val duration=if(phase==DeckPhase.IDLE)requestedMs else activeMs
+        val eligible=CrossfadePlanner.crossfading(duration,player.duration,candidate!=null,
+            player.repeatMode==Player.REPEAT_MODE_ONE,player.isCurrentMediaItemLive)
+        if(phase!=DeckPhase.IDLE && (!eligible || candidate!=target || current?.playerError!=null)) {
+            cancelFade("target_changed")
             return
         }
-        // The handoff always completes; eligibility is only re-checked before an overlap starts.
-        if (phase != DeckPhase.IDLE && phase != DeckPhase.HANDOFF && !CrossfadePlanner.crossfading(
-                crossfadeMs, player.duration, player.hasNextMediaItem(),
-                player.repeatMode == Player.REPEAT_MODE_ONE, player.isCurrentMediaItemLive
-            )
-        ) {
-            cancelFade("not_eligible")
+        if(!player.isPlaying) {
+            if(phase!=DeckPhase.IDLE)cancelFade("primary_interrupted",phase==DeckPhase.STARTING || phase==DeckPhase.PLAYING)
+            publishGains()
             return
         }
-        if (phase == DeckPhase.ARMING && deck?.playbackState == Player.STATE_READY) {
-            phase = DeckPhase.READY
+        if(phase==DeckPhase.IDLE && (blocked==(player.currentMediaItemIndex to player.currentMediaItem)))return
+        if(phase==DeckPhase.ARMING && current?.playbackState==Player.STATE_READY) {
+            phase=DeckPhase.READY
             debugPlayback("crossfade_deck_ready")
         }
-        val remaining = player.duration - player.currentPosition
-        when (CrossfadePlanner.tick(phase, remaining, crossfadeMs, deck?.playbackState == Player.STATE_READY)) {
-            FadeAction.ARM -> arm(player)
-            FadeAction.START_FADE -> startFade(player)
-            FadeAction.NONE -> Unit
+        if(phase==DeckPhase.IDLE) {
+            if(CrossfadePlanner.tick(phase,remaining,duration,false,eligible,true,
+                    player.playbackParameters.speed)==FadeAction.ARM && candidate!=null)arm(player,candidate)
+            return
         }
-        if (phase == DeckPhase.PLAYING) {
-            if (!player.isPlaying) return
-            val progress = CrossfadePlanner.fadeProgress(remaining, crossfadeMs)
-            player.volume = FadeMath.fadeOut(progress)
-            deck?.volume = FadeMath.fadeIn(progress)
-        } else if (phase == DeckPhase.HANDOFF) {
-            val current = deck ?: return cancelFade("no_deck")
-            val left = handoffDeadline - clock()
-            val progress = 1f - (left.toFloat() / HANDOFF_MS).coerceIn(0f, 1f)
-            player.volume = FadeMath.handoff(progress)
-            current.volume = FadeMath.handoff(1f - progress)
-            if (left <= 0L) finishHandoff()
+        if(current==null){cancelFade("missing_deck");return}
+        if(phase==DeckPhase.ARMING || phase==DeckPhase.READY) {
+            if(remaining<CrossfadePlanner.MIN_OVERLAP_MS){cancelFade("not_ready_in_time");return}
+            if(phase==DeckPhase.READY) {
+                val window=CrossfadePlanner.overlap(activeMs,player.duration,current.duration)
+                if(current.isCurrentMediaItemLive || window<CrossfadePlanner.MIN_OVERLAP_MS) {
+                    cancelFade("incoming_ineligible");return
+                }
+                if(CrossfadePlanner.tick(phase,remaining,window,current.playbackState==Player.STATE_READY,
+                        eligible,true)==FadeAction.START_FADE)startFade(player,current,now)
+            }
+            return
+        }
+        if(phase==DeckPhase.STARTING) {
+            if(current.isPlaying && remaining>=CrossfadePlanner.MIN_OVERLAP_MS) {
+                // Start at full outgoing gain, even if the decoder became ready late.
+                fadeWindowMs=remaining
+                phase=DeckPhase.PLAYING
+                debugPlayback("crossfade_fade_started")
+            } else if(remaining<CrossfadePlanner.MIN_OVERLAP_MS || now-startedAt>1_000L) {
+                cancelFade("deck_start_timeout");return
+            }
+        }
+        if(phase==DeckPhase.PLAYING) {
+            if(!current.isPlaying || current.playbackParameters!=player.playbackParameters ||
+                current.skipSilenceEnabled!=player.skipSilenceEnabled) {
+                cancelFade("deck_interrupted");return
+            }
+            val progress=CrossfadePlanner.fadeProgress(remaining,fadeWindowMs)
+            gains(FadeMath.fadeOut(progress),FadeMath.fadeIn(progress))
         }
     }
 
-    private fun arm(player: ExoPlayer) {
-        val nextIndex = player.nextMediaItemIndex
-        if (nextIndex == C.INDEX_UNSET || nextIndex !in 0 until player.mediaItemCount) return
-        val item: MediaItem = player.getMediaItemAt(nextIndex)
-        val current = deck ?: deckFactory().also { created ->
-            deck = created
-            created.addListener(deckListener)
-        }
-        current.playWhenReady = false
-        current.volume = 0f
-        current.playbackParameters = player.playbackParameters
-        current.skipSilenceEnabled = player.skipSilenceEnabled
-        current.setMediaItems(listOf(item))
+    private fun arm(player:ExoPlayer,candidate:Target) {
+        activeMs=requestedMs
+        target=candidate
+        phase=DeckPhase.ARMING
+        val current=deck ?: deckFactory().also { deck=it;it.addListener(deckListener) }
+        current.playWhenReady=false
+        current.volume=0f;deckGain=0f
+        current.playbackParameters=player.playbackParameters
+        current.skipSilenceEnabled=player.skipSilenceEnabled
+        current.setMediaItems(listOf(candidate.to))
         current.prepare()
-        phase = DeckPhase.ARMING
         debugPlayback("crossfade_deck_armed")
     }
 
-    private fun startFade(player: Player) {
-        val current = deck ?: return cancelFade("no_deck")
-        phase = DeckPhase.PLAYING
-        current.playbackParameters = player.playbackParameters
+    private fun startFade(player:ExoPlayer,current:ExoPlayer,now:Long) {
+        phase=DeckPhase.STARTING
+        startedAt=now
+        current.playbackParameters=player.playbackParameters
+        current.skipSilenceEnabled=player.skipSilenceEnabled
+        gains(1f,0f)
         current.play()
-        debugPlayback("crossfade_fade_started")
     }
 
-    /**
-     * The primary player just auto-advanced into the item the deck has been playing. Continue
-     * the deck's audio on the primary player from the deck position and blend the two identical
-     * streams over [HANDOFF_MS] so the swap of output tracks is inaudible.
-     */
-    private fun handoff(player: Player, current: ExoPlayer) {
-        val position = current.currentPosition.coerceAtLeast(0L)
-        internalSeek = true
-        player.seekTo(position)
-        player.volume = 0f
-        current.volume = 1f
-        phase = DeckPhase.HANDOFF
-        handoffDeadline = clock() + HANDOFF_MS
-        debugPlayback("crossfade_handoff")
+    /** Keep the already-playing next track audible while the primary seeks into it. */
+    private fun beginHandoff(player:Player,current:ExoPlayer) {
+        phase=DeckPhase.HANDOFF
+        handoffElapsed=0;blendElapsed=0;corrections=0
+        gains(0f,1f)
+        alignPrimary(player,current,0L)
+        debugPlayback("crossfade_handoff_wait")
+    }
+
+    private fun alignPrimary(player:Player,current:ExoPlayer,lead:Long) {
+        val duration=player.duration.takeIf{it>0} ?: current.duration.takeIf{it>0}
+        val wanted=(current.currentPosition+lead).coerceAtLeast(0L)
+        val position=if(duration!=null)wanted.coerceAtMost(duration-1) else wanted
+        expectedSeek=position
+        seekAt=clock()
+        seeking=true
+        try { player.seekTo(position) } finally { seeking=false }
+    }
+
+    private fun handoffStep(player:ExoPlayer,current:ExoPlayer?,elapsed:Long,now:Long) {
+        val expected=target
+        if(current==null || expected==null || player.currentMediaItem!=expected.to ||
+            player.currentMediaItemIndex!=expected.toIndex || current.playerError!=null ||
+            player.playbackState==Player.STATE_IDLE || player.playbackState==Player.STATE_ENDED) {
+            cancelFade("handoff_invalid");return
+        }
+        if(!intended(player)) {
+            current.pause()
+            publishGains()
+            return
+        }
+        if(!current.playWhenReady)current.play()
+        handoffElapsed+=elapsed
+        // A pending seek can clear synchronously; do not trust isPlaying until at least one tick.
+        val pending=now-seekAt<120L
+        val drift=player.currentPosition-current.currentPosition
+        if(handoffElapsed>=CrossfadePlanner.HANDOFF_TIMEOUT_MS) {
+            if(player.isPlaying && !pending)finishHandoff()
+            else cancelFade("handoff_timeout")
+            return
+        }
+        if(phase==DeckPhase.BLENDING) {
+            if(!player.isPlaying || pending || abs(drift)>CrossfadePlanner.ALIGN_TOLERANCE_MS*2) {
+                phase=DeckPhase.HANDOFF;blendElapsed=0;gains(0f,1f)
+            } else if(!current.isPlaying) {
+                finishHandoff();return
+            } else {
+                blendElapsed+=elapsed
+                val p=(blendElapsed.toFloat()/CrossfadePlanner.HANDOFF_MS).coerceIn(0f,1f)
+                gains(FadeMath.handoff(p),FadeMath.handoff(1f-p))
+                if(p>=1f)finishHandoff()
+                return
+            }
+        }
+        // Allow a resumed or briefly buffering deck to become audible before abandoning it,
+        // but never wait indefinitely on a muted primary.
+        if(!current.isPlaying && !player.isPlaying && handoffElapsed<CrossfadePlanner.HANDOFF_TIMEOUT_MS)return
+        when(CrossfadePlanner.handoff(player.isPlaying,current.isPlaying,drift,handoffElapsed,corrections,pending)) {
+            HandoffAction.WAIT->gains(0f,1f)
+            HandoffAction.ALIGN->{
+                corrections++
+                val lead=((now-seekAt).coerceIn(0L,250L)*player.playbackParameters.speed).toLong()
+                alignPrimary(player,current,lead)
+            }
+            HandoffAction.BLEND->{phase=DeckPhase.BLENDING;blendElapsed=0;gains(0f,1f)}
+            HandoffAction.SWITCH->{debugPlayback("crossfade_handoff_unaligned");finishHandoff()}
+            HandoffAction.FALLBACK->cancelFade("handoff_timeout_or_deck_stall")
+        }
     }
 
     private fun finishHandoff() {
-        primary?.volume = 1f
-        deck?.let { it.pause(); it.playWhenReady = false; it.stop(); it.clearMediaItems() }
-        phase = DeckPhase.IDLE
+        clearDeck()
         debugPlayback("crossfade_handoff_done")
     }
 
-    private fun cancelFade(reason: String) {
-        if (phase == DeckPhase.IDLE) return
-        if (phase == DeckPhase.PLAYING || phase == DeckPhase.HANDOFF) primary?.volume = 1f
-        deck?.let { it.pause(); it.playWhenReady = false; it.volume = 0f; it.stop(); it.clearMediaItems() }
-        phase = DeckPhase.IDLE
-        debugPlayback("crossfade_cancel_" + reason)
+    private fun clearDeck() {
+        // Reset state before calling player APIs that can deliver reentrant callbacks.
+        phase=DeckPhase.IDLE;target=null;expectedSeek=null
+        activeMs=0;fadeWindowMs=0;handoffElapsed=0;blendElapsed=0;corrections=0
+        gains(1f,0f)
+        deck?.let { it.pause();it.stop();it.clearMediaItems() }
+        publishGains()
     }
 
-    private val listener = object : Player.Listener {
-        override fun onEvents(player: Player, events: Player.Events) {
-            if (events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED) &&
-                (phase == DeckPhase.PLAYING || phase == DeckPhase.HANDOFF)
-            ) deck?.playWhenReady = player.playWhenReady
-            if (events.contains(Player.EVENT_PLAYBACK_PARAMETERS_CHANGED) && phase != DeckPhase.IDLE)
-                deck?.playbackParameters = player.playbackParameters
-            // Queue, shuffle or repeat changes can retarget what plays next; drop a primed deck.
-            if ((events.contains(Player.EVENT_TIMELINE_CHANGED) ||
-                        events.contains(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED) ||
-                        events.contains(Player.EVENT_REPEAT_MODE_CHANGED)) &&
-                (phase == DeckPhase.ARMING || phase == DeckPhase.READY || phase == DeckPhase.PLAYING)
-            ) cancelFade("queue_changed")
-            if (events.contains(Player.EVENT_PLAYER_ERROR)) cancelFade("player_error")
+    private fun cancelFade(reason:String,block:Boolean=true) {
+        if(phase==DeckPhase.IDLE)return
+        if(block)primary?.let{blocked=it.currentMediaItemIndex to it.currentMediaItem}
+        clearDeck()
+        debugPlayback("crossfade_cancel_"+reason)
+    }
+
+    private val listener=object:Player.Listener {
+        override fun onEvents(player:Player,events:Player.Events) {
+            if(phase!=DeckPhase.IDLE) {
+                if(!intended(player)) {
+                    if(isHandoff()){deck?.pause();publishGains()}
+                    else cancelFade("pause_or_focus",phase==DeckPhase.PLAYING || phase==DeckPhase.STARTING)
+                } else if(!player.isPlaying && (phase==DeckPhase.PLAYING || phase==DeckPhase.STARTING)) {
+                    cancelFade("primary_buffering")
+                }
+                if(events.contains(Player.EVENT_PLAYBACK_PARAMETERS_CHANGED)) {
+                    if(phase==DeckPhase.PLAYING || phase==DeckPhase.STARTING)cancelFade("speed_changed")
+                    else deck?.playbackParameters=player.playbackParameters
+                }
+                if(!isHandoff() && phase!=DeckPhase.IDLE &&
+                    (nextTarget(player)!=target || player.repeatMode==Player.REPEAT_MODE_ONE))
+                    cancelFade("queue_changed",false)
+                if(events.contains(Player.EVENT_PLAYER_ERROR))cancelFade("primary_error")
+            }
+            publishGains()
         }
 
-        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            if (phase != DeckPhase.PLAYING && phase != DeckPhase.HANDOFF) return
-            val current = deck
-            val player = primary
-            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && player != null && current != null &&
-                current.playWhenReady && current.mediaItemCount == 1 &&
-                current.currentMediaItem?.mediaId == mediaItem?.mediaId
-            ) {
-                handoff(player, current)
-                return
-            }
-            cancelFade("transition_" + reason)
+        override fun onMediaItemTransition(mediaItem:MediaItem?,reason:Int) {
+            blocked=null
+            if(phase==DeckPhase.IDLE)return
+            val current=deck
+            val player=primary
+            val expected=target
+            if(phase==DeckPhase.PLAYING && reason==Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
+                player!=null && current!=null && expected!=null && intended(player) && current.isPlaying &&
+                player.currentMediaItemIndex==expected.toIndex && mediaItem==expected.to &&
+                current.currentMediaItem==expected.to) {
+                beginHandoff(player,current)
+            } else cancelFade("transition_"+reason,false)
         }
 
-        override fun onPositionDiscontinuity(
-            oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int
-        ) {
-            if (internalSeek) {
-                internalSeek = false
+        override fun onPositionDiscontinuity(oldPosition:Player.PositionInfo,newPosition:Player.PositionInfo,reason:Int) {
+            if(reason==Player.DISCONTINUITY_REASON_AUTO_TRANSITION || reason==Player.DISCONTINUITY_REASON_INTERNAL)return
+            val expected=expectedSeek
+            if(isHandoff() && reason==Player.DISCONTINUITY_REASON_SEEK &&
+                (seeking || (expected!=null && clock()-seekAt<500L &&
+                    abs(newPosition.positionMs-expected)<=CrossfadePlanner.ALIGN_TOLERANCE_MS))) {
+                expectedSeek=null
                 return
             }
-            if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION ||
-                reason == Player.DISCONTINUITY_REASON_INTERNAL
-            ) return
-            if (phase == DeckPhase.PLAYING || phase == DeckPhase.HANDOFF) cancelFade("discontinuity_" + reason)
+            blocked=null
+            cancelFade("discontinuity_"+reason,false)
         }
     }
 
-    private val deckListener = object : Player.Listener {
-        override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+    private val deckListener=object:Player.Listener {
+        override fun onIsPlayingChanged(isPlaying:Boolean) {
+            if(!isPlaying && phase==DeckPhase.PLAYING)cancelFade("deck_buffering")
+            publishGains()
+        }
+        override fun onPlayerError(error:androidx.media3.common.PlaybackException) {
             cancelFade("deck_error")
         }
     }
 
-    companion object {
-        const val MAX_CROSSFADE_SECONDS = 12
-        private const val HANDOFF_MS = 150L
-        private const val TICK_MS = 250L
-        private const val TICK_FAST_MS = 50L
-    }
+    companion object { const val MAX_CROSSFADE_SECONDS=12 }
 }

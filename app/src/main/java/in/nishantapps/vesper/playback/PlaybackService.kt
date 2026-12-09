@@ -42,8 +42,38 @@ object AudioPulse {
     @Volatile var beat: Float = 0f
 }
 
+internal data class PulseFrame(val energy:Float=0f,val bass:Float=0f,val beat:Float=0f)
+
+private fun publishPulse(frame:PulseFrame) {
+    AudioPulse.energy=frame.energy
+    AudioPulse.bass=frame.bass
+    AudioPulse.beat=frame.beat
+}
+
+/** Each decoder reports its own PCM observations. Muted/preparing decks cannot drive
+ * the shared visuals, and the mixer uses the engine's audible gains during overlap. */
+internal class AudiblePulseMixer(private val publish:(PulseFrame)->Unit=::publishPulse) {
+    private var primary=PulseFrame()
+    private var secondary=PulseFrame()
+    private var a=0f
+    private var b=0f
+    @Synchronized fun sample(incoming:Boolean,frame:PulseFrame) {
+        if(incoming)secondary=frame else primary=frame
+        emit()
+    }
+    @Synchronized fun gains(primaryGain:Float,secondaryGain:Float) {
+        a=primaryGain.coerceIn(0f,1f);b=secondaryGain.coerceIn(0f,1f)
+        emit()
+    }
+    private fun emit() {
+        fun mix(x:Float,y:Float)=sqrt((x*a)*(x*a)+(y*b)*(y*b)).coerceIn(0f,1f)
+        publish(PulseFrame(mix(primary.energy,secondary.energy),
+            mix(primary.bass,secondary.bass),maxOf(primary.beat*a,secondary.beat*b).coerceIn(0f,1f)))
+    }
+}
+
 @UnstableApi
-internal class PulseProcessor : BaseAudioProcessor() {
+internal class PulseProcessor(private val publish:(PulseFrame)->Unit=::publishPulse) : BaseAudioProcessor() {
     private var low = 0f
     private var baseline = .02f
     private var envelope = 0f
@@ -88,9 +118,8 @@ internal class PulseProcessor : BaseAudioProcessor() {
             baseline = baseline * .96f + b * .04f
             val hit = ((b - baseline * 1.18f) * 30f).coerceIn(0f, 1f)
             envelope = maxOf(hit, envelope * .86f)
-            AudioPulse.energy = (rms * 3.8f).coerceIn(0f, 1f)
-            AudioPulse.bass = (b * 7f).coerceIn(0f, 1f)
-            AudioPulse.beat = envelope
+            publish(PulseFrame((rms * 3.8f).coerceIn(0f,1f),
+                (b * 7f).coerceIn(0f,1f),envelope))
         }
         replaceOutputBuffer(byteCount).put(scratch).flip()
     }
@@ -99,9 +128,7 @@ internal class PulseProcessor : BaseAudioProcessor() {
         low = 0f
         baseline = .02f
         envelope = 0f
-        AudioPulse.energy = 0f
-        AudioPulse.bass = 0f
-        AudioPulse.beat = 0f
+        publish(PulseFrame())
     }
 
     override fun onReset() {
@@ -153,11 +180,12 @@ class PlaybackService : MediaSessionService() {
         audioPrefs=audioPreferences(applicationContext)
         // Each AudioSink owns its processors; a shared processor instance would mix two decode threads.
         val toneProcessors=CopyOnWriteArrayList<ToneProcessor>()
-        val factory = object : DefaultRenderersFactory(this) {
+        val pulses=AudiblePulseMixer()
+        fun renderers(incoming:Boolean)=object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
                 context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean
             ): AudioSink = DefaultAudioSink.Builder(context)
-                .setAudioProcessors(arrayOf(PulseProcessor(),ToneProcessor(AudioPreferences.read(audioPrefs)).also(toneProcessors::add)))
+                .setAudioProcessors(arrayOf(PulseProcessor{pulses.sample(incoming,it)},ToneProcessor(AudioPreferences.read(audioPrefs)).also(toneProcessors::add)))
                 .setEnableFloatOutput(false)
                 .setEnableAudioTrackPlaybackParams(false)
                 .build()
@@ -170,7 +198,7 @@ class PlaybackService : MediaSessionService() {
         val sources = RemoteMediaSourceFactory(
             applicationContext, provider, DefaultMediaSourceFactory(DefaultDataSource.Factory(this, http)), http
         )
-        val player = ExoPlayer.Builder(this, factory)
+        val player = ExoPlayer.Builder(this, renderers(false))
             .setMediaSourceFactory(sources.setLoadErrorHandlingPolicy(
                 object : DefaultLoadErrorHandlingPolicy() {
                     override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
@@ -193,12 +221,12 @@ class PlaybackService : MediaSessionService() {
         // The crossfade deck mirrors the primary audio chain but never takes audio focus or noisy routing:
         // it only overlaps the incoming track while the primary player keeps the MediaSession.
         crossfade = CrossfadeEngine(deckFactory = {
-            ExoPlayer.Builder(this, factory)
+            ExoPlayer.Builder(this, renderers(true))
                 .setMediaSourceFactory(sources)
                 .setAudioAttributes(AudioAttributes.DEFAULT, false)
                 .setHandleAudioBecomingNoisy(false)
                 .build()
-        })
+        },onAudibleGains=pulses::gains)
         fun applyAudioPreferences() {
             val settings=AudioPreferences.read(audioPrefs)
             toneProcessors.forEach { it.preferences=settings }

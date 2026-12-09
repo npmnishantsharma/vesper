@@ -20,7 +20,7 @@ internal data class AudioPreferences(
     val bands:List<Int> = EqPreset.FLAT.bands,
     val normalization:Boolean=false,val skipSilence:Boolean=false,
     val balance:Int=0,
-    /** Seconds of overlap between tracks; 0 keeps fully gapless transitions. */
+    /** Seconds of overlap between tracks; 0 uses native Media3 playlist transitions. */
     val crossfadeSeconds:Int=0
 ) {
     companion object {

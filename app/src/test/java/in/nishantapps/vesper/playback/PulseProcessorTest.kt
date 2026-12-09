@@ -99,6 +99,32 @@ class PulseProcessorTest {
         assertFalse(processor.isActive)
     }
 
+    @Test fun mutedDeckAndItsFlushCannotOverrideThePrimaryVisuals() {
+        var observed=PulseFrame()
+        val mixer=AudiblePulseMixer { observed=it }
+        val main=PulseFrame(.5f,.4f,.3f)
+        mixer.gains(1f,0f)
+        mixer.sample(false,main)
+        mixer.sample(true,PulseFrame(1f,1f,1f))
+        assertEquals(main,observed)
+        mixer.sample(true,PulseFrame())
+        assertEquals(main,observed)
+    }
+
+    @Test fun pulseMixerFollowsAudibleDeckGainsAndStopsWhenMuted() {
+        var observed=PulseFrame()
+        val mixer=AudiblePulseMixer { observed=it }
+        mixer.sample(false,PulseFrame(.6f,.5f,.4f))
+        mixer.sample(true,PulseFrame(.8f,.7f,.9f))
+        mixer.gains(0f,1f)
+        assertEquals(.8f,observed.energy,1e-5f)
+        assertEquals(.9f,observed.beat,1e-5f)
+        mixer.gains(.70710678f,.70710678f)
+        assertEquals(kotlin.math.sqrt(.5f),observed.energy,1e-5f)
+        mixer.gains(0f,0f)
+        assertEquals(PulseFrame(),observed)
+    }
+
     private fun pcm16(vararg samples: Short): ByteBuffer {
         val buffer = ByteBuffer.allocateDirect(samples.size * 2).order(ByteOrder.nativeOrder())
         samples.forEach { buffer.putShort(it) }

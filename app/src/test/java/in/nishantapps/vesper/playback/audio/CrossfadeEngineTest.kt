@@ -63,12 +63,12 @@ class CrossfadeEngineTest {
     @Test fun plannerArmsInsideThePrepareWindow() {
         assertEquals(FadeAction.ARM, CrossfadePlanner.tick(DeckPhase.IDLE, 11_000, 6_000, deckReady = false))
         assertEquals(FadeAction.ARM, CrossfadePlanner.tick(DeckPhase.IDLE, 6_000, 6_000, deckReady = false))
-        assertEquals(FadeAction.NONE, CrossfadePlanner.tick(DeckPhase.IDLE, 13_000, 6_000, deckReady = false))
+        assertEquals(FadeAction.NONE, CrossfadePlanner.tick(DeckPhase.IDLE, 19_000, 6_000, deckReady = false))
     }
 
     @Test fun plannerStartsTheFadeOnlyWithAReadyDeck() {
         assertEquals(FadeAction.START_FADE, CrossfadePlanner.tick(DeckPhase.READY, 5_000, 6_000, deckReady = true))
-        assertEquals(FadeAction.START_FADE, CrossfadePlanner.tick(DeckPhase.READY, 0, 6_000, deckReady = true))
+        assertEquals(FadeAction.NONE, CrossfadePlanner.tick(DeckPhase.READY, 0, 6_000, deckReady = true))
         assertEquals(FadeAction.NONE, CrossfadePlanner.tick(DeckPhase.READY, 5_000, 6_000, deckReady = false))
         assertEquals(FadeAction.NONE, CrossfadePlanner.tick(DeckPhase.READY, 7_000, 6_000, deckReady = true))
     }
@@ -77,5 +77,49 @@ class CrossfadeEngineTest {
         DeckPhase.entries.forEach { phase ->
             assertEquals(phase.name, FadeAction.NONE, CrossfadePlanner.tick(phase, 100, 0, deckReady = true))
         }
+    }
+
+    @Test fun neitherPreloadNorOverlapStartsWhenPausedOrIneligible() {
+        for(phase in listOf(DeckPhase.IDLE,DeckPhase.READY)) {
+            assertEquals(FadeAction.NONE,CrossfadePlanner.tick(phase,5000,6000,true,playing=false))
+            assertEquals(FadeAction.NONE,CrossfadePlanner.tick(phase,5000,6000,true,eligible=false))
+        }
+    }
+
+    @Test fun maximumOverlapStillHasExtraPreparationTime() {
+        assertEquals(24000L,CrossfadePlanner.prepareWindow(12000))
+        assertEquals(36000L,CrossfadePlanner.prepareWindow(12000,2f))
+        assertEquals(FadeAction.ARM,CrossfadePlanner.tick(DeckPhase.IDLE,23000,12000,false))
+        assertEquals(FadeAction.NONE,CrossfadePlanner.tick(DeckPhase.IDLE,25000,12000,false))
+    }
+
+    @Test fun shortTracksCannotBeConsumedByTheOverlap() {
+        assertEquals(2000L,CrossfadePlanner.overlap(12000,4000,180000))
+        assertEquals(1500L,CrossfadePlanner.overlap(12000,180000,3000))
+        assertEquals(0L,CrossfadePlanner.overlap(12000,180000,-1))
+        assertFalse(CrossfadePlanner.crossfading(6000,1000,true,false,false))
+    }
+
+    @Test fun lateStartBeginsAtFullOutgoingGain() {
+        val actualWindow=2100L
+        assertEquals(1f,FadeMath.fadeOut(CrossfadePlanner.fadeProgress(actualWindow,actualWindow)),1e-4f)
+        assertEquals(0f,FadeMath.fadeIn(CrossfadePlanner.fadeProgress(actualWindow,actualWindow)),1e-4f)
+        assertEquals(FadeAction.NONE,CrossfadePlanner.tick(DeckPhase.READY,500,6000,true))
+    }
+
+    @Test fun handoffWaitsForPrimaryReadinessAndPendingSeek() {
+        assertEquals(HandoffAction.WAIT,CrossfadePlanner.handoff(false,true,0,100,0,false))
+        assertEquals(HandoffAction.WAIT,CrossfadePlanner.handoff(true,true,0,100,0,true))
+        assertEquals(HandoffAction.BLEND,CrossfadePlanner.handoff(true,true,35,400,0,false))
+    }
+
+    @Test fun misalignedHandoffCorrectsOnceRatherThanMixingDifferentPositions() {
+        assertEquals(HandoffAction.ALIGN,CrossfadePlanner.handoff(true,true,-250,200,0,false))
+        assertEquals(HandoffAction.SWITCH,CrossfadePlanner.handoff(true,true,-250,800,1,false))
+    }
+
+    @Test fun stalledHandoffHasBoundedFallback() {
+        assertEquals(HandoffAction.FALLBACK,CrossfadePlanner.handoff(false,true,0,3000,0,false))
+        assertEquals(HandoffAction.FALLBACK,CrossfadePlanner.handoff(true,false,0,100,0,false))
     }
 }

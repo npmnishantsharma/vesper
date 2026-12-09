@@ -23,8 +23,8 @@ Keep Vesper lightweight, with a distinctive liquid glass interface and reliable 
 | Swipe gestures for player | Implemented; device touch QA pending | High |
 | Lyrics font and size customization | Implemented; device and launcher QA pending | High |
 | Android home-screen widgets | Implemented; launcher/device QA pending | High |
-| True crossfade | Pending | High |
-| Gapless playback verification | Partial | High |
+| True crossfade | Implemented; readiness-aware dual-player handoff, interruption fallback; device audio QA pending | High |
+| Gapless playback verification | Native Media3 transitions when crossfade is off; local/remote continuity QA pending | High |
 | Sleep timer | Temporarily hidden; implemented in ViewModel, service lifecycle work pending | High |
 | Advanced offline library | Downloads temporarily hidden; existing audio stays accessible on device. Background transfer, management and device QA pending | High |
 | Moods, genres and charts | Pending | Medium |
