@@ -16,6 +16,7 @@ import `in`.nishantapps.vesper.ui.library.*
 import `in`.nishantapps.vesper.ui.navigation.*
 import `in`.nishantapps.vesper.ui.onboarding.*
 import `in`.nishantapps.vesper.ui.player.*
+import `in`.nishantapps.vesper.ui.player.share.ShareClipContent
 import `in`.nishantapps.vesper.ui.playlists.*
 import `in`.nishantapps.vesper.ui.search.*
 import `in`.nishantapps.vesper.ui.settings.*
@@ -163,6 +164,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
     var chosenMix by remember(m.youtubeAccountRevision) { mutableStateOf<Record?>(null) }
     val insightScope=rememberCoroutineScope()
     var playlistSong by remember { mutableStateOf<SongMenuTarget?>(null) }
+    var clipSong by remember { mutableStateOf<Record?>(null) }
     var playlistSort by remember(m.selected?.id) { mutableStateOf(PlaylistSort.MANUAL) }
     var libraryLayoutTarget by remember { mutableStateOf(LibraryLayoutTarget.ALL) }
     var confirmHomeReset by remember { mutableStateOf(false) }
@@ -566,7 +568,8 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                         SongMenuContent(m,target,m::closeSongMenu,
                             if(m.screen==Screen.PLAYER) ({ m.closeSongMenu();sheet="Player options" }) else null,
                             onPlaylist={playlistSong=it;m.closeSongMenu();sheet="Add to playlist"},
-                            onDownload={m.closeSongMenu();m.clearDownloadError();sheet="Download audio"})
+                            onDownload={m.closeSongMenu();m.clearDownloadError();sheet="Download audio"},
+                            onShareClip={clipSong=it;m.closeSongMenu();sheet="Share music clip"})
                     }
                 }
                 "sheet:Add to library" -> LibraryAddContent(
@@ -725,6 +728,9 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                                     Text(if(m.youtubeAccountSaved) "Reconnect account" else "Sign in with Google")
                                 }
                             }
+                        }
+                        "Share music clip" -> clipSong?.let { song ->
+                            ShareClipContent(m,song)
                         }
                         "Player options" -> PlayerOptionsMenu(m,r,onOpen={sheet=it},onCover={chooseCover(it);sheet=null})
                         "Related music" -> {

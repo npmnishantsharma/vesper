@@ -3,6 +3,9 @@ package `in`.nishantapps.vesper.data.downloads
 import android.content.Context
 import android.net.Uri
 import android.media.MediaMetadataRetriever
+import android.graphics.BitmapFactory
+import `in`.nishantapps.vesper.data.artwork.openCoverStream
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.io.File
@@ -39,7 +42,7 @@ internal class AudioDownloads(private val context:Context) {
      * Saves a direct HTTPS audio file. [headers] carries stream authorization for catalog
      * downloads; [title] and [artist] override embedded tags when the stream carries none.
      */
-    suspend fun download(raw:String,headers:Map<String,String>=emptyMap(),title:String?=null,artist:String?=null,
+    suspend fun download(raw:String,headers:Map<String,String> = emptyMap(),title:String?=null,artist:String?=null,
                          progress:(Long,Long?)->Unit):SavedAudio {
         var uri=directAudioUri(raw) ?: error("Enter a direct HTTPS audio-file URL.")
         repeat(5) {
@@ -74,12 +77,59 @@ internal class AudioDownloads(private val context:Context) {
             ?: error("Could not open audio file.")
     }
 
-    /** Removes a saved copy and its extracted cover. */
+    /**
+     * Keep a permanent offline copy of the catalog/local artwork if the audio
+     * does not contain its own cover. Reuse the existing validated image loader.
+     * Artwork failures must not discard an otherwise successful audio download.
+     */
+    suspend fun withOfflineCover(saved:SavedAudio,artUri:String?):SavedAudio {
+        if(saved.cover!=null || artUri.isNullOrBlank())return saved
+        val uri=Uri.parse(artUri)
+        if(uri.scheme !in setOf("https","file","content"))return saved
+        val cover=File(directory,"${saved.id}.jpg")
+        val temp=File(directory,"${saved.id}.cover.part")
+        var complete=false
+        try {
+            val stream=openCoverStream(context,uri) ?: return saved
+            stream.use { input ->
+                temp.outputStream().buffered().use { output ->
+                    val buffer=ByteArray(16*1024)
+                    var size=0L
+                    while(true) {
+                        currentCoroutineContext().ensureActive()
+                        val count=input.read(buffer)
+                        if(count<0)break
+                        if(count==0)continue
+                        size+=count
+                        if(size>8L*1024*1024)return saved
+                        output.write(buffer,0,count)
+                    }
+                }
+            }
+            val bounds=BitmapFactory.Options().apply { inJustDecodeBounds=true }
+            BitmapFactory.decodeFile(temp.absolutePath,bounds)
+            if(bounds.outWidth !in 1..8192 || bounds.outHeight !in 1..8192)return saved
+            currentCoroutineContext().ensureActive()
+            if(!temp.renameTo(cover))return saved
+            complete=true
+            return saved.copy(cover=cover)
+        } catch(e:CancellationException) {
+            throw e
+        } catch(e:Exception) {
+            return saved
+        } finally {
+            temp.delete()
+            if(!complete)cover.delete()
+        }
+    }
+
+    /** Removes a saved copy and its extracted or downloaded cover. */
     fun delete(id:String):Boolean {
         if(!id.startsWith("local-"))return false
         val audio=File(directory,"$id.audio").delete()
         val partial=File(directory,"$id.part").delete()
         File(directory,"$id.jpg").delete()
+        File(directory,"$id.cover.part").delete()
         return audio || partial
     }
 

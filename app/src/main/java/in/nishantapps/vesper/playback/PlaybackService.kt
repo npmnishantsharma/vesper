@@ -28,6 +28,7 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import kotlinx.coroutines.launch
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.CopyOnWriteArrayList
@@ -112,6 +113,8 @@ internal class PulseProcessor : BaseAudioProcessor() {
 @UnstableApi
 class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
+    private var debugHaptics: DebugHapticPlayback? = null
+    private var debugHapticJob: kotlinx.coroutines.Job? = null
     private var audioProvider: DirectAudioProvider? = null
     private lateinit var lastPlayback: LastPlaybackStore
     private lateinit var insights:PlaybackInsights
@@ -290,6 +293,12 @@ class PlaybackService : MediaSessionService() {
         val activity = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         session = MediaSession.Builder(this, player).setSessionActivity(activity).build()
+        if (BuildConfig.DEBUG) {
+            debugHaptics = DebugHapticPlayback(this, player)
+            debugHapticJob = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main.immediate).launch {
+                DebugHapticTracks.track.collect { debugHaptics?.refresh() }
+            }
+        }
         WidgetUpdates.publish(applicationContext,player)
         checkpointHandler.postDelayed(checkpoint, 5000L)
         ensureWidgetTick()
@@ -302,6 +311,9 @@ class PlaybackService : MediaSessionService() {
         checkpointHandler.removeCallbacks(widgetTick)
         audioListener?.let(audioPrefs::unregisterOnSharedPreferenceChangeListener)
         audioListener=null
+        debugHapticJob?.cancel()
+        debugHaptics?.close()
+        debugHaptics=null
         crossfade.release()
         session?.let { insights.sample(it.player);lastPlayback.save(it.player); WidgetUpdates.publish(applicationContext,it.player,stopped=true); it.player.release(); it.release() }
         session = null

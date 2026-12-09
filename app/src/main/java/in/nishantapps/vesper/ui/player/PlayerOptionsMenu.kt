@@ -3,6 +3,12 @@ package `in`.nishantapps.vesper.ui.player
 import `in`.nishantapps.vesper.core.model.*
 import `in`.nishantapps.vesper.core.state.RoomModel
 import `in`.nishantapps.vesper.ui.components.*
+import `in`.nishantapps.vesper.BuildConfig
+import `in`.nishantapps.vesper.playback.DebugHapticTracks
+import `in`.nishantapps.vesper.playback.DebugHapticRecording
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -43,6 +49,50 @@ internal fun PlayerOptionsMenu(m:RoomModel,record:Record?,onOpen:(String)->Unit,
             PlayerOptionRow(RecordIcons.Album,"Player layout",m.playerLayout.label){onOpen("Player layout")}
             PlayerOptionDivider()
             PlayerOptionRow(RecordIcons.Lyrics,"Lyrics appearance","Font, size & highlight"){onOpen("Lyrics appearance")}
+            if (BuildConfig.DEBUG) {
+                val imported by DebugHapticTracks.track.collectAsState()
+                val recording by DebugHapticRecording.active.collectAsState()
+                val recordingAvailable by DebugHapticRecording.available.collectAsState()
+                val exportRecording = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+                    uri?.let(m::exportDebugHapticRecording)
+                }
+                val currentId = m.currentRecord?.tracks?.getOrNull(m.trackIndex)?.id
+                var requestedId by rememberSaveable { mutableStateOf<String?>(null) }
+                val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                    val id = requestedId
+                    requestedId = null
+                    if (uri != null && id != null) m.importDebugHaptics(uri,id)
+                }
+                if (currentId != null) {
+                    PlayerOptionDivider()
+                    PlayerOptionRow(RecordIcons.Equalizer,"Import haptic JSON",
+                        if (imported?.mediaId == currentId) "${imported?.eventCount} events loaded · replace"
+                        else "Debug · play haptics for this song") {
+                        requestedId = currentId
+                        picker.launch(arrayOf("application/json","text/plain","application/octet-stream"))
+                    }
+                }
+                if(recording || (imported!=null && imported?.mediaId==currentId)) {
+                    PlayerOptionDivider()
+                    PlayerOptionRow(RecordIcons.Equalizer,
+                        if(recording)"Stop haptic recording" else "Start haptic recording",
+                        if(recording)"Recording vibrator commands · tap to stop" else "Capture a new playback trace") {
+                        if(recording)m.stopDebugHapticRecording() else m.startDebugHapticRecording()
+                    }
+                }
+                if(recordingAvailable) {
+                    PlayerOptionDivider()
+                    PlayerOptionRow(RecordIcons.Equalizer,"Export haptic recording","Save captured commands as JSON") {
+                        exportRecording.launch("haptictune-playback-${System.currentTimeMillis()}.json")
+                    }
+                }
+                if (imported != null) {
+                    PlayerOptionDivider()
+                    PlayerOptionRow(RecordIcons.Equalizer,"Stop imported haptics","Clear temporary haptic track") {
+                        m.clearDebugHaptics()
+                    }
+                }
+            }
             if(record?.remoteKind!=null) {
                 PlayerOptionDivider()
                 PlayerOptionRow(RecordIcons.YouTube,"YouTube Music account",if(m.youtubeAccountConnected)"Connected" else "Manage account"){

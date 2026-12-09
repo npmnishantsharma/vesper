@@ -31,7 +31,7 @@ internal fun Modifier.songClickable(m:RoomModel,record:Record,track:Track?=null,
 }
 
 @Composable
-internal fun SongMenuContent(m:RoomModel,target:SongMenuTarget,dismiss:()->Unit,onPlayerOptions:(()->Unit)?=null,onPlaylist:((SongMenuTarget)->Unit)?=null,onDownload:(()->Unit)?=null) {
+internal fun SongMenuContent(m:RoomModel,target:SongMenuTarget,dismiss:()->Unit,onPlayerOptions:(()->Unit)?=null,onPlaylist:((SongMenuTarget)->Unit)?=null,onDownload:(()->Unit)?=null,onShareClip:((Record)->Unit)?=null) {
     val song=target.song
     val context=LocalContext.current
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=22.dp).padding(bottom=22.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
@@ -53,6 +53,7 @@ internal fun SongMenuContent(m:RoomModel,target:SongMenuTarget,dismiss:()->Unit,
             if(song.id in m.downloadedIds)SongAction(RecordIcons.Close,"Remove download") { dismiss();m.removeDownload(song.id) }
             if(song.remoteKind!=null && onDownload!=null)SongAction(RecordIcons.File,"Download audio file",onDownload)
         }
+        if(onShareClip!=null)SongAction(RecordIcons.Share,"Share music clip") { onShareClip(song) }
         if(song.remoteKind!=null) {
             SongAction(RecordIcons.Radio,"Start radio") { dismiss();m.playRemoteEndpoint(YouTubeWatchEndpoint(song.remoteId.orEmpty())) }
             SongAction(RecordIcons.Share,"Share song") {

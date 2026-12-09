@@ -1366,13 +1366,13 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
             // Catalog tracks save only when the provider serves a plain audio file the app may keep.
             val videoId=track.id.removePrefix("yt-track-")
             if(!videoId.matches(Regex("[A-Za-z0-9_-]{11}"))){downloadError="This track can't be saved offline.";return}
-            startOfflineDownload(song.title,song.id) { store,progress->
+            startOfflineDownload(song.title,song.id,track.artUri ?: song.artUri) { store,progress->
                 val stream=youtube.resolveAudio(videoId)
                 if(!stream.canSaveOffline())error("This track only plays in adaptive streaming mode and can't be saved offline.")
                 store.download(stream.url,stream.headers,song.title,song.artist,progress)
             }
         } else {
-            startOfflineDownload(song.title,song.id) { store,progress->store.copy(Uri.parse(track.uri),song.title,progress) }
+            startOfflineDownload(song.title,song.id,track.artUri ?: song.artUri) { store,progress->store.copy(Uri.parse(track.uri),song.title,progress) }
         }
     }
     internal fun cancelDownload(){downloadJob?.cancel()}
@@ -1391,7 +1391,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
             message="Download removed"
         }
     }
-    private fun startOfflineDownload(title:String,sourceKey:String?=null,fetch:suspend (AudioDownloads,(Long,Long?)->Unit)->SavedAudio) {
+    private fun startOfflineDownload(title:String,sourceKey:String?=null,artUri:String?=null,fetch:suspend (AudioDownloads,(Long,Long?)->Unit)->SavedAudio) {
         if(downloadProgress!=null)return
         downloadError=null
         downloadProgress=DownloadProgress(title)
@@ -1404,7 +1404,9 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
                         downloadProgress=DownloadProgress(title,bytes,total)
                     }
                     saved=result
-                    val art=result.cover?.let{Uri.fromFile(it).toString()}
+                    val withCover=AudioDownloads(app).withOfflineCover(result,artUri)
+                    saved=withCover
+                    val art=withCover.cover?.let{Uri.fromFile(it).toString()}
                     Record(result.id,result.title,result.artist,Source.LOCAL,"Local audio",artUri=art,
                         tracks=listOf(Track(result.title,result.seconds,Uri.fromFile(result.file).toString(),result.id)),
                         colors=palette(art))
@@ -1414,7 +1416,8 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
                 if(sourceKey!=null){downloadSources=downloadSources+(sourceKey to result.id);downloadedSourceIds=downloadSources.keys}
                 saveLocal()
                 registered=true
-                message="Saved to Downloads"
+                message=if(!artUri.isNullOrBlank() && result.artUri==null)
+                    "Audio saved; cover unavailable" else "Saved to Downloads"
             } catch(e:kotlinx.coroutines.CancellationException){throw e}
             catch(e:Exception){downloadError=e.message?.takeIf{it.length<=120 && !it.contains("https://")} ?: "Couldn't save this audio.";message=downloadError}
             finally {
@@ -1455,6 +1458,80 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     private var playerOrigin = Screen.HOME
     private var opening = 0
     private var controller: MediaController? = null
+    private var hapticImportJob: Job? = null
+    internal fun importDebugHaptics(uri: Uri, mediaId: String) {
+        if (!`in`.nishantapps.vesper.BuildConfig.DEBUG) return
+        if (controller?.currentMediaItem?.mediaId != mediaId) {
+            message = "Song changed; select the haptic file again."
+            return
+        }
+        hapticImportJob?.cancel()
+        hapticImportJob = viewModelScope.launch {
+            try {
+                val imported = withContext(Dispatchers.IO) {
+                    val raw = app.contentResolver.openInputStream(uri)?.bufferedReader()?.use { reader ->
+                        val output = StringBuilder()
+                        val buffer = CharArray(8192)
+                        while (true) {
+                            val count = reader.read(buffer)
+                            if (count < 0) break
+                            require(output.length + count <= 2_000_000) { "Haptic JSON is too large" }
+                            output.append(buffer,0,count)
+                        }
+                        output.toString()
+                    } ?: error("Cannot open file")
+                    HapticJson.parse(raw,mediaId)
+                }
+                if (controller?.currentMediaItem?.mediaId != mediaId) {
+                    message = "Song changed; select the haptic file again."
+                    return@launch
+                }
+                if (duration > 0 && kotlin.math.abs(duration-imported.durationMs) > 3000L) {
+                    message = "Haptic file duration differs from the current song."
+                    return@launch
+                }
+                DebugHapticRecording.start(imported,controller?.currentPosition ?: position,playbackSpeed)
+                DebugHapticTracks.set(imported)
+                message = "Imported ${imported.eventCount} haptic events · recording"
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message = "Haptic import failed: ${e.message?.take(120) ?: "Invalid JSON"}"
+            }
+        }
+    }
+    internal fun startDebugHapticRecording() {
+        if (!`in`.nishantapps.vesper.BuildConfig.DEBUG) return
+        val c=controller ?: return
+        val track=DebugHapticTracks.track.value?.takeIf { it.mediaId==c.currentMediaItem?.mediaId } ?: return
+        DebugHapticRecording.start(track,c.currentPosition,c.playbackParameters.speed)
+        message="Haptic recording started"
+    }
+    internal fun stopDebugHapticRecording() {
+        if (!`in`.nishantapps.vesper.BuildConfig.DEBUG) return
+        DebugHapticRecording.stop("user_stopped",controller?.currentPosition ?: position,playbackSpeed)
+        message="Haptic recording stopped"
+    }
+    internal fun exportDebugHapticRecording(uri:Uri) {
+        if (!`in`.nishantapps.vesper.BuildConfig.DEBUG) return
+        val snapshot=DebugHapticRecording.snapshot() ?: return
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val stream=app.contentResolver.openOutputStream(uri,"wt") ?: error("Cannot open output")
+                    stream.bufferedWriter(Charsets.UTF_8).use { it.write(snapshot.toJson()) }
+                }
+                message="Haptic recording exported (${snapshot.commands.size} commands)"
+            } catch(e:kotlinx.coroutines.CancellationException) { throw e }
+            catch(e:Exception) { message="Couldn't export haptic recording" }
+        }
+    }
+    internal fun clearDebugHaptics() {
+        if (!`in`.nishantapps.vesper.BuildConfig.DEBUG) return
+        hapticImportJob?.cancel()
+        DebugHapticTracks.set(null)
+    }
+
     private var dismissingPlayback=false
     private val future = MediaController.Builder(app, SessionToken(app,ComponentName(app,PlaybackService::class.java))).buildAsync()
     init {

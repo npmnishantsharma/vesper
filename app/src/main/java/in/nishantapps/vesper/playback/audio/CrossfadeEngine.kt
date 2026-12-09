@@ -117,7 +117,7 @@ internal class CrossfadeEngine(
         // The handoff always completes; eligibility is only re-checked before an overlap starts.
         if (phase != DeckPhase.IDLE && phase != DeckPhase.HANDOFF && !CrossfadePlanner.crossfading(
                 crossfadeMs, player.duration, player.hasNextMediaItem(),
-                player.repeatMode == Player.REPEAT_MODE_ONE, player.isCurrentItemLive
+                player.repeatMode == Player.REPEAT_MODE_ONE, player.isCurrentMediaItemLive
             )
         ) {
             cancelFade("not_eligible")
