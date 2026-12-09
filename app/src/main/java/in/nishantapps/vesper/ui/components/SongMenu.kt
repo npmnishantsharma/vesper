@@ -48,10 +48,10 @@ internal fun SongMenuContent(m:RoomModel,target:SongMenuTarget,dismiss:()->Unit,
         if(onPlaylist!=null)SongAction(RecordIcons.PlaylistAdd,"Add to playlist") { onPlaylist(target) }
         SongAction(if(song.id in m.liked)RecordIcons.HeartFilled else RecordIcons.Heart,if(song.id in m.liked)"Remove from your shelf" else "Save song") { m.toggleLike(song);dismiss() }
         if(FeatureFlags.DOWNLOADS) {
-            if(song.remoteKind==null) {
-                if(song.id in m.downloadedIds)SongAction(RecordIcons.Done,"Available offline") { dismiss() }
-                else SongAction(RecordIcons.Download,"Save offline copy") { dismiss();m.saveOfflineCopy(song) }
-            } else if(onDownload!=null)SongAction(RecordIcons.Download,"Download audio file",onDownload)
+            if(song.id in m.downloadedIds || song.id in m.downloadedSourceIds)SongAction(RecordIcons.Done,"Available offline") { dismiss() }
+            else SongAction(RecordIcons.Download,"Save offline copy") { dismiss();m.saveOfflineCopy(song) }
+            if(song.id in m.downloadedIds)SongAction(RecordIcons.Close,"Remove download") { dismiss();m.removeDownload(song.id) }
+            if(song.remoteKind!=null && onDownload!=null)SongAction(RecordIcons.File,"Download audio file",onDownload)
         }
         if(song.remoteKind!=null) {
             SongAction(RecordIcons.Radio,"Start radio") { dismiss();m.playRemoteEndpoint(YouTubeWatchEndpoint(song.remoteId.orEmpty())) }

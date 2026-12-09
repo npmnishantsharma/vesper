@@ -34,7 +34,13 @@ internal data class SavedAudio(val id:String,val file:File,val title:String,val 
 
 internal class AudioDownloads(private val context:Context) {
     private val directory=File(context.noBackupFilesDir,"downloads")
-    suspend fun download(raw:String,progress:(Long,Long?)->Unit):SavedAudio {
+
+    /**
+     * Saves a direct HTTPS audio file. [headers] carries stream authorization for catalog
+     * downloads; [title] and [artist] override embedded tags when the stream carries none.
+     */
+    suspend fun download(raw:String,headers:Map<String,String>=emptyMap(),title:String?=null,artist:String?=null,
+                         progress:(Long,Long?)->Unit):SavedAudio {
         var uri=directAudioUri(raw) ?: error("Enter a direct HTTPS audio-file URL.")
         repeat(5) {
             currentCoroutineContext().ensureActive()
@@ -43,6 +49,7 @@ internal class AudioDownloads(private val context:Context) {
                 connection.instanceFollowRedirects=false
                 connection.connectTimeout=10000;connection.readTimeout=10000
                 connection.setRequestProperty("Accept","audio/*, application/octet-stream")
+                headers.forEach { (name,value)->if(name.isNotBlank() && value.isNotBlank())connection.setRequestProperty(name,value) }
                 val code=connection.responseCode
                 if(code in 300..399) {
                     val location=connection.getHeaderField("Location") ?: error("Invalid download redirect.")
@@ -52,7 +59,7 @@ internal class AudioDownloads(private val context:Context) {
                     if(!isAudioResponse(connection.contentType))error("This link does not return an audio file.")
                     val total=connection.contentLengthLong.takeIf{it>=0}
                     return connection.inputStream.use { input ->
-                        save(input,total,uri.path.substringAfterLast('/').substringBeforeLast('.').ifBlank{"Downloaded audio"},progress)
+                        save(input,total,uri.path.substringAfterLast('/').substringBeforeLast('.').ifBlank{"Downloaded audio"},progress,title,artist)
                     }
                 }
             } finally {connection.disconnect()}
@@ -67,7 +74,17 @@ internal class AudioDownloads(private val context:Context) {
             ?: error("Could not open audio file.")
     }
 
-    private suspend fun save(input:InputStream,total:Long?,fallbackTitle:String,progress:(Long,Long?)->Unit):SavedAudio {
+    /** Removes a saved copy and its extracted cover. */
+    fun delete(id:String):Boolean {
+        if(!id.startsWith("local-"))return false
+        val audio=File(directory,"$id.audio").delete()
+        val partial=File(directory,"$id.part").delete()
+        File(directory,"$id.jpg").delete()
+        return audio || partial
+    }
+
+    private suspend fun save(input:InputStream,total:Long?,fallbackTitle:String,progress:(Long,Long?)->Unit,
+                             forcedTitle:String?=null,forcedArtist:String?=null):SavedAudio {
         if(total!=null && total>MAX_AUDIO_BYTES)error("Audio exceeds the 250 MB limit.")
         check(directory.exists() || directory.mkdirs()){"Couldn't create download folder."}
         // Remove abandoned partial transfers from a prior terminated process.
@@ -105,15 +122,17 @@ internal class AudioDownloads(private val context:Context) {
                     retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO)=="yes")error("The file is not supported standalone audio.")
                 val duration=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
                 if(duration<=0)error("Couldn't read audio duration.")
-                val title=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.takeIf{it.isNotBlank()}
+                val title=forcedTitle?.takeIf{it.isNotBlank()}
+                    ?: retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.takeIf{it.isNotBlank()}
                     ?: fallbackTitle
-                val artist=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.takeIf{it.isNotBlank()}
+                val artist=forcedArtist?.takeIf{it.isNotBlank()}
+                    ?: retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.takeIf{it.isNotBlank()}
                     ?: "Offline audio"
                 val picture=retriever.embeddedPicture?.takeIf{it.size<=4*1024*1024}
                 if(picture!=null)cover.writeBytes(picture)
                 SavedAudio(id,audio,title.take(160),artist.take(160),(duration/1000L).coerceIn(1,Int.MAX_VALUE.toLong()).toInt(),
                     cover.takeIf{it.exists()})
-            } finally {retriever.release()}
+            } finally { retriever.release() }
             currentCoroutineContext().ensureActive()
             check(temporary.renameTo(audio)){"Couldn't save audio."}
             progress(count,total ?: count)

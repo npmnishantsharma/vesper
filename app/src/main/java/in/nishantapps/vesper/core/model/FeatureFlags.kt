@@ -1,7 +1,7 @@
 package `in`.nishantapps.vesper.core.model
 
-/** Temporarily hide unfinished user-facing flows without deleting their data or implementation. */
+/** Gates for user-facing flows. Downloads and the sleep timer are implemented and enabled. */
 internal object FeatureFlags {
-    const val DOWNLOADS=false
-    const val SLEEP_TIMER=false
+    const val DOWNLOADS=true
+    const val SLEEP_TIMER=true
 }

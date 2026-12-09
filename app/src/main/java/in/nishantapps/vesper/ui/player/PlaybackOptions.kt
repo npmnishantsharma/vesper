@@ -68,6 +68,17 @@ internal fun PlaybackOptions(m: RoomModel,onChoosePreset:()->Unit) {
             m.updateSoundSettings(audio.copy(skipSilence=it))
         }
         HorizontalDivider(color=Ink.copy(alpha=.08f))
+        Text("Crossfade",color=Ink,fontSize=17.sp,fontWeight=FontWeight.Medium)
+        Text(if(audio.crossfadeSeconds<=0)"Off · tracks play gapless, end to end"
+            else "Fades ${audio.crossfadeSeconds}s into the next track",color=Muted,fontSize=13.sp)
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+            listOf(0,3,6,9,12).forEach { seconds ->
+                GlassChoiceChip(selected=audio.crossfadeSeconds==seconds,onClick={m.updateSoundSettings(audio.copy(crossfadeSeconds=seconds))},
+                    label={Text(if(seconds==0)"Off" else "${seconds}s",fontSize=12.sp)},modifier=Modifier.weight(1f))
+            }
+        }
+        Text("Off keeps true gapless playback. Crossfades overlap the last seconds of a track with the next one; a song that hasn't finished loading falls back to a normal transition.",color=Muted,fontSize=12.sp)
+        HorizontalDivider(color=Ink.copy(alpha=.08f))
         Text("Playback speed · ${"%.2f".format(m.playbackSpeed)}×",color=Ink)
         GlassSlider(value=m.playbackSpeed,onValueChange={m.setAudioSettings(it,m.playbackPitch)},valueRange=.5f..2f,steps=5,description="Playback speed")
         Text("Pitch · ${"%.2f".format(m.playbackPitch)}×",color=Ink)

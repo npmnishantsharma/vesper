@@ -12,7 +12,9 @@ Current release candidate: **v0.1.0** · Android 8.0+ (API 26) · Kotlin / Jetpa
 - Three full-player layouts: Vinyl, Classic and Immersive.
 - Three mini-player styles, swipe gestures and animated track transitions.
 - Synchronized lyrics when available, with customizable font, size, alignment, highlight and inactive-line blur.
-- Native local-audio playback, background media controls, editable queues, shuffle and repeat.
+- Native local-audio playback, background media controls, editable queues, shuffle, repeat and a sleep timer.
+- True crossfade between tracks with an adjustable overlap, and fully gapless playback when crossfade is off.
+- Offline downloads: save direct audio links, audio from your device, and catalog songs served as plain audio files.
 - Streaming quality settings, equalizer, stereo balance, playback speed and pitch, volume leveling and skip silence.
 - Customizable Home shelves, saved music, playlists, listening history and on-device listening insights.
 - Native playlist import and export, and an adaptive Android home-screen widget.
@@ -33,12 +35,12 @@ Check for updates from **Settings → About → Check for updates**. Vesper read
 
 Vesper includes an independent, unofficial YouTube Music catalog integration. Account connection is optional. Google may reject embedded sign-in, and provider restrictions or changes may prevent playback. Online music and lyrics are supplied by third parties; availability is not guaranteed.
 
-Vesper is not affiliated with or endorsed by YouTube, Google, Apple or any music service. Use it only with content and services you are authorized to access. It does not offer a YouTube Music offline-download feature or override provider access restrictions.
+Vesper is not affiliated with or endorsed by YouTube, Google, Apple or any music service. Use it only with content and services you are authorized to access. Offline copies are saved only when the provider returns a standard audio-file stream; adaptive HLS and SABR streams are not saved, and Vesper does not override provider access restrictions.
 
 ## Current limitations
 
-- Downloads and Sleep timer controls are temporarily hidden while their implementations are being completed.
-- True crossfade is not implemented; gapless playback has not been fully verified.
+- Crossfade falls back to a normal transition when the next track has not finished loading in time, for example on a slow connection.
+- Offline copies of catalog songs are saved only when the provider serves a plain audio file; adaptive HLS and SABR streams can't be saved. Downloads continue while the app stays open.
 - Live glass refraction, blur and fluid effects depend on device capabilities. Older Android versions use simplified styling.
 - Home-screen widgets use static backgrounds and line-level lyrics rather than the full in-app effects.
 - Physical-device, launcher and online-provider testing is still required before the first public release.

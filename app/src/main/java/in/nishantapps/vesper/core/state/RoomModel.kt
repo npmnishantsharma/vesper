@@ -1343,6 +1343,12 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         listeningHistory=emptyList()
     }
     internal var downloadedIds by mutableStateOf(prefs.getStringSet("downloaded_audio",emptySet())!!.toSet()); private set
+    /** Source song id → saved copy id, so a song that already has an offline copy isn't duplicated. */
+    private var downloadSources:Map<String,String> = runCatching {
+        val obj=JSONObject(prefs.getString("downloaded_sources","{}")!!)
+        obj.keys().asSequence().associateWith { obj.getString(it) }
+    }.getOrDefault(emptyMap())
+    internal var downloadedSourceIds by mutableStateOf(downloadSources.keys); private set
     internal val downloadedRecords get()=localRecords.filter { it.id in downloadedIds }
     internal var downloadProgress by mutableStateOf<DownloadProgress?>(null); private set
     internal var downloadError by mutableStateOf<String?>(null); private set
@@ -1350,17 +1356,42 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     internal fun downloadAudio(url:String) {
         if(!FeatureFlags.DOWNLOADS)return
         if(directAudioUri(url)==null){downloadError="Enter a direct HTTPS audio-file URL.";return}
-        startOfflineDownload("Downloading audio") { store,progress->store.download(url,progress) }
+        startOfflineDownload("Downloading audio") { store,progress->store.download(url,progress=progress) }
     }
     internal fun saveOfflineCopy(song:Record) {
         if(!FeatureFlags.DOWNLOADS)return
-        val track=song.tracks.singleOrNull()?.takeUnless{it.isRemoteTrack} ?: return
-        if(song.id in downloadedIds){message="Already in Downloads";return}
-        startOfflineDownload(song.title) { store,progress->store.copy(Uri.parse(track.uri),song.title,progress) }
+        val track=song.tracks.singleOrNull() ?: return
+        if(song.id in downloadedIds || song.id in downloadedSourceIds){message="Already in Downloads";return}
+        if(track.isRemoteTrack) {
+            // Catalog tracks save only when the provider serves a plain audio file the app may keep.
+            val videoId=track.id.removePrefix("yt-track-")
+            if(!videoId.matches(Regex("[A-Za-z0-9_-]{11}"))){downloadError="This track can't be saved offline.";return}
+            startOfflineDownload(song.title,song.id) { store,progress->
+                val stream=youtube.resolveAudio(videoId)
+                if(!stream.canSaveOffline())error("This track only plays in adaptive streaming mode and can't be saved offline.")
+                store.download(stream.url,stream.headers,song.title,song.artist,progress)
+            }
+        } else {
+            startOfflineDownload(song.title,song.id) { store,progress->store.copy(Uri.parse(track.uri),song.title,progress) }
+        }
     }
     internal fun cancelDownload(){downloadJob?.cancel()}
     internal fun clearDownloadError(){downloadError=null}
-    private fun startOfflineDownload(title:String,fetch:suspend (AudioDownloads,(Long,Long?)->Unit)->SavedAudio) {
+    internal fun removeDownload(id:String) {
+        if(!FeatureFlags.DOWNLOADS)return
+        if(id !in downloadedIds){message="This isn't a saved download.";return}
+        viewModelScope.launch {
+            withContext(Dispatchers.IO){ AudioDownloads(app).delete(id) }
+            localRecords=localRecords.filterNot { it.id==id }
+            if(selected?.id==id)selected=null
+            downloadedIds=downloadedIds-id
+            downloadSources=downloadSources.filterValues { it!=id }
+            downloadedSourceIds=downloadSources.keys
+            saveLocal()
+            message="Download removed"
+        }
+    }
+    private fun startOfflineDownload(title:String,sourceKey:String?=null,fetch:suspend (AudioDownloads,(Long,Long?)->Unit)->SavedAudio) {
         if(downloadProgress!=null)return
         downloadError=null
         downloadProgress=DownloadProgress(title)
@@ -1380,6 +1411,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
                 }
                 localRecords=localRecords+result
                 downloadedIds=downloadedIds+result.id
+                if(sourceKey!=null){downloadSources=downloadSources+(sourceKey to result.id);downloadedSourceIds=downloadSources.keys}
                 saveLocal()
                 registered=true
                 message="Saved to Downloads"
@@ -1845,7 +1877,8 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
             put("id",r.id);put("title",r.title);put("artist",r.artist);put("art",r.artUri ?: "");put("uri",r.tracks.first().uri);put("seconds",r.tracks.first().seconds)
             put("colors",JSONArray(r.colors.map { it.toArgb() }))
         }) }
-        prefs.edit().putString("local",data.toString()).putStringSet("downloaded_audio",downloadedIds).apply()
+        prefs.edit().putString("local",data.toString()).putStringSet("downloaded_audio",downloadedIds)
+            .putString("downloaded_sources",JSONObject(downloadSources).toString()).apply()
     }
     private fun readLocal():List<Record> = runCatching {
         val a=JSONArray(prefs.getString("local","[]"))

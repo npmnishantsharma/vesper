@@ -2,6 +2,16 @@
 
 Notable user-facing changes to Vesper are recorded here. Versions follow the application's configured version name.
 
+## [Unreleased]
+
+### Added
+- True crossfade between tracks with 3–12 s overlap settings, equal-power fades and a seamless player handoff.
+- Offline downloads: save direct audio links, audio from the device, and catalog songs served as plain audio files; remove downloads from the song menu.
+- Sleep timer (15/30/60 minutes) in player options.
+
+### Changed
+- With crossfade off, playback keeps fully gapless transitions between tracks.
+
 ## [0.1.0] — Initial release
 
 ### Added

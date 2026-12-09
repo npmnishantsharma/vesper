@@ -30,6 +30,7 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.abs
 import kotlin.math.sqrt
 
@@ -115,6 +116,7 @@ class PlaybackService : MediaSessionService() {
     private lateinit var lastPlayback: LastPlaybackStore
     private lateinit var insights:PlaybackInsights
     private lateinit var audioPrefs:android.content.SharedPreferences
+    private lateinit var crossfade:CrossfadeEngine
     private var audioListener:android.content.SharedPreferences.OnSharedPreferenceChangeListener?=null
     private val checkpointHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val checkpoint = object : Runnable {
@@ -146,12 +148,13 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         audioPrefs=audioPreferences(applicationContext)
-        val tone=ToneProcessor(AudioPreferences.read(audioPrefs))
+        // Each AudioSink owns its processors; a shared processor instance would mix two decode threads.
+        val toneProcessors=CopyOnWriteArrayList<ToneProcessor>()
         val factory = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
                 context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean
             ): AudioSink = DefaultAudioSink.Builder(context)
-                .setAudioProcessors(arrayOf(PulseProcessor(),tone))
+                .setAudioProcessors(arrayOf(PulseProcessor(),ToneProcessor(AudioPreferences.read(audioPrefs)).also(toneProcessors::add)))
                 .setEnableFloatOutput(false)
                 .setEnableAudioTrackPlaybackParams(false)
                 .build()
@@ -184,12 +187,23 @@ class PlaybackService : MediaSessionService() {
             .setAudioAttributes(AudioAttributes.DEFAULT, true)
             .setHandleAudioBecomingNoisy(true)
             .build()
+        // The crossfade deck mirrors the primary audio chain but never takes audio focus or noisy routing:
+        // it only overlaps the incoming track while the primary player keeps the MediaSession.
+        crossfade = CrossfadeEngine(deckFactory = {
+            ExoPlayer.Builder(this, factory)
+                .setMediaSourceFactory(sources)
+                .setAudioAttributes(AudioAttributes.DEFAULT, false)
+                .setHandleAudioBecomingNoisy(false)
+                .build()
+        })
         fun applyAudioPreferences() {
             val settings=AudioPreferences.read(audioPrefs)
-            tone.preferences=settings
+            toneProcessors.forEach { it.preferences=settings }
             player.skipSilenceEnabled=settings.skipSilence
+            crossfade.updateCrossfade(settings.crossfadeSeconds)
         }
         applyAudioPreferences()
+        crossfade.attach(player)
         audioListener=android.content.SharedPreferences.OnSharedPreferenceChangeListener { _,_ ->
             checkpointHandler.post { if(session!=null)applyAudioPreferences() }
         }.also(audioPrefs::registerOnSharedPreferenceChangeListener)
@@ -288,6 +302,7 @@ class PlaybackService : MediaSessionService() {
         checkpointHandler.removeCallbacks(widgetTick)
         audioListener?.let(audioPrefs::unregisterOnSharedPreferenceChangeListener)
         audioListener=null
+        crossfade.release()
         session?.let { insights.sample(it.player);lastPlayback.save(it.player); WidgetUpdates.publish(applicationContext,it.player,stopped=true); it.player.release(); it.release() }
         session = null
         WidgetUpdates.detach()

@@ -6,6 +6,7 @@ import org.junit.Test
 class AudioDownloadsTest {
     @Test fun directLinksRequireHttpsAndNoCredentials() {
         assertNotNull(directAudioUri("https://example.org/song.mp3"))
+        assertNotNull(directAudioUri("https://rr1---sn-abc.googlevideo.com/videoplayback?expire=1&id=a"))
         assertNull(directAudioUri("http://example.org/song.mp3"))
         assertNull(directAudioUri("https://user:pass@example.org/song.mp3"))
         assertNull(directAudioUri("file:///song.mp3"))

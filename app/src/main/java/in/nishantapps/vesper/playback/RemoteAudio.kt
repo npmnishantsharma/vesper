@@ -98,6 +98,10 @@ internal fun isSupportedStream(stream: RemoteAudioStream): Boolean = when (strea
     AudioTransport.SABR -> stream.sabr?.let { isAllowedMediaUrl(it.serverAbrStreamingUrl) } == true
 }
 
+/** Offline copies need a plain audio-file stream. HLS manifests and SABR sessions can't be saved as one file. */
+internal fun RemoteAudioStream.canSaveOffline(): Boolean =
+    (transport == AudioTransport.DIRECT || transport == AudioTransport.RANGED) && isAllowedMediaUrl(url)
+
 internal fun selectDirectAudio(formats: List<DirectAudioFormat>): DirectAudioFormat? =
     formats.filter { it.audioMime() in supportedAudioMimeTypes && isAllowedMediaUrl(it.url) }
         .maxWithOrNull(compareBy<DirectAudioFormat> { !it.drc }.thenBy { it.bitrate })
