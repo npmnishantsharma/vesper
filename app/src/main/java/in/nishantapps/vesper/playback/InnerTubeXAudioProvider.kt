@@ -176,12 +176,19 @@ internal fun nativeAudioStreamFromPlayer(
     spec: YouTubeClient,
     allowMuxed: Boolean = false,
     cpn: String = generateClientPlaybackNonce(),
-    quality:AudioQuality=AudioQuality.HIGH
+    quality:AudioQuality=AudioQuality.HIGH,
+    downloadQuality:`in`.nishantapps.vesper.data.downloads.DownloadQuality?=null
 ): RemoteAudioStream? {
     if (playbackAccessFailure(player) != null) return null
     val data = player.optJSONObject("streamingData") ?: return null
     val ttl = data.optString("expiresInSeconds").toLongOrNull()?.coerceIn(0L, 1800L) ?: 120L
-    val chosen = (selectPreferredAudioFormat(parseAudioFormats(data.optJSONArray("adaptiveFormats")),quality)
+    val formats=parseAudioFormats(data.optJSONArray("adaptiveFormats"))
+    val selected=if(downloadQuality==null)selectPreferredAudioFormat(formats,quality) else {
+        val clear=formats.filter{it.mimeType.startsWith("audio/") && isAllowedMediaUrl(it.url.orEmpty())}
+        val ordered=clear.filter{!it.isDrc}.ifEmpty{clear}.sortedBy{it.bitrate}
+        ordered.getOrNull(when(downloadQuality.name){"LOW"->0;"MEDIUM"->(ordered.size-1).coerceAtLeast(0)/2;else->ordered.lastIndex})
+    }
+    val chosen = (selected
         ?: if (allowMuxed) selectMuxedAudioFormat(parseAudioFormats(data.optJSONArray("formats"))) else null)
         ?: return null
     val chosenMimeType = chosen.mimeType
@@ -700,7 +707,7 @@ private fun checkPlaybackAccess(player: JSONObject, stage: String) {
 }
 
 /** Choose only clear streams present in the same explicitly authorized account response. */
-internal fun authorizedAccountStream(response: JSONObject): RemoteAudioStream {
+internal fun authorizedAccountStream(response: JSONObject, quality:`in`.nishantapps.vesper.data.downloads.DownloadQuality = `in`.nishantapps.vesper.data.downloads.DownloadQuality.HIGH): RemoteAudioStream {
     playbackAccessFailure(response)?.let { throw RemoteAudioUnavailable(it.second) }
     val data = response.optJSONObject("streamingData")
         ?: throw RemoteAudioUnavailable("No authorized media formats were returned.")
@@ -712,8 +719,8 @@ internal fun authorizedAccountStream(response: JSONObject): RemoteAudioStream {
             format.optLong("bitrate"), format.optBoolean("isDrc"))
         if (selectDirectAudio(listOf(value)) == null) null else value to format
     }
-    val selected = candidates.maxWithOrNull(compareBy<Pair<DirectAudioFormat, JSONObject>> { !it.first.drc }
-        .thenBy { it.first.bitrate })
+    val ordered=candidates.filter{!it.first.drc}.ifEmpty{candidates}.sortedBy{it.first.bitrate}
+    val selected=ordered.getOrNull(when(quality.name){"LOW"->0;"MEDIUM"->(ordered.size-1).coerceAtLeast(0)/2;else->ordered.lastIndex})
     if (selected != null) {
         val (format, details) = selected
         return RemoteAudioStream(format.url, ttl,

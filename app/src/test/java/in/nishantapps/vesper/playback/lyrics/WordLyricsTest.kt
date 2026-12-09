@@ -23,6 +23,18 @@ class WordLyricsTest {
         assertTrue(lines[1].words.isEmpty())
     }
 
+    @Test fun backgroundVocalsKeepIndependentTimingAndOffsets() {
+        val input="""<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><body><div>
+        <p begin="1s" end="4s"><span begin="1s" end="2s">Lead</span> <span begin="2s" end="4s">voice</span><span ttm:role="x-bg" begin="2s" end="3.5s"><span begin="2s" end="3.5s">Echo</span></span></p>
+        </div></body></tt>"""
+        val lead=parseWordTtml(input,10000).single()
+        assertEquals("Lead voice",lead.cue.text)
+        val bg=lead.background.single()
+        assertEquals("Echo",bg.cue.text)
+        assertEquals(TimedWord(0,4,2000,3500),bg.words.single())
+        assertEquals(.5f,bg.words.single().progress(2750),.001f)
+    }
+
     @Test fun timingUsesExplicitProviderValues() {
         assertEquals(1234L,parseLyricTime("00:01.234"))
         assertEquals(62345L,parseLyricTime("00:01:02.345"))

@@ -535,14 +535,14 @@ class InnerTubeClient(context: Context) {
             result
         }
 
-    internal fun resolveAudio(videoId: String): RemoteAudioStream {
+    internal fun resolveAudio(videoId: String, downloadQuality:`in`.nishantapps.vesper.data.downloads.DownloadQuality?=null): RemoteAudioStream {
         val cpn = generateClientPlaybackNonce()
         if (session.enabled) {
             val revision = session.revision
             val doc = playerDocument(videoId)
             if (!session.enabled || session.revision != revision)
                 throw RemoteAudioUnavailable("Account changed. Retry playback.")
-            return authorizedAccountStream(doc)
+            return authorizedAccountStream(doc,downloadQuality ?: `in`.nishantapps.vesper.data.downloads.DownloadQuality.HIGH)
         }
         var lastFailure: RemoteAudioUnavailable? = null
         for ((spec, params) in listOf(
@@ -562,7 +562,7 @@ class InnerTubeClient(context: Context) {
                 continue
             }
             val stream = nativeAudioStreamFromPlayer(
-                doc, spec, allowMuxed = spec == NativePlayerSpecs.IOS_PRODUCER, cpn = cpn
+                doc, spec, allowMuxed = downloadQuality==null && spec == NativePlayerSpecs.IOS_PRODUCER, cpn = cpn, downloadQuality=downloadQuality
             )
             if (stream != null) return stream
             lastFailure = RemoteAudioUnavailable(AudioFailure.MISSING_URL.explanation)

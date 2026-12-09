@@ -203,6 +203,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     private var queueGeneration=0L
     // Lyrics are automatic. Old customization preferences are deliberately ignored.
     private val lyricsAggregator=LyricsAggregator()
+    private val offlineLyrics=OfflineLyrics(File(app.noBackupFilesDir,"offline_lyrics"))
     private val lyricProviderOrder=listOf(LyricsSource.BETTER,LyricsSource.PAXSENIX,LyricsSource.LYRICSPLUS,
         LyricsSource.UNISON,LyricsSource.SIMPMUSIC,LyricsSource.QQ,LyricsSource.KUGOU)
     private var richLyricsGeneration=0L
@@ -216,6 +217,22 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         if(seconds !in 1..3600 || cues.isEmpty())return
         SharedLyricLines.put(LyricLineKey(playbackScope(app),trackId,seconds),LyricLines(cues,source,priority))
         `in`.nishantapps.vesper.widget.WidgetUpdates.lyricsChanged(app)
+    }
+    internal fun keepLyricsOffline(trackId:String) {
+        val track=currentRecord?.tracks?.getOrNull(trackIndex)?.takeIf{it.id==trackId} ?: return
+        val result=wordLyricsFor(trackId) ?: return
+        val seconds=lyricDurationSeconds(duration,track.seconds)
+        if(seconds !in 1..3600)return
+        val key=LyricLineKey(playbackScope(app),trackId,seconds)
+        viewModelScope.launch {
+            val saved=withContext(Dispatchers.IO){offlineLyrics.save(key,result)}
+            message=if(saved)"Lyrics saved offline" else "Could not save lyrics"
+        }
+    }
+    internal fun removeOfflineLyrics(trackId:String) {
+        val track=currentRecord?.tracks?.getOrNull(trackIndex)?.takeIf{it.id==trackId} ?: return
+        val key=LyricLineKey(playbackScope(app),trackId,lyricDurationSeconds(duration,track.seconds))
+        viewModelScope.launch {withContext(Dispatchers.IO){offlineLyrics.remove(key)};message="Offline lyrics removed"}
     }
     internal fun wordLyricsFor(trackId:String)=richLyrics.takeIf { richLyricsTrackId==trackId }
     internal fun wordLyricsLoadingFor(trackId:String)=richLyricsTrackId==trackId && richLyricsLoading
@@ -254,6 +271,12 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
                 }
             }
             try {
+                if(!force) {
+                    val key=LyricLineKey(playbackScope(app),track.id,seconds)
+                    val saved=withContext(Dispatchers.IO){offlineLyrics.read(key)}
+                    if(saved!=null && stillCurrent())receive(saved.provider,saved)
+                    if(saved?.hasWordTiming==true && stillCurrent())return@launch
+                }
                 lyricsAggregator.lookup(query,LyricsSource.defaults,force,::receive)
                 // Legacy mirrors are only queried automatically if modern sources
                 // fail to find word timing. No user-facing provider selection.
@@ -422,6 +445,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         searchContinuation = null
         remoteKnown = remoteKnown.filter { it.id in liked }
         youtubeAccountRevision = youtubeSession.revision
+        speedDialPins=SpeedDialCodec.decode(homePrefs.getString(speedDialPreferenceKey(),null))
         clearListeningHistory()
     }
 
@@ -1403,6 +1427,33 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         homePreferences=value
         homePrefs.edit().putString("settings",value.encode()).apply()
     }
+    private fun speedDialPreferenceKey()="speed_dial_"+playbackScope(app)
+    internal var speedDialPins by mutableStateOf(SpeedDialCodec.decode(homePrefs.getString(speedDialPreferenceKey(),null)));private set
+    internal val speedDialRecords get():List<Record> {
+        val available=(remoteHome+records+nativePlaylistRecords+localRecords).associateBy{it.id}
+        return speedDialPins.mapNotNull{it.resolve(available)}
+    }
+    internal fun isPinned(record:Record)=speedDialPins.any{it.id==record.id}
+    private fun saveSpeedDial(next:List<SpeedDialPin>) {
+        speedDialPins=next
+        homePrefs.edit().putString(speedDialPreferenceKey(),SpeedDialCodec.encode(next)).apply()
+    }
+    internal fun toggleSpeedDial(record:Record) {
+        if(isPinned(record)){saveSpeedDial(speedDialPins.filterNot{it.id==record.id});message="Removed from Speed Dial";return}
+        val pin=speedDialPin(record) ?: run{message="This item cannot be pinned.";return}
+        if(speedDialPins.size>=SPEED_DIAL_LIMIT){message="Speed Dial is full (24 items).";return}
+        saveSpeedDial(speedDialPins+pin)
+        updateHomePreferences(homePreferences.copy(hidden=homePreferences.hidden-SPEED_DIAL_KEY,
+            order=if(SPEED_DIAL_KEY in homePreferences.order)homePreferences.order else listOf(SPEED_DIAL_KEY)+homePreferences.order))
+        message="Pinned to Speed Dial"
+    }
+    internal fun moveSpeedDial(id:String,to:String){saveSpeedDial(speedDialPins.movePin(id,to))}
+    internal fun unpinSpeedDial(id:String){saveSpeedDial(speedDialPins.filterNot{it.id==id})}
+    internal fun pruneUnavailableSpeedDial() {
+        val available=(localRecords+nativePlaylistRecords).mapTo(mutableSetOf()){it.id}
+        val next=speedDialPins.filter{it.remote!=null || it.id in available}
+        if(next!=speedDialPins)saveSpeedDial(next)
+    }
     internal var playerLayout by mutableStateOf(PlayerLayout.decode(prefs.getString("player_layout",null))); private set
     internal fun updatePlayerLayout(value:PlayerLayout) {
         playerLayout=value
@@ -1462,62 +1513,57 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     internal val downloadedRecords get()=localRecords.filter { it.id in downloadedIds }
     internal var downloadProgress by mutableStateOf<DownloadProgress?>(null); private set
     internal var downloadError by mutableStateOf<String?>(null); private set
-    private var downloadJob:Job?=null
     internal var pendingDownloads by mutableStateOf<List<Record>>(emptyList());private set
     internal var failedDownloads by mutableStateOf<List<Record>>(emptyList());private set
-    internal val downloadStorageBytes get()=downloadedIds.sumOf {
-        savedAudioFile(File(app.noBackupFilesDir,"downloads"),it)?.length() ?: 0L
+    internal var downloadQuality by mutableStateOf(runCatching{DownloadQuality.valueOf(prefs.getString("download_quality","HIGH")!!)}.getOrDefault(DownloadQuality.HIGH));private set
+    internal fun setDownloadQuality(q:DownloadQuality){downloadQuality=q;prefs.edit().putString("download_quality",q.name).apply()}
+    internal val downloadStorageBytes get()=downloadedIds.sumOf{savedAudioFile(File(app.noBackupFilesDir,"downloads"),it)?.length() ?: 0L}
+    private val downloadListener=android.content.SharedPreferences.OnSharedPreferenceChangeListener { _,key ->
+        if(key=="downloaded_audio" || key=="downloaded_sources") {
+            localRecords=readLocal()
+            downloadedIds=prefs.getStringSet("downloaded_audio",emptySet()).orEmpty().toSet()
+            val obj=JSONObject(prefs.getString("downloaded_sources","{}")!!)
+            downloadSources=obj.keys().asSequence().associateWith{obj.getString(it)}
+            downloadedSourceIds=downloadSources.filterValues{it in downloadedIds && savedAudioFile(File(app.noBackupFilesDir,"downloads"),it)!=null}.keys
+        }
     }
-    internal fun cancelQueuedDownload(id:String){pendingDownloads=pendingDownloads.filterNot{it.id==id}}
-    internal fun retryFailedDownload(id:String) {
-        val song=failedDownloads.firstOrNull{it.id==id} ?: return
-        failedDownloads=failedDownloads.filterNot{it.id==id}
-        saveOfflineCopy(song)
+    private fun observeDownloads() {
+        DownloadQueue.init(app)
+        prefs.registerOnSharedPreferenceChangeListener(downloadListener)
+        viewModelScope.launch { DownloadQueue.tasks.collect { tasks ->
+            pendingDownloads=tasks.filter{it.error==null && it.id!=DownloadQueue.progress.value?.sourceKey}.map{it.record()}
+            failedDownloads=tasks.filter{it.error!=null}.map{it.record()}
+        } }
+        viewModelScope.launch { DownloadQueue.progress.collect { p ->
+            val tasks=DownloadQueue.tasks.value
+            val active=tasks.firstOrNull{it.id==p?.sourceKey}
+            downloadProgress=p?.copy(sourceKey=active?.source ?: active?.id)
+            pendingDownloads=tasks.filter{it.error==null && it.id!=p?.sourceKey}.map{it.record()}
+        } }
+        viewModelScope.launch { DownloadQueue.error.collect{downloadError=it} }
+        DownloadQueue.start(app)
     }
-    internal fun downloadCollection(record:Record) {
-        record.tracks.distinctBy{it.id}.forEach { saveOfflineCopy(SongMenuTarget(record,it).song) }
-    }
-    private fun nextDownload() {
-        val next=pendingDownloads.firstOrNull() ?: return
-        pendingDownloads=pendingDownloads.drop(1)
-        saveOfflineCopy(next)
-        if(downloadProgress==null)nextDownload()
-    }
-    internal fun downloadAudio(url:String) {
-        if(!FeatureFlags.DOWNLOADS)return
+    internal fun cancelQueuedDownload(id:String){DownloadQueue.tasks.value.firstOrNull{it.source==id || it.id==id}?.let{DownloadQueue.cancel(app,it.id)}}
+    internal fun retryFailedDownload(id:String){DownloadQueue.tasks.value.firstOrNull{(it.source==id || it.id==id) && it.error!=null}?.let{DownloadQueue.retry(app,it.id)}}
+    internal fun downloadCollection(record:Record){record.tracks.distinctBy{it.id}.forEach{saveOfflineCopy(SongMenuTarget(record,it).song)}}
+    internal fun downloadAudio(url:String){
         if(directAudioUri(url)==null){downloadError="Enter a direct HTTPS audio-file URL.";return}
-        startOfflineDownload("Downloading audio") { store,progress->store.download(url,progress=progress) }
+        DownloadQueue.enqueue(app,DownloadTask(UUID.randomUUID().toString(),"Downloading audio","",url,null,null,downloadQuality,null))
     }
-    internal fun saveOfflineCopy(song:Record) {
+    internal fun saveOfflineCopy(song:Record){
         if(!FeatureFlags.DOWNLOADS)return
-        val track=song.tracks.singleOrNull() ?: return
+        val t=song.tracks.singleOrNull() ?: return
         if(song.id in downloadedIds || song.id in downloadedSourceIds){message="Already in Downloads";return}
-        if(downloadProgress!=null) {
-            if(downloadProgress?.sourceKey!=song.id && pendingDownloads.none{it.id==song.id} && pendingDownloads.size<150)
-                pendingDownloads=pendingDownloads+song
-            return
-        }
-        val accountRevision=youtubeAccountRevision
-        if(track.isRemoteTrack) {
-            // Catalog tracks save only when the provider serves a plain audio file the app may keep.
-            val videoId=track.id.removePrefix("yt-track-")
-            if(!videoId.matches(Regex("[A-Za-z0-9_-]{11}"))){downloadError="This track can't be saved offline.";return}
-            startOfflineDownload(song.title,song.id,track.artUri ?: song.artUri,song) { store,progress->
-                val stream=youtube.resolveAudio(videoId)
-                if(accountRevision!=youtubeAccountRevision)error("Account changed. Retry download.")
-                if(!stream.canSaveOffline())error("This track only plays in adaptive streaming mode and can't be saved offline.")
-                store.download(stream.url,stream.headers,song.title,song.artist,progress)
-            }
-        } else {
-            startOfflineDownload(song.title,song.id,track.artUri ?: song.artUri,song) { store,progress->store.copy(Uri.parse(track.uri),song.title,progress) }
-        }
+        DownloadQueue.enqueue(app,DownloadTask(UUID.randomUUID().toString(),song.title,song.artist,
+            if(t.isRemoteTrack)t.id else t.uri,song.id,t.artUri ?: song.artUri,downloadQuality,
+            if(t.isRemoteTrack)playbackScope(app) else null))
     }
-    internal fun cancelDownload(){downloadJob?.cancel()}
+    internal fun cancelDownload(){DownloadQueue.progress.value?.sourceKey?.let{DownloadQueue.cancel(app,it)}}
     internal fun removeSongDownload(song:Record) {
         val id=downloadSources[song.id] ?: song.id
         removeDownload(id)
     }
-    internal fun clearDownloadError(){downloadError=null}
+    internal fun clearDownloadError(){downloadError=null;DownloadQueue.error.value=null}
     internal fun removeDownload(id:String) {
         if(!FeatureFlags.DOWNLOADS)return
         if(id !in downloadedIds){message="This isn't a saved download.";return}
@@ -1530,48 +1576,11 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
             if(selected?.id==id)selected=null
             downloadedIds=downloadedIds-id
             downloadSources=downloadSources.filterValues { it!=id }
-            downloadedSourceIds=downloadSources.keys
+            downloadedSourceIds=downloadSources.filterValues{it in downloadedIds && savedAudioFile(File(app.noBackupFilesDir,"downloads"),it)!=null}.keys
             saveLocal()
             message="Download removed"
         }
     }
-    private fun startOfflineDownload(title:String,sourceKey:String?=null,artUri:String?=null,retrySong:Record?=null,fetch:suspend (AudioDownloads,(Long,Long?)->Unit)->SavedAudio) {
-        if(downloadProgress!=null)return
-        downloadError=null
-        downloadProgress=DownloadProgress(title,sourceKey=sourceKey)
-        downloadJob=viewModelScope.launch {
-            var saved:SavedAudio?=null
-            var registered=false
-            try {
-                val result=withContext(Dispatchers.IO) {
-                    val result=fetch(AudioDownloads(app)){bytes,total->
-                        downloadProgress=DownloadProgress(title,bytes,total,sourceKey)
-                    }
-                    saved=result
-                    val withCover=AudioDownloads(app).withOfflineCover(result,artUri)
-                    saved=withCover
-                    val art=withCover.cover?.let{Uri.fromFile(it).toString()}
-                    Record(result.id,result.title,result.artist,Source.LOCAL,"Local audio",artUri=art,
-                        tracks=listOf(Track(result.title,result.seconds,Uri.fromFile(result.file).toString(),result.id)),
-                        colors=palette(art))
-                }
-                localRecords=localRecords+result
-                downloadedIds=downloadedIds+result.id
-                if(sourceKey!=null){downloadSources=downloadSources+(sourceKey to result.id);downloadedSourceIds=downloadSources.keys}
-                saveLocal()
-                registered=true
-                message=if(!artUri.isNullOrBlank() && result.artUri==null)
-                    "Audio saved; cover unavailable" else "Saved to Downloads"
-            } catch(e:kotlinx.coroutines.CancellationException){throw e}
-            catch(e:Exception){if(retrySong!=null)failedDownloads=(failedDownloads+retrySong).distinctBy{it.id};downloadError=e.message?.takeIf{it.length<=120 && !it.contains("https://")} ?: "Couldn't save this audio.";message=downloadError}
-            finally {
-                if(!registered)saved?.let{it.file.delete();it.cover?.delete()}
-                downloadProgress=null;downloadJob=null
-                if(viewModelScope.coroutineContext[Job]?.isActive==true)nextDownload()
-            }
-        }
-    }
-
     private val lastPlayback = LastPlaybackStore(app)
     private val restoredPlayback = lastPlayback.read()
     var currentRecord by mutableStateOf(restoredPlayback?.record?.let { saved ->
@@ -1681,6 +1690,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     private val future = MediaController.Builder(app, SessionToken(app,ComponentName(app,PlaybackService::class.java))).buildAsync()
     init {
         historyStore.observe(historyListener)
+        observeDownloads()
         prefs.edit().remove("source").putStringSet("liked",liked).apply()
         if (youtubeSession.enabled) verifyYoutubeAccount()
         future.addListener({
@@ -2024,7 +2034,8 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     fun importAudio(uri: Uri, downloaded:Boolean=false) {
         if(downloaded) {
             if(!FeatureFlags.DOWNLOADS)return
-            startOfflineDownload("Saving audio"){store,progress->store.copy(uri,"Offline audio",progress)}
+            runCatching{app.contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)}
+            DownloadQueue.enqueue(app,DownloadTask(UUID.randomUUID().toString(),"Saving audio","",uri.toString(),null,null,downloadQuality,null))
             return
         }
         viewModelScope.launch {
@@ -2111,6 +2122,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     }.getOrDefault(emptyList())
     override fun onCleared() {
         historyStore.unobserve(historyListener)
+        prefs.unregisterOnSharedPreferenceChangeListener(downloadListener)
         MediaController.releaseFuture(future); super.onCleared()
     }
 }

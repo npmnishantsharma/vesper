@@ -19,6 +19,11 @@ class LyricsAppearanceTest {
         val prefs=LyricsAppearance(LyricFont.SERIF,35,LyricAlignment.END,0,LyricHighlight.MINT)
         assertEquals(prefs,LyricsAppearance.decode(prefs.encode()))
     }
+    @Test fun secondaryLyricsPreferencesRoundTrip() {
+        val prefs=LyricsAppearance(showTranslation=true,showRomanization=true,showBackground=false)
+        assertEquals(prefs,LyricsAppearance.decode(prefs.encode()))
+        assertTrue(LyricsAppearance.decode("SANS|29|AUTO|16|WHITE").showBackground)
+    }
     @Test fun decodeBoundsAndUnknownValues() {
         val prefs=LyricsAppearance.decode("UNKNOWN|999|UNKNOWN|-5|UNKNOWN")
         assertEquals(40,prefs.size)

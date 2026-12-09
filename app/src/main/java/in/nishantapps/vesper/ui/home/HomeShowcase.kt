@@ -8,6 +8,7 @@ import `in`.nishantapps.vesper.ui.components.*
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.animation.AnimatedVisibility
@@ -83,6 +84,7 @@ private fun Record.kindLabel() = when(remoteKind) {
 
 internal fun homeSections(m:RoomModel):List<YouTubeSection> {
     return buildList<YouTubeSection> {
+        add(YouTubeSection("Speed Dial",m.speedDialRecords,YouTubeEndpoint("vesper-speed-dial"),layout=HomeLayout.GRID))
         if (m.includesYouTube) {
             addAll(m.remoteHomeSections)
             val grouped = m.remoteHomeSections.flatMap { it.records }.map { it.id }.toSet()
@@ -698,7 +700,9 @@ private fun rememberHomeRow(viewport: HomeViewportStore?, key: String, count: In
 @Composable
 private fun HomeShelf(section: YouTubeSection, layout: HomeLayout, compact: Boolean, m: RoomModel, about: () -> Unit, showSubtitles: Boolean, showPlayButtons: Boolean, viewport: HomeViewportStore? = null, contentGutter: Dp = gutter) {
     val records = section.records
-    val actual = if (layout == HomeLayout.AUTO) HomeLayout.CAROUSEL else layout
+    val isSpeedDial=section.homeKey()==SPEED_DIAL_KEY
+    var editPins by remember{mutableStateOf(false)}
+    val actual = if (layout == HomeLayout.AUTO) {if(isSpeedDial)HomeLayout.GRID else HomeLayout.CAROUSEL} else layout
     val cardWidth = if (compact) 112.dp else 154.dp
     val rowKey=section.homeKey()+"|"+actual.name+"|"+compact
     val count=when(actual) {
@@ -717,11 +721,17 @@ private fun HomeShelf(section: YouTubeSection, layout: HomeLayout, compact: Bool
                 if (showSubtitles && section.subtitle.isNotBlank()) Text(section.subtitle, color = Muted, fontSize = 12.sp,
                     maxLines = 1, minLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            section.more?.let { endpoint ->
+            if(isSpeedDial && m.speedDialPins.isNotEmpty()) {
+                GlassActionButton(onClick={if(!editPins)m.pruneUnavailableSpeedDial();editPins=!editPins}){Text(if(editPins)"Done" else "Edit")}
+            } else if(!isSpeedDial)section.more?.let { endpoint ->
                 GlassActionButton(onClick = { m.openBrowse(endpoint, section.title) }) { Text("More", color = Ink) }
             }
         }
-        if (records.isNotEmpty()) when (actual) {
+        if(isSpeedDial && editPins) {
+            SpeedDialEditor(m,records,contentGutter)
+        } else if(isSpeedDial && records.isEmpty()) {
+            Text("Pin music from a song or album menu to keep it here.",color=Muted,fontSize=13.sp,modifier=Modifier.padding(horizontal=contentGutter))
+        } else if (records.isNotEmpty()) when (actual) {
             HomeLayout.LIST -> LazyRow(state=recordScroll,contentPadding = PaddingValues(horizontal = contentGutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(records.chunked(if (compact) 5 else 4)) { group ->
                     // Keep even the final partial page as tall as the other pages.
@@ -777,6 +787,57 @@ private fun HomeShelf(section: YouTubeSection, layout: HomeLayout, compact: Bool
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SpeedDialEditor(m:RoomModel,records:List<Record>,gutter:Dp) {
+    var dragging by remember{mutableStateOf<String?>(null)}
+    var travel by remember{mutableFloatStateOf(0f)}
+    val threshold=with(LocalDensity.current){56.dp.toPx()}
+    val latest by rememberUpdatedState(records)
+    Column(Modifier.fillMaxWidth().padding(horizontal=gutter).glass(18).padding(8.dp)) {
+        records.forEachIndexed { index,record -> key(record.id) {
+            var previousIndex by remember{mutableIntStateOf(index)}
+            val displacement=remember{androidx.compose.animation.core.Animatable(0f)}
+            LaunchedEffect(index) {
+                if(previousIndex!=index) {
+                    displacement.snapTo(displacement.value+(previousIndex-index)*threshold)
+                    previousIndex=index
+                    displacement.animateTo(0f,spring(dampingRatio=.82f,stiffness=Spring.StiffnessMediumLow))
+                }
+            }
+            Row(Modifier.fillMaxWidth().height(56.dp).graphicsLayer{translationY=displacement.value}
+                .zIndex(if(dragging==record.id)1f else 0f)
+                .background(if(dragging==record.id)Ink.copy(alpha=.08f) else Color.Transparent)
+                .padding(horizontal=6.dp),verticalAlignment=Alignment.CenterVertically) {
+                Cover(record,Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)))
+                Column(Modifier.weight(1f).padding(horizontal=10.dp)) {
+                    Text(record.title,color=Ink,maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=14.sp)
+                    Text(record.artist,color=Muted,maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=11.sp)
+                }
+                IconButton(onClick={
+                    val index=latest.indexOfFirst{it.id==record.id}
+                    latest.getOrNull(index-1)?.let{m.moveSpeedDial(record.id,it.id)}
+                },enabled=latest.firstOrNull()?.id!=record.id) {
+                    Icon(RecordIcons.Down,"Move up",Modifier.graphicsLayer{rotationZ=180f},tint=Muted)
+                }
+                Box(Modifier.size(40.dp).pointerInput(record.id,threshold) {
+                    detectDragGesturesAfterLongPress(onDragStart={dragging=record.id;travel=0f},
+                        onDragEnd={dragging=null;travel=0f},onDragCancel={dragging=null;travel=0f}) { change,delta ->
+                        change.consume();travel+=delta.y
+                        if(abs(travel)>=threshold) {
+                            val index=latest.indexOfFirst{it.id==record.id}
+                            val direction=if(travel>0)1 else -1
+                            latest.getOrNull(index+direction)?.let{m.moveSpeedDial(record.id,it.id)}
+                            travel=0f
+                        }
+                    }
+                },contentAlignment=Alignment.Center){Text("≡",color=Muted,fontSize=24.sp)}
+                IconButton(onClick={m.unpinSpeedDial(record.id)}){Icon(RecordIcons.Close,"Unpin",tint=Muted)}
+            }
+        } }
+        Text("Hold the handle to reorder.",color=Muted,fontSize=11.sp,modifier=Modifier.padding(8.dp))
     }
 }
 

@@ -11,7 +11,8 @@ enum class HomeLayout(val label: String) {
 }
 
 internal fun YouTubeSection.homeKey(): String =
-    title.trim().lowercase(Locale.ROOT) + "|" + more?.browseId.orEmpty()
+    if(title=="Speed Dial" && more?.browseId=="vesper-speed-dial") `in`.nishantapps.vesper.data.home.SPEED_DIAL_KEY
+    else title.trim().lowercase(Locale.ROOT) + "|" + more?.browseId.orEmpty()
 
 internal fun mergeHomeSections(old: List<YouTubeSection>, next: List<YouTubeSection>): List<YouTubeSection> {
     val result = linkedMapOf<String, YouTubeSection>()

@@ -8,6 +8,10 @@ import `in`.nishantapps.vesper.ui.components.*
 import `in`.nishantapps.vesper.playback.lyrics.*
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
@@ -40,6 +44,8 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.LocalContext
+import android.content.Intent
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -85,7 +91,7 @@ internal fun PlayerLyrics(m:RoomModel, modifier:Modifier=Modifier,visible:Boolea
     val timed=cues.isNotEmpty()
     val clock=remember(track.id) { mutableLongStateOf(m.lyricClock(track.id)) }
     LaunchedEffect(track.id,visible,timed,m.playing,m.buffering,rich?.hasWordTiming) {
-        if(visible && timed && rich?.hasWordTiming==true && m.playing && !m.buffering) {
+        if(visible && timed && m.playing && !m.buffering) {
             while(true) {
                 withFrameNanos { }
                 clock.longValue=m.lyricClock(track.id)
@@ -95,6 +101,31 @@ internal fun PlayerLyrics(m:RoomModel, modifier:Modifier=Modifier,visible:Boolea
     LaunchedEffect(m.position,visible) {
         if(visible)clock.longValue=m.lyricClock(track.id)
     }
+    var offlineConfirm by remember(track.id){mutableStateOf(false)}
+    if(offlineConfirm)AlertDialog(onDismissRequest={offlineConfirm=false},title={Text("Keep lyrics offline?")},
+        text={Text("Save a private copy on this device only if you have permission to retain these lyrics.")},
+        confirmButton={TextButton(onClick={m.keepLyricsOffline(track.id);offlineConfirm=false}){Text("Save offline")}},
+        dismissButton={TextButton(onClick={offlineConfirm=false}){Text("Cancel")}})
+    val offlineControls:@Composable ()->Unit={
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            GlassActionButton(onClick={offlineConfirm=true},modifier=Modifier.weight(1f)){Text("Keep offline")}
+            GlassActionButton(onClick={m.removeOfflineLyrics(track.id)},modifier=Modifier.weight(1f)){Text("Remove copy")}
+        }
+    }
+    val context=LocalContext.current
+    val shareSelection:(List<YouTubeTranscriptCue>,Boolean)->Unit={ chosen,includeText ->
+        val start=chosen.firstOrNull()?.startOffsetMs ?: 0L
+        val link=track.id.removePrefix("yt-track-").takeIf{track.isRemoteTrack && it.matches(Regex("[A-Za-z0-9_-]{11}"))}
+            ?.let{"https://music.youtube.com/watch?v=$it&t=${start/1000}s"}
+        val payload=buildString {
+            append(track.title);append(" · ");append(track.artist ?: record.artist)
+            if(includeText && chosen.isNotEmpty()){append("\n\n");append(chosen.joinToString("\n"){it.text})}
+            if(link!=null){append("\n\n");append(link)}
+            else {append("\n");append("%d:%02d".format(start/60000,(start/1000)%60))}
+        }
+        runCatching{context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
+            .putExtra(Intent.EXTRA_TEXT,payload),"Share lyrics"))}
+    }
     val loading=m.lyricsLoadingFor(track.id) || m.captionsLoadingFor(track.id) ||
         m.syncedLoadingFor(track.id) || m.wordLyricsLoadingFor(track.id)
     val appearance=m.lyricsAppearance
@@ -102,12 +133,12 @@ internal fun PlayerLyrics(m:RoomModel, modifier:Modifier=Modifier,visible:Boolea
     Box(modifier) {
         key(track.id,timed) {
             when {
-                timed && immersive -> ImmersiveLyricViewport(cues,rich,clock,focused,Modifier.fillMaxSize(),appearance) { cue ->
+                timed && immersive -> ImmersiveLyricViewport(cues,rich,clock,focused,Modifier.fillMaxSize(),appearance,shareSelection,offlineControls) { cue ->
                     if(m.duration>0)m.seek((cue.startOffsetMs.toFloat()/m.duration).coerceIn(0f,1f))
                 }
                 timed -> if(focused) {
                     CurrentLyricViewport(cues,rich,clock,Modifier.fillMaxSize(),appearance)
-                } else TimedLyricViewport(cues,clock,Modifier.fillMaxSize(),appearance,rich) { cue ->
+                } else TimedLyricViewport(cues,clock,Modifier.fillMaxSize(),appearance,rich,onShare=shareSelection,offlineControls=offlineControls) { cue ->
                     if(m.duration>0)m.seek((cue.startOffsetMs.toFloat()/m.duration).coerceIn(0f,1f))
                 }
                 focused && text.isNotBlank() -> Column(Modifier.align(Alignment.Center).padding(16.dp),
@@ -155,7 +186,7 @@ internal fun PlayerLyrics(m:RoomModel, modifier:Modifier=Modifier,visible:Boolea
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun ImmersiveLyricViewport(cues:List<YouTubeTranscriptCue>,rich:RichLyrics?,
-    position:State<Long>,focused:Boolean,modifier:Modifier,appearance:LyricsAppearance,onSeek:(YouTubeTranscriptCue)->Unit) {
+    position:State<Long>,focused:Boolean,modifier:Modifier,appearance:LyricsAppearance,onShare:(List<YouTubeTranscriptCue>,Boolean)->Unit,offlineControls:@Composable ()->Unit,onSeek:(YouTubeTranscriptCue)->Unit) {
     SharedTransitionLayout(modifier.clipToBounds()) {
         AnimatedContent(targetState=focused,modifier=Modifier.fillMaxSize(),
             transitionSpec={
@@ -174,7 +205,7 @@ private fun ImmersiveLyricViewport(cues:List<YouTubeTranscriptCue>,rich:RichLyri
             }
             if(single)CurrentLyricViewport(cues,rich,position,Modifier.fillMaxSize(),appearance,sharedRow)
             else TimedLyricViewport(cues,position,Modifier.fillMaxSize(),appearance,rich,
-                initiallyAnchored=true,sharedRow=sharedRow,onSeek=onSeek)
+                initiallyAnchored=true,sharedRow=sharedRow,onShare=onShare,offlineControls=offlineControls,onSeek=onSeek)
         }
     }
 }
@@ -202,6 +233,7 @@ private fun CurrentLyricViewport(cues:List<YouTubeTranscriptCue>,rich:RichLyrics
                         KaraokeLine(line,position,fontSize,appearance,alignment,focused=true)
                     } else Text(cue.text,color=highlight,fontSize=fontSize.sp,lineHeight=(fontSize+9).sp,
                         fontWeight=FontWeight.Bold,fontFamily=appearance.font.family,textAlign=alignment,modifier=Modifier.fillMaxWidth())
+                    if(line!=null)AdditionalLyrics(line,position,appearance,alignment,true,true)
                 }
             }
         }
@@ -209,13 +241,22 @@ private fun CurrentLyricViewport(cues:List<YouTubeTranscriptCue>,rich:RichLyrics
 }
 
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 private fun TimedLyricViewport(cues:List<YouTubeTranscriptCue>,position:State<Long>,modifier:Modifier,appearance:LyricsAppearance,
     rich:RichLyrics?,initiallyAnchored:Boolean=false,sharedRow:@Composable (Int)->Modifier={Modifier},
-    onSeek:(YouTubeTranscriptCue)->Unit) {
+    onShare:(List<YouTubeTranscriptCue>,Boolean)->Unit, offlineControls:@Composable ()->Unit, onSeek:(YouTubeTranscriptCue)->Unit) {
     val fontSize=appearance.size
     val alignment=appearance.alignment.resolve(false)
     val highlight=appearance.highlight.color(Ink,Accent)
     var following by remember { mutableStateOf(true) }
+    var selection by remember(cues){mutableStateOf<Set<Int>>(emptySet())}
+    var shareConfirm by remember{mutableStateOf(false)}
+    fun toggle(index:Int){following=false;selection=if(index in selection)selection-index else selection+index}
+    if(shareConfirm)AlertDialog(onDismissRequest={shareConfirm=false},title={Text("Share selected lyrics")},
+        text={Text("Share a timestamp link, or include the selected text only if you have permission to share those lyrics.")},
+        confirmButton={TextButton(onClick={onShare(selection.sorted().mapNotNull(cues::getOrNull),true);shareConfirm=false;selection=emptySet()}){Text("I have permission")}},
+        dismissButton={TextButton(onClick={onShare(selection.sorted().mapNotNull(cues::getOrNull),false);shareConfirm=false;selection=emptySet()}){Text("Share link only")}})
+
     val anchor by remember(cues,position) { derivedStateOf { activePlaybackCue(cues,position.value) } }
     val active by remember(cues,position) { derivedStateOf { activeSungCue(cues,position.value) } }
     val gesture=remember {
@@ -230,15 +271,19 @@ private fun TimedLyricViewport(cues:List<YouTubeTranscriptCue>,position:State<Lo
         val topOffset=with(LocalDensity.current){(maxHeight*.19f).roundToPx()}
         val initialIndex=anchor.coerceIn(0,cues.lastIndex.coerceAtLeast(0))
         val state=rememberLazyListState(
-            initialFirstVisibleItemIndex=if(initiallyAnchored)initialIndex else 0,
-            initialFirstVisibleItemScrollOffset=if(initiallyAnchored)-topOffset else 0)
-        var firstFollow by remember { mutableStateOf(initiallyAnchored) }
+            initialFirstVisibleItemIndex=initialIndex,
+            initialFirstVisibleItemScrollOffset=0)
+        var firstFollow by remember { mutableStateOf(true) }
         LaunchedEffect(anchor,following,topOffset,cues) {
             if(following) {
                 if(firstFollow) {
                     firstFollow=false
                     state.scrollToItem(initialIndex,-topOffset)
-                } else state.animateScrollToItem(initialIndex,-topOffset)
+                } else {
+                    val item=state.layoutInfo.visibleItemsInfo.firstOrNull{it.index==initialIndex}
+                    if(item!=null)state.animateScrollBy((item.offset-topOffset).toFloat(),tween(420,easing=FastOutSlowInEasing))
+                    else state.animateScrollToItem(initialIndex,-topOffset)
+                }
             }
         }
         LazyColumn(Modifier.fillMaxSize().lyricEdges().nestedScroll(gesture),state=state,
@@ -252,15 +297,19 @@ private fun TimedLyricViewport(cues:List<YouTubeTranscriptCue>,position:State<Lo
                 val animatedColor by animateColorAsState(if(selected)highlight else mutedColor,
                     tween(340),label="lyric emphasis")
                 // Clear immediately when no vocal interval is active.
-                val color=if(active<0)mutedColor else animatedColor
-                val blur by animateDpAsState(if(selected)0.dp else appearance.blur.dp,tween(340),label="lyric focus")
+                val color=if(i in selection)highlight else if(active<0)mutedColor else animatedColor
+                val blur by animateDpAsState(if(selected || selection.isNotEmpty())0.dp else appearance.blur.dp,tween(340),label="lyric focus")
                 val line=rich?.lines?.getOrNull(i)
-                Column(Modifier.fillMaxWidth().then(sharedRow(i)).clickable { onSeek(cue);following=true }.blur(blur)) {
+                Column(Modifier.fillMaxWidth().then(sharedRow(i)).clip(RoundedCornerShape(12.dp))
+                    .background(if(i in selection)Ink.copy(alpha=.12f) else Color.Transparent)
+                    .combinedClickable(onClick={if(selection.isNotEmpty())toggle(i) else {onSeek(cue);following=true}},
+                        onLongClick={toggle(i)},onLongClickLabel="Select lyric for sharing").blur(blur)) {
                     if(i==active && line!=null && line.words.isNotEmpty()) {
                         KaraokeLine(line,position,fontSize,appearance,alignment)
                     } else Text(cue.text,color=color,fontSize=fontSize.sp,lineHeight=(fontSize+6).sp,
                         fontWeight=FontWeight.Bold,fontFamily=appearance.font.family,textAlign=alignment,
                         modifier=Modifier.fillMaxWidth())
+                    if(line!=null)AdditionalLyrics(line,position,appearance,alignment,selected,false)
 
                 }
             }
@@ -273,10 +322,17 @@ private fun TimedLyricViewport(cues:List<YouTubeTranscriptCue>,position:State<Lo
                         Text("Submitted by "+rich.contributor,color=Muted,fontSize=12.sp,
                             modifier=Modifier.clickable { uri.openUri("https://unison.betterlyrics.org/curator/"+rich.contributorId) })
                     } else Text("Lyrics from "+rich.provider.label+(rich.upstream?.let { " · "+it } ?: ""),color=Muted,fontSize=12.sp)
+                    Spacer(Modifier.height(12.dp));offlineControls()
                 }
             }
         }
-        AnimatedVisibility(!following,Modifier.align(Alignment.BottomCenter).padding(bottom=8.dp),enter=fadeIn(),exit=fadeOut()) {
+        AnimatedVisibility(selection.isNotEmpty(),Modifier.align(Alignment.BottomCenter).padding(bottom=8.dp),enter=fadeIn(),exit=fadeOut()) {
+            Row(Modifier.glass(22).padding(6.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                GlassActionButton(onClick={selection=emptySet();following=true}){Text("Cancel")}
+                GlassActionButton(onClick={shareConfirm=true}){Text("Share ${selection.size}")}
+            }
+        }
+        AnimatedVisibility(!following && selection.isEmpty(),Modifier.align(Alignment.BottomCenter).padding(bottom=8.dp),enter=fadeIn(),exit=fadeOut()) {
             GlassActionButton(onClick={following=true}) { Text("Resume following",color=Ink) }
         }
     }
@@ -290,55 +346,79 @@ private fun KaraokeLine(line:WordLyricLine,position:State<Long>,fontSize:Int,app
     textAlign:TextAlign=TextAlign.Start,focused:Boolean=false) {
     var layout by remember(line.cue.text,fontSize,appearance.font,textAlign) { mutableStateOf<TextLayoutResult?>(null) }
     val lit=appearance.highlight.color(Ink,Accent)
-    Text(line.cue.text,modifier=Modifier.fillMaxWidth().drawWithContent {
-        drawContent()
-        val result=layout ?: return@drawWithContent
-        val now=position.value
-        // Completed spans remain lit between words. Progress is derived from
-        // the playback clock, so pausing holds it and seeking backwards resets it.
-        if(now<line.cue.startOffsetMs || now-line.cue.startOffsetMs>=line.cue.durationMs)
-            return@drawWithContent
-        val completed=Path()
-        for(word in line.words) {
-            val progress=word.progress(now)
-            if(progress<=0f)continue
+    Text(line.cue.text,modifier=Modifier.fillMaxWidth().drawWithCache {
+        val result=layout
+        data class Segment(val path:Path,val bounds:androidx.compose.ui.geometry.Rect,val rtl:Boolean)
+        val cached=if(result==null)emptyList() else line.words.mapNotNull { word ->
             val from=word.from.coerceIn(0,line.cue.text.length)
             val to=word.to.coerceIn(from,line.cue.text.length)
-            if(from==to)continue
-            if(progress>=1f) {
-                completed.addPath(result.getPathForRange(from,to))
-                continue
-            }
-            val segments=mutableListOf<Pair<IntRange,Float>>()
+            if(from==to)return@mapNotNull null
+            val segments=mutableListOf<Segment>()
             var cursor=from
             while(cursor<to) {
                 val row=result.getLineForOffset(cursor)
                 val end=minOf(to,result.getLineEnd(row)).coerceAtLeast(cursor+1)
                 val path=result.getPathForRange(cursor,end)
-                segments+=(cursor until end) to path.getBounds().width.coerceAtLeast(0f)
+                segments+=Segment(path,path.getBounds(),result.getBidiRunDirection(cursor)==ResolvedTextDirection.Rtl)
                 cursor=end
             }
-            var remaining=segments.sumOf { it.second.toDouble() }.toFloat()*progress
-            for((range,width) in segments) {
-                if(width<=0f)continue
-                val path=result.getPathForRange(range.first,range.last+1)
-                if(remaining>=width)completed.addPath(path)
-                else if(remaining>0f) {
-                    val bounds=path.getBounds()
-                    val rtl=result.getBidiRunDirection(range.first)==ResolvedTextDirection.Rtl
-                    clipPath(path) {
-                        clipRect(left=if(rtl)bounds.right-remaining else bounds.left,top=bounds.top,
-                            right=if(rtl)bounds.right else bounds.left+remaining,bottom=bounds.bottom) {
-                            drawText(result,color=lit)
+            Triple(word,result.getPathForRange(from,to),segments)
+        }
+        onDrawWithContent {
+            drawContent()
+            if(result==null)return@onDrawWithContent
+            val now=position.value
+            if(now<line.cue.startOffsetMs || now-line.cue.startOffsetMs>=line.cue.durationMs)return@onDrawWithContent
+            val completed=Path()
+            for((word,full,segments) in cached) {
+                val progress=word.progress(now)
+                if(progress<=0f)continue
+                if(progress>=1f){completed.addPath(full);continue}
+                var remaining=segments.sumOf{it.bounds.width.toDouble()}.toFloat()*progress
+                for(seg in segments) {
+                    val width=seg.bounds.width
+                    if(width<=0f)continue
+                    if(remaining>=width)completed.addPath(seg.path)
+                    else if(remaining>0f) {
+                        val bounds=seg.bounds
+                        clipPath(seg.path) {
+                            clipRect(left=if(seg.rtl)bounds.right-remaining else bounds.left,top=bounds.top,
+                                right=if(seg.rtl)bounds.right else bounds.left+remaining,bottom=bounds.bottom) {
+                                drawText(result,color=lit)
+                            }
                         }
                     }
+                    remaining-=width
                 }
-                remaining-=width
             }
+            clipPath(completed){drawText(result,color=lit)}
         }
-        clipPath(completed) { drawText(result,color=lit) }
     },color=Ink.copy(alpha=.35f),fontSize=fontSize.sp,lineHeight=(fontSize+if(focused)9 else 6).sp,fontWeight=FontWeight.Bold,
         fontFamily=appearance.font.family,textAlign=textAlign,onTextLayout={layout=it})
+}
+
+@Composable
+private fun AdditionalLyrics(line:WordLyricLine,position:State<Long>,appearance:LyricsAppearance,
+    alignment:TextAlign,selected:Boolean,focused:Boolean) {
+    val tint=Ink.copy(alpha=if(selected).72f else .35f)
+    val secondarySize=(appearance.size*.55f).toInt().coerceIn(13,22)
+    if(appearance.showRomanization)line.romanization?.takeIf{it.isNotBlank()}?.let {
+        Text(it,color=tint,fontSize=secondarySize.sp,textAlign=alignment,modifier=Modifier.fillMaxWidth().padding(top=5.dp))
+    }
+    if(appearance.showTranslation)line.translation?.takeIf{it.isNotBlank()}?.let {
+        Text(it,color=tint,fontSize=secondarySize.sp,textAlign=alignment,modifier=Modifier.fillMaxWidth().padding(top=3.dp))
+    }
+    if(appearance.showBackground)line.background.forEach { vocal ->
+        val active by remember(vocal,position){derivedStateOf {
+            position.value>=vocal.cue.startOffsetMs && position.value-vocal.cue.startOffsetMs<vocal.cue.durationMs
+        }}
+        if(!focused || active) {
+            Column(Modifier.fillMaxWidth().padding(top=5.dp,start=if(focused)0.dp else 10.dp)) {
+                if(active && vocal.words.isNotEmpty())KaraokeLine(vocal,position,secondarySize,appearance,alignment)
+                else Text(vocal.cue.text,color=tint,fontSize=secondarySize.sp,textAlign=alignment,modifier=Modifier.fillMaxWidth())
+            }
+        }
+    }
 }
 
 private fun Modifier.lyricEdges():Modifier = graphicsLayer { compositingStrategy=CompositingStrategy.Offscreen }

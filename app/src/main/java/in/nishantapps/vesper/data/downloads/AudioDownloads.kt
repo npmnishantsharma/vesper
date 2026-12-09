@@ -201,7 +201,7 @@ internal fun validSavedAudioId(id:String)=id.matches(Regex("local-[a-fA-F0-9-]{3
 internal fun savedAudioFile(directory:File,id:String?):File? {
     if(id==null || !validSavedAudioId(id))return null
     val file=File(directory,"$id.audio")
-    return file.takeIf{it.isFile && it.length()>0 && it.canonicalFile.parentFile==directory.canonicalFile}
+    return runCatching{file.takeIf{it.isFile && it.length()>0 && it.canonicalFile.parentFile==directory.canonicalFile}}.getOrNull()
 }
 
 internal fun offlineFile(context:Context,sourceKey:String):File? {

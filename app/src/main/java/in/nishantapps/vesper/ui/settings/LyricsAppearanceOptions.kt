@@ -73,6 +73,17 @@ internal fun LyricsAppearanceOptions(m:RoomModel,onDone:()->Unit) {
                 }
             }
         }
+        LyricSection("Additional lyrics") {
+            listOf(Triple("Translation",draft.showTranslation,{v:Boolean->draft=draft.copy(showTranslation=v)}),
+                Triple("Romanization",draft.showRomanization,{v:Boolean->draft=draft.copy(showRomanization=v)}),
+                Triple("Background vocals",draft.showBackground,{v:Boolean->draft=draft.copy(showBackground=v)})).forEach { (label,enabled,change) ->
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                    Text(label,color=Ink,modifier=Modifier.weight(1f),fontSize=14.sp)
+                    Switch(checked=enabled,onCheckedChange=change)
+                }
+            }
+            Text("Shown when the lyric provider supplies them.",color=Muted,fontSize=12.sp)
+        }
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
             GlassActionButton(onClick={draft=LyricsAppearance()},modifier=Modifier.weight(1f)) {
                 Text("Reset",color=Ink)

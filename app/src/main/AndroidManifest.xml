@@ -3,6 +3,7 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <queries>
         <intent><action android:name="android.intent.action.SEND"/><data android:mimeType="text/plain"/></intent>
@@ -21,6 +22,7 @@
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_wide_info"/>
         </receiver>
         <receiver android:name=".widget.WidgetActionReceiver" android:exported="false"/>
+        <service android:name=".data.downloads.DownloadService" android:foregroundServiceType="dataSync" android:exported="false"/>
         <service android:name=".playback.PlaybackService" android:foregroundServiceType="mediaPlayback" android:exported="false">
             <intent-filter><action android:name="androidx.media3.session.MediaSessionService"/></intent-filter>
         </service>

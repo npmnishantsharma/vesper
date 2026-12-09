@@ -39,6 +39,13 @@ internal fun DownloadAudioContent(m:RoomModel,onDone:()->Unit) {
 
 @Composable
 internal fun DownloadStatus(m:RoomModel) {
+    Text("Download quality",color=Ink,fontSize=15.sp,fontWeight=FontWeight.Medium)
+    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+        `in`.nishantapps.vesper.data.downloads.DownloadQuality.entries.forEach { q ->
+            androidx.compose.material3.FilterChip(selected=m.downloadQuality==q,onClick={m.setDownloadQuality(q)},label={Text(q.label)})
+        }
+    }
+    Text("For new catalog downloads. Direct files retain their original quality.",color=Muted,fontSize=12.sp)
     val job=m.downloadProgress
     if(job!=null) {
         Column(Modifier.fillMaxWidth().glass(20).padding(14.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
@@ -69,6 +76,7 @@ internal fun DownloadStatus(m:RoomModel) {
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
             Text(song.title+" · Failed",color=Muted,fontSize=13.sp,modifier=Modifier.weight(1f))
             GlassActionButton(onClick={m.retryFailedDownload(song.id)}){Text("Retry")}
+            GlassIcon(RecordIcons.Close,"Remove failed download",size=34){m.cancelQueuedDownload(song.id)}
         }
     }
     m.downloadError?.let{Text(it,color=Accent,fontSize=13.sp)}

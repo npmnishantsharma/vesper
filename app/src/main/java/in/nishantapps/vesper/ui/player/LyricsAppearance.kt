@@ -40,11 +40,14 @@ internal data class LyricsAppearance(
     val size:Int=29,
     val alignment:LyricAlignment=LyricAlignment.AUTO,
     val blurTenths:Int=16,
-    val highlight:LyricHighlight=LyricHighlight.WHITE
+    val highlight:LyricHighlight=LyricHighlight.WHITE,
+    val showTranslation:Boolean=false,
+    val showRomanization:Boolean=false,
+    val showBackground:Boolean=true
 ) {
     val blur get()=blurTenths/10f
     fun focusedSize(short:Boolean)=if(short)(size-5).coerceAtLeast(16) else size+5
-    fun encode()=listOf(font.name,size.toString(),alignment.name,blurTenths.toString(),highlight.name).joinToString("|")
+    fun encode()=listOf(font.name,size.toString(),alignment.name,blurTenths.toString(),highlight.name,showTranslation.toString(),showRomanization.toString(),showBackground.toString()).joinToString("|")
     companion object {
         fun decode(raw:String?):LyricsAppearance {
             val p=raw.orEmpty().split('|')
@@ -53,7 +56,8 @@ internal data class LyricsAppearance(
                 (p.getOrNull(1)?.toIntOrNull() ?: 29).coerceIn(20,40),
                 LyricAlignment.entries.firstOrNull{it.name==p.getOrNull(2)} ?: LyricAlignment.AUTO,
                 (p.getOrNull(3)?.toIntOrNull() ?: 16).coerceIn(0,40),
-                LyricHighlight.entries.firstOrNull{it.name==p.getOrNull(4)} ?: LyricHighlight.WHITE
+                LyricHighlight.entries.firstOrNull{it.name==p.getOrNull(4)} ?: LyricHighlight.WHITE,
+                p.getOrNull(5)=="true",p.getOrNull(6)=="true",p.getOrNull(7)!="false"
             )
         }
     }

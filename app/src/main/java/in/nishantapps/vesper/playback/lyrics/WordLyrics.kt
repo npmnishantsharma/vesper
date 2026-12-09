@@ -15,7 +15,7 @@ internal data class TimedWord(val from:Int,val to:Int,val startMs:Long,val endMs
     } else ((position-startMs).toDouble()/(endMs-startMs)).coerceIn(0.0,1.0).toFloat()
 }
 internal data class WordLyricLine(val cue:YouTubeTranscriptCue,val words:List<TimedWord>,
-    val translation:String?=null,val romanization:String?=null)
+    val translation:String?=null,val romanization:String?=null,val background:List<WordLyricLine> = emptyList())
 internal data class RichLyrics(val lines:List<WordLyricLine>,val videoId:String,val contributor:String,val contributorId:String,val provider:LyricsSource=LyricsSource.UNISON,
     val upstream:String?=null) {
     val hasWordTiming get()=lines.any { it.words.size>=2 }
@@ -80,7 +80,8 @@ internal fun parseWordTtml(raw:String,durationMs:Long):List<WordLyricLine> = run
             if(key.isNotBlank() && value.isNotBlank())map.putIfAbsent(key,value.take(2000))
         }
     }
-    body.elements("p").take(2000).mapNotNull { p ->
+    fun parseLine(p:Element,isBackground:Boolean=false):WordLyricLine? {
+        val background=mutableListOf<WordLyricLine>()
         val text=StringBuilder()
         val words=mutableListOf<TimedWord>()
         var translation:String?=null
@@ -95,7 +96,7 @@ internal fun parseWordTtml(raw:String,durationMs:Long):List<WordLyricLine> = run
             when(node.attr("role")) {
                 "x-translation" -> { translation=node.textContent.trim().take(2000);return }
                 "x-roman" -> { roman=node.textContent.trim().take(2000);return }
-                "x-bg" -> return
+                "x-bg" -> { if(!isBackground)parseLine(node,true)?.let(background::add);return }
             }
             if(node.attr("ruby") in setOf("text","textContainer","delimiter"))return
             val start=parseLyricTime(node.attr("begin"))
@@ -110,11 +111,11 @@ internal fun parseWordTtml(raw:String,durationMs:Long):List<WordLyricLine> = run
         }
         for(i in 0 until p.childNodes.length)visit(p.childNodes.item(i),0)
         val full=text.toString()
-        if(full.isBlank() || full.length>4000)return@mapNotNull null
-        val start=parseLyricTime(p.attr("begin")) ?: words.minOfOrNull { it.startMs } ?: return@mapNotNull null
+        if(full.isBlank() || full.length>4000)return null
+        val start=parseLyricTime(p.attr("begin")) ?: words.minOfOrNull { it.startMs } ?: return null
         val end=parseLyricTime(p.attr("end")) ?: parseLyricTime(p.attr("dur"))?.let { start+it }
             ?: words.maxOfOrNull { it.endMs } ?: start
-        if(start>durationMs+2000 || end<start || end>durationMs+5000)return@mapNotNull null
+        if(start>durationMs+2000 || end<start || end>durationMs+5000)return null
         val trimStart=full.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)
         val trimmed=full.trim()
         val valid=words.mapNotNull { w ->
@@ -123,10 +124,12 @@ internal fun parseWordTtml(raw:String,durationMs:Long):List<WordLyricLine> = run
             if(b>a && w.startMs>=start-50 && w.endMs<=end+50)w.copy(from=a,to=b) else null
         }.take(500)
         // A single full-line span is not word timing.
-        val actual=valid.takeIf { it.size>=2 } ?: emptyList()
+        val actual=if(isBackground && valid.isEmpty() && end>start)listOf(TimedWord(0,trimmed.length,start,end))
+            else valid.takeIf { it.size>=2 || isBackground } ?: emptyList()
         val key=p.attr("key")
-        WordLyricLine(YouTubeTranscriptCue(start,(end-start).coerceAtLeast(0),trimmed),actual,
+        return WordLyricLine(YouTubeTranscriptCue(start,(end-start).coerceAtLeast(0),trimmed),actual,
             translation?.takeIf { it.isNotBlank() } ?: translations[key],
-            roman?.takeIf { it.isNotBlank() } ?: romans[key])
-    }.sortedBy { it.cue.startOffsetMs }.distinctBy { it.cue.startOffsetMs to it.cue.text }
+            roman?.takeIf { it.isNotBlank() } ?: romans[key],background.take(12))
+    }
+    body.elements("p").take(2000).mapNotNull { parseLine(it) }.sortedBy { it.cue.startOffsetMs }.distinctBy { it.cue.startOffsetMs to it.cue.text }
 }.getOrDefault(emptyList())

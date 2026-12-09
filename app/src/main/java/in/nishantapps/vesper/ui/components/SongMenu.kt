@@ -108,6 +108,7 @@ internal fun SongMenuContent(m:RoomModel,target:SongMenuTarget,dismiss:()->Unit,
                 } else SongAction(RecordIcons.Download,"Download"){m.saveOfflineCopy(song)}
                 if(!downloaded && m.failedDownloads.any{it.id==song.id})m.downloadError?.let { Text(it,color=Muted,fontSize=12.sp,modifier=Modifier.padding(start=49.dp)) }
             }
+            SongAction(RecordIcons.Bookmark,if(m.isPinned(song))"Remove from Speed Dial" else "Pin to Speed Dial"){m.toggleSpeedDial(song);dismiss()}
             links.album?.let { album -> SongAction(RecordIcons.Album,"Go to album"){dismiss();m.open(album.asRecord())} }
             if(links.artists.isNotEmpty()) {
                 val expandable=links.artists.size>1

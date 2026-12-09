@@ -607,7 +607,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                         PlaylistOptions(r,{sheet="Edit playlist"},{sheet=null;chooseCover(r)},{sheet="Delete playlist"},
                             onExport={sheet="Export playlist"},
                             onSync=if(m.canRefreshPlaylist(r.id))({sheet=null;m.refreshLinkedPlaylist(r.id)}) else null,
-                            syncBusy=m.playlistSyncBusy)
+                            syncBusy=m.playlistSyncBusy,onPin={m.toggleSpeedDial(r);sheet=null},pinned=m.isPinned(r))
                     }
                 }
                 "sheet:Export playlist" -> m.selected?.takeIf { it.isNativePlaylist }?.let { r ->
@@ -764,6 +764,8 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                         }
                         else -> if(r != null) {
                             Text(r.title+" · "+r.artist,color=Muted)
+                            if(name=="Album options" || r.remoteKind==`in`.nishantapps.vesper.data.catalog.YouTubeKind.ARTIST)
+                                GlassActionButton(onClick={m.toggleSpeedDial(r);sheet=null}){Text(if(m.isPinned(r))"Remove from Speed Dial" else "Pin to Speed Dial")}
                             if(name=="Album options") r.remoteRadioEndpoint?.let { endpoint ->
                                 GlassActionButton(onClick={sheet=null;m.playRemoteEndpoint(endpoint)}) { Text("Start radio") }
                             }

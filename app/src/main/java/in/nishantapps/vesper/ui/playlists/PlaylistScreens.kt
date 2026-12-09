@@ -133,12 +133,13 @@ internal fun AddToPlaylistContent(m:RoomModel,target:SongMenuTarget,onNew:()->Un
 
 @Composable
 internal fun PlaylistOptions(record:Record,onEdit:()->Unit,onCover:()->Unit,onDelete:()->Unit,
-    onExport:()->Unit,onSync:(()->Unit)?=null,syncBusy:Boolean=false) {
+    onExport:()->Unit,onSync:(()->Unit)?=null,syncBusy:Boolean=false,onPin:(()->Unit)?=null,pinned:Boolean=false) {
     Column(Modifier.fillMaxWidth().padding(horizontal=22.dp).padding(bottom=22.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
         Headline(record.title,28)
         GlassActionButton(onClick=onEdit,modifier=Modifier.fillMaxWidth()){Text("Edit name and description")}
         GlassActionButton(onClick=onCover,modifier=Modifier.fillMaxWidth()){Text("Change cover artwork")}
         GlassActionButton(onClick=onExport,modifier=Modifier.fillMaxWidth()){Text("Export playlist")}
+        if(onPin!=null)GlassActionButton(onClick=onPin,modifier=Modifier.fillMaxWidth()){Text(if(pinned)"Remove from Speed Dial" else "Pin to Speed Dial")}
         if(onSync!=null)GlassActionButton(onClick=onSync,enabled=!syncBusy,modifier=Modifier.fillMaxWidth()){Text("Sync new songs from YouTube Music")}
         GlassActionButton(onClick=onDelete,modifier=Modifier.fillMaxWidth()){Text("Delete playlist",color=MaterialTheme.colorScheme.error)}
     }
