@@ -125,22 +125,36 @@ internal fun LibraryScreen(m:RoomModel,scroll:LazyListState,openAddMenu:()->Unit
     val downloads=m.downloadedRecords
     val preview=filter==LibraryFilter.ALL
     var page by remember(filter) { mutableIntStateOf(0) }
-    val total=when(filter) {
-        LibraryFilter.HISTORY->history.size
-        LibraryFilter.DOWNLOADS->downloads.size
-        else->groups.sumOf{it.records.size}
-    }
-    val lastPage=((total-1).coerceAtLeast(0))/LIBRARY_PAGE_LIMIT
-    LaunchedEffect(lastPage) { if(page>lastPage)page=lastPage }
+    var historyQuery by remember(m.youtubeAccountRevision){mutableStateOf("")}
+    var historyKind by remember(m.youtubeAccountRevision){mutableStateOf(HistoryKind.ALL)}
+    var historyRange by remember(m.youtubeAccountRevision){mutableStateOf(HistoryRange.ALL)}
+    var removing by remember(m.youtubeAccountRevision){mutableStateOf<ListeningEntry?>(null)}
     val zone=ZoneId.systemDefault()
     var today by remember(zone) { mutableStateOf(LocalDate.now(zone)) }
     LaunchedEffect(zone) {
         while(true) { today=LocalDate.now(zone);delay(30_000) }
     }
+    val filteredHistory=remember(history,historyQuery,historyKind,historyRange,today,zone) {
+        filterHistory(history,historyQuery,historyKind,historyRange,today,zone)
+    }
+    LaunchedEffect(historyQuery,historyKind,historyRange){page=0}
+    removing?.let{entry->
+        AlertDialog(onDismissRequest={removing=null},title={Text("Remove from history?")},
+            text={Text(entry.record.title+" will be removed from this day's recent history. Listening insights are unchanged.")},
+            confirmButton={TextButton(onClick={m.removeListeningEntry(entry);removing=null}){Text("Remove")}},
+            dismissButton={TextButton(onClick={removing=null}){Text("Cancel")}})
+    }
+    val total=when(filter) {
+        LibraryFilter.HISTORY->filteredHistory.size
+        LibraryFilter.DOWNLOADS->downloads.size
+        else->groups.sumOf{it.records.size}
+    }
+    val lastPage=((total-1).coerceAtLeast(0))/LIBRARY_PAGE_LIMIT
+    LaunchedEffect(lastPage) { if(page>lastPage)page=lastPage }
     val recent=if(preview)libraryHistoryPreview(history) else emptyList()
     val days=if(filter==LibraryFilter.HISTORY)
-        historyDays(libraryPage(history.sortedByDescending{it.playedAt ?: Long.MIN_VALUE},false,page),zone)
-        else emptyList()
+        libraryPage(filteredHistory,false,page).groupBy{it.date(zone)}
+        else emptyMap()
     val showHistory=filter==LibraryFilter.ALL || filter==LibraryFilter.HISTORY
     val showDownloads=FeatureFlags.DOWNLOADS && (filter==LibraryFilter.ALL || filter==LibraryFilter.DOWNLOADS)
     val scope=rememberCoroutineScope()
@@ -168,12 +182,30 @@ internal fun LibraryScreen(m:RoomModel,scroll:LazyListState,openAddMenu:()->Unit
             verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             if(filter==LibraryFilter.HISTORY) {
                 GlassIcon(RecordIcons.Back,"Back to Library",size=42) { m.libraryFilter=LibraryFilter.ALL }
-                Text("History",Modifier.weight(1f),color=Ink,fontSize=24.sp,fontWeight=FontWeight.Medium)
+                Text("Recently played",Modifier.weight(1f),color=Ink,fontSize=24.sp,fontWeight=FontWeight.Medium)
                 if(history.isNotEmpty())GlassActionButton(onClick=clearHistory){Text("Clear history",color=Accent)}
             } else {
                 Text("Library",Modifier.weight(1f),color=Ink,fontSize=24.sp,fontWeight=FontWeight.Medium)
                 GlassIcon(RecordIcons.GridView,"Choose library layout",size=42) { onLayout(LibraryLayoutTarget.ALL) }
                 GlassIcon(RecordIcons.AddWidget,"Add to library",size=42,onClick=openAddMenu)
+            }
+        }
+        if(filter==LibraryFilter.HISTORY) {
+            Column(Modifier.fillMaxWidth().padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
+                GlassTextField(historyQuery,{historyQuery=it.take(200)},singleLine=true,placeholder={Text("Search history")},
+                    trailingIcon={if(historyQuery.isNotEmpty())IconButton(onClick={historyQuery=""}){Icon(RecordIcons.Close,"Clear search",tint=Muted)}})
+                LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                    items(HistoryKind.entries){kind->SearchFilterChip(kind.label,historyKind==kind){historyKind=kind}}
+                }
+                LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                    items(HistoryRange.entries){range->SearchFilterChip(range.label,historyRange==range){historyRange=range}}
+                }
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                    Text("${filteredHistory.size} entries",Modifier.weight(1f),color=Muted,fontSize=12.sp)
+                    val playable=recentSongRecords(filteredHistory,m.localRecords,1).isNotEmpty()
+                    GlassIcon(RecordIcons.Play,"Replay matching songs",size=36){if(playable)m.playListeningHistory(filteredHistory) else m.message="No playable songs in this history."}
+                    GlassIcon(RecordIcons.Shuffle,"Shuffle matching songs",size=36){if(playable)m.playListeningHistory(filteredHistory,true) else m.message="No playable songs in this history."}
+                }
             }
         }
         if(filter!=LibraryFilter.HISTORY)LazyRow(contentPadding=PaddingValues(horizontal=16.dp,vertical=8.dp),
@@ -201,18 +233,18 @@ internal fun LibraryScreen(m:RoomModel,scroll:LazyListState,openAddMenu:()->Unit
                             LibraryArtworkRail(recent,112.dp,1f,m,compact=true)
                         }
                     } else {
-                        for(day in days) {
-                            val dateKey="history:"+day.date.toString()
+                        if(filteredHistory.isEmpty())item("history-no-results") {
+                            Text("No history matches these filters.",color=Muted,fontSize=14.sp,modifier=Modifier.padding(12.dp))
+                        }
+                        for((date,entries) in days) {
+                            val dateKey="history:"+date.toString()
                             item("$dateKey:heading") {
-                                Text(day.label(today),Modifier.padding(start=4.dp,top=10.dp,bottom=4.dp),
+                                Text(HistoryDay(date,emptyList(),emptyList()).label(today),Modifier.padding(start=4.dp,top=10.dp,bottom=4.dp),
                                     color=Ink,fontSize=19.sp,fontWeight=FontWeight.Medium)
                             }
-                            if(day.playlists.isNotEmpty())item("$dateKey:playlists") {
-                                LibraryArtworkRail(day.playlists,112.dp,1f,m,compact=true)
+                            items(entries,key={e->"$dateKey:${e.record.id}:${e.playedAt}"}) { entry ->
+                                HistoryEntryRow(m,entry,zone,onRemove={removing=entry})
                             }
-                            if(day.songs.isNotEmpty())libraryLayoutItems(
-                                LibraryGroup(LibraryLayoutTarget.HISTORY,day.songs),HomeLayout.VERTICAL,m,
-                                "$dateKey:songs")
                         }
                     }
                 }
@@ -308,6 +340,24 @@ internal fun LibraryScreen(m:RoomModel,scroll:LazyListState,openAddMenu:()->Unit
                 state=pull,isRefreshing=refreshing,modifier=Modifier.align(Alignment.TopCenter),
                 containerColor=Night.copy(alpha=.92f),color=Accent)
         }
+    }
+}
+
+@Composable
+private fun HistoryEntryRow(m:RoomModel,entry:ListeningEntry,zone:ZoneId,onRemove:()->Unit) {
+    val record=entry.displayRecord()
+    val time=entry.playedAt?.let{java.time.Instant.ofEpochMilli(it).atZone(zone)
+        .format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))}
+    Row(Modifier.fillMaxWidth().glass(16,.65f).songClickable(m,record){m.openHistoryEntry(entry)}.padding(8.dp),
+        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+        Cover(record,Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)))
+        Column(Modifier.weight(1f)) {
+            Text(record.title,color=Ink,fontSize=14.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+            Text(listOfNotNull(if(entry.playlist)"Playlist" else record.artist.takeIf{it.isNotBlank()},time).joinToString(" · "),
+                color=Muted,fontSize=11.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+        }
+        if(!entry.playlist)GlassIcon(RecordIcons.Play,"Replay "+record.title,size=34){m.openHistoryEntry(entry)}
+        GlassIcon(RecordIcons.Close,"Remove "+record.title+" from history",size=34,onClick=onRemove)
     }
 }
 

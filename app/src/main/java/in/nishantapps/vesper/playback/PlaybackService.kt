@@ -147,12 +147,14 @@ class PlaybackService : MediaSessionService() {
     private lateinit var lastPlayback: LastPlaybackStore
     private lateinit var insights:PlaybackInsights
     private lateinit var audioPrefs:android.content.SharedPreferences
+    private var deviceEqMonitor:DeviceEqMonitor?=null
+    private var deviceEqObserver:((EqRouteSnapshot)->Unit)?=null
     private lateinit var crossfade:CrossfadeEngine
     private var audioListener:android.content.SharedPreferences.OnSharedPreferenceChangeListener?=null
     private val checkpointHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val checkpoint = object : Runnable {
         override fun run() {
-            session?.player?.let { insights.sample(it);lastPlayback.save(it);WidgetUpdates.publish(applicationContext,it);ensureWidgetTick() }
+            session?.player?.let { if(it.isPlaying)deviceEqMonitor?.refresh();insights.sample(it);lastPlayback.save(it);WidgetUpdates.publish(applicationContext,it);ensureWidgetTick() }
             checkpointHandler.postDelayed(this, 5000L)
         }
     }
@@ -179,14 +181,19 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         audioPrefs=audioPreferences(applicationContext)
+        val eqStore=DeviceEqStore(audioPrefs)
+        val eqMonitor=DeviceEqMonitor.get(applicationContext)
+        deviceEqMonitor=eqMonitor
+        eqMonitor.refresh(true)
         // Each AudioSink owns its processors; a shared processor instance would mix two decode threads.
         val toneProcessors=CopyOnWriteArrayList<ToneProcessor>()
+        val primaryTones=CopyOnWriteArrayList<ToneProcessor>()
         val pulses=AudiblePulseMixer()
         fun renderers(incoming:Boolean)=object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
                 context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean
             ): AudioSink = DefaultAudioSink.Builder(context)
-                .setAudioProcessors(arrayOf(PulseProcessor{pulses.sample(incoming,it)},ToneProcessor(AudioPreferences.read(audioPrefs)).also(toneProcessors::add)))
+                .setAudioProcessors(arrayOf(PulseProcessor{pulses.sample(incoming,it)},ToneProcessor(eqStore.effective(eqMonitor.snapshot)).also{tone->toneProcessors.add(tone);if(!incoming)primaryTones.add(tone)}))
                 .setEnableFloatOutput(false)
                 .setEnableAudioTrackPlaybackParams(false)
                 .build()
@@ -236,15 +243,16 @@ class PlaybackService : MediaSessionService() {
                 .setAudioAttributes(AudioAttributes.DEFAULT, false)
                 .setHandleAudioBecomingNoisy(false)
                 .build()
-        },onAudibleGains=pulses::gains)
+        },onAudibleGains=pulses::gains,analyze=AdaptiveAudioAnalysis(applicationContext)::plan)
         fun applyAudioPreferences() {
-            val settings=AudioPreferences.read(audioPrefs)
+            val settings=eqStore.effective(eqMonitor.snapshot)
             toneProcessors.forEach { it.preferences=settings }
             player.skipSilenceEnabled=settings.skipSilence
-            crossfade.updateCrossfade(settings.crossfadeSeconds)
+            crossfade.updateCrossfade(settings.crossfadeSeconds,settings.adaptiveCrossfade)
         }
         applyAudioPreferences()
         crossfade.attach(player)
+        deviceEqObserver=({ _:EqRouteSnapshot -> applyAudioPreferences() }).also(eqMonitor::observe)
         audioListener=android.content.SharedPreferences.OnSharedPreferenceChangeListener { _,_ ->
             checkpointHandler.post { if(session!=null)applyAudioPreferences() }
         }.also(audioPrefs::registerOnSharedPreferenceChangeListener)
@@ -264,6 +272,7 @@ class PlaybackService : MediaSessionService() {
             private var recordedItem: androidx.media3.common.MediaItem? = null
             private var recordedIndex = -1
             override fun onEvents(player: androidx.media3.common.Player, events: androidx.media3.common.Player.Events) {
+                if(player.isPlaying)eqMonitor.refresh()
                 insights.sample(player,events.contains(androidx.media3.common.Player.EVENT_MEDIA_ITEM_TRANSITION))
                 if(player.currentMediaItem!=recordedItem || player.currentMediaItemIndex!=recordedIndex) {
                     recordedItem=null
@@ -286,6 +295,7 @@ class PlaybackService : MediaSessionService() {
             private var recoveredItem: androidx.media3.common.MediaItem? = null
             private var recoveredIndex = -1
             override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+                primaryTones.forEach{it.newTrack()}
                 if (mediaItem != recoveredItem || player.currentMediaItemIndex != recoveredIndex) {
                     recoveredItem = null
                     recoveredIndex = -1
@@ -349,6 +359,8 @@ class PlaybackService : MediaSessionService() {
         checkpointHandler.removeCallbacks(widgetTick)
         audioListener?.let(audioPrefs::unregisterOnSharedPreferenceChangeListener)
         audioListener=null
+        deviceEqObserver?.let{deviceEqMonitor?.unobserve(it)}
+        deviceEqObserver=null;deviceEqMonitor=null
         debugHapticJob?.cancel()
         debugHaptics?.close()
         debugHaptics=null

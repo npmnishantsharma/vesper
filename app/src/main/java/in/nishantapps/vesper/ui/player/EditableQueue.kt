@@ -92,7 +92,7 @@ internal fun EditableQueue(m:RoomModel) {
         HorizontalDivider(color=Ink.copy(alpha=.10f))
         Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=9.dp),verticalAlignment=Alignment.CenterVertically) {
             Text("UP NEXT",Modifier.weight(1f),fontSize=11.sp,color=Muted,fontWeight=FontWeight.SemiBold)
-            Text(if(m.shuffle)"Reordering turns shuffle off" else "Drag to reorder",fontSize=11.sp,color=Muted)
+            Text(if(m.smartShuffle)"Smart order · drag to edit" else if(m.shuffle)"Reordering turns shuffle off" else "Drag to reorder",fontSize=11.sp,color=Muted)
         }
         ReorderableQueueList(m,record,tracks,current,Modifier.weight(1f))
     }

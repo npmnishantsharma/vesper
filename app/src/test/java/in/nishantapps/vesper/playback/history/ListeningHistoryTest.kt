@@ -25,10 +25,10 @@ class ListeningHistoryTest {
         val first=ListeningEntry(remote,now)
         val second=ListeningEntry(local,now-1000)
         assertEquals(listOf(first,second),recentListening(listOf(second,first),first,zone))
-        val records=(1..120).fold(emptyList<ListeningEntry>()){old,i->
+        val records=(1..(HISTORY_LIMIT+20)).fold(emptyList<ListeningEntry>()){old,i->
             recentListening(old,ListeningEntry(local.copy(id="local-$i"),now),zone)}
         assertEquals(HISTORY_LIMIT,records.size)
-        assertEquals("local-120",records.first().record.id)
+        assertEquals("local-"+(HISTORY_LIMIT+20),records.first().record.id)
     }
 
     @Test fun savedHistoryRestoresPlayableTrackIdentitiesAndRejectsOtherAccounts() {
@@ -90,6 +90,41 @@ class ListeningHistoryTest {
         val many=(1..12).map { ListeningEntry(local.copy(id="local-$it"),now+it) }
         assertEquals(6,libraryHistoryPreview(many).size)
         assertEquals("local-12",libraryHistoryPreview(many).first().id)
+    }
+
+    @Test fun playlistPlaybackCapturesSongAndCollection() {
+        val playlist=remote.copy(id="yt-playlist-VLexample",title="Playlist",remoteKind=YouTubeKind.PLAYLIST,remoteId="VLexample")
+        val records=historyRecords(playlist)
+        assertEquals(listOf(remote.id,playlist.id),records.map{it.id})
+        assertEquals(remote.tracks.single().id,records.first().tracks.single().id)
+        val native=local.copy(id="vesper-playlist-example",title="Native")
+        assertEquals(listOf(local.id,native.id),historyRecords(native).map{it.id})
+    }
+    @Test fun searchAndDateFiltersCombineAndExcludeUndatedEntries() {
+        val old=ListeningEntry(remote,now-8*86400000L)
+        val current=ListeningEntry(remote,now)
+        val unknown=ListeningEntry(local,null)
+        val playlist=ListeningEntry(remote.copy(id="yt-playlist-VLexample",title="Example mix",
+            remoteKind=YouTubeKind.PLAYLIST,remoteId="VLexample"),now)
+        val entries=listOf(old,current,unknown,playlist)
+        val today=LocalDate.of(2026,12,7)
+        assertEquals(listOf(current),filterHistory(entries,"artist  EXAMPLE",HistoryKind.SONGS,HistoryRange.WEEK,today,zone))
+        assertEquals(listOf(playlist),filterHistory(entries,"example",HistoryKind.PLAYLISTS,HistoryRange.TODAY,today,zone))
+        assertEquals(listOf(unknown),filterHistory(entries,"local",HistoryKind.ALL,HistoryRange.ALL,today,zone))
+        assertTrue(filterHistory(entries,"local",HistoryKind.ALL,HistoryRange.MONTH,today,zone).isEmpty())
+    }
+    @Test fun removingOneDayPreservesOtherDaysAndOtherSongs() {
+        val old=ListeningEntry(remote,now-86400000L)
+        val current=ListeningEntry(remote,now)
+        val other=ListeningEntry(local,now)
+        assertEquals(listOf(old,other),removeHistoryEntry(listOf(current,old,other),current))
+    }
+    @Test fun replayDeduplicatesAndSkipsUnavailableLocalTracksAndCollections() {
+        val playlist=remote.copy(id="yt-playlist-VLexample",remoteKind=YouTubeKind.PLAYLIST,remoteId="VLexample")
+        val entries=listOf(ListeningEntry(remote,now),ListeningEntry(remote,now-86400000L),
+            ListeningEntry(local,now-1000),ListeningEntry(playlist,now-500))
+        assertEquals(listOf(remote.id),recentSongRecords(entries,emptyList()).map{it.id})
+        assertEquals(listOf(remote.id,local.id),recentSongRecords(entries,listOf(local)).map{it.id})
     }
 
     @Test fun historyAndDownloadsHaveIndependentSavedLayouts() {

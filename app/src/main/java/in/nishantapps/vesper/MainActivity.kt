@@ -678,7 +678,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                         }
                     })
                 "sheet:Clear listening history" -> GlassConfirmContent(
-                    title="Clear listening history?",message="Remove your recent listening history from Vesper on this device?",
+                    title="Clear listening history?",message="Remove your recent listening history from Vesper on this device? Listening insights and saved music will remain.",
                     confirmText="Clear",dismissText="Cancel",
                     onDismiss={sheet=null},onConfirm={m.clearListeningHistory();sheet=null})
                 "sheet:Equalizer preset" -> SheetChoices("Equalizer preset",
@@ -764,15 +764,16 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                         }
                         else -> if(r != null) {
                             Text(r.title+" · "+r.artist,color=Muted)
-                            if(name=="Album options" || r.remoteKind==`in`.nishantapps.vesper.data.catalog.YouTubeKind.ARTIST)
+                            if(r.isGeneratedMix)GlassActionButton(onClick={m.saveMix(r);sheet=null}){Text("Save as playlist")}
+                            if(!r.isGeneratedMix && (name=="Album options" || r.remoteKind==`in`.nishantapps.vesper.data.catalog.YouTubeKind.ARTIST))
                                 GlassActionButton(onClick={m.toggleSpeedDial(r);sheet=null}){Text(if(m.isPinned(r))"Remove from Speed Dial" else "Pin to Speed Dial")}
                             if(name=="Album options") r.remoteRadioEndpoint?.let { endpoint ->
                                 GlassActionButton(onClick={sheet=null;m.playRemoteEndpoint(endpoint)}) { Text("Start radio") }
                             }
                             if(name=="Album options" && r.remoteKind==`in`.nishantapps.vesper.data.catalog.YouTubeKind.PLAYLIST)
                                 GlassActionButton(enabled=!m.playlistSyncBusy,onClick={sheet=null;m.syncYoutubePlaylist(r)}) { Text("Sync to Vesper") }
-                            GlassActionButton(onClick={m.toggleLike(r);sheet=null}){Text(if(r.id in m.liked)"Remove from your shelf" else "Save to your shelf")}
-                            if(r.source==Source.LOCAL)GlassActionButton(onClick={chooseCover(r);sheet=null}){Text("Change cover artwork")}
+                            if(!r.isGeneratedMix)GlassActionButton(onClick={m.toggleLike(r);sheet=null}){Text(if(r.id in m.liked)"Remove from your shelf" else "Save to your shelf")}
+                            if(r.source==Source.LOCAL && !r.isGeneratedMix)GlassActionButton(onClick={chooseCover(r);sheet=null}){Text("Change cover artwork")}
                         }
                     }
                 }

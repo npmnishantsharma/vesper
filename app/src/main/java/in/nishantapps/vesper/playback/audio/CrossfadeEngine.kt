@@ -14,6 +14,7 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlinx.coroutines.*
 
 internal const val MAX_CROSSFADE_SECONDS=12
 
@@ -86,11 +87,19 @@ internal object CrossfadePlanner {
 internal class CrossfadeEngine(
     private val deckFactory: () -> ExoPlayer,
     private val clock: () -> Long = { SystemClock.elapsedRealtime() },
-    private val onAudibleGains:(Float,Float)->Unit={_,_->}
+    private val onAudibleGains:(Float,Float)->Unit={_,_->},
+    private val analyze:suspend (MediaItem,MediaItem,Long,Long)->AdaptiveFadePlan={_,_,_,max->AdaptiveFadePlanner.plan(max,null,null)}
 ) {
     private data class Target(val fromIndex:Int,val from:MediaItem,val toIndex:Int,val to:MediaItem)
     private var primary: ExoPlayer? = null
     private var deck: ExoPlayer? = null
+    private val analysisScope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
+    private var analysisJob:Job?=null
+    private var adaptive=false
+    private var activeAdaptive=false
+    private var adaptivePlan:AdaptiveFadePlan?=null
+    private var planApplied=false
+    private var blendLinear=0f
     private var requestedMs = 0L
     private var activeMs = 0L
     private var phase = DeckPhase.IDLE
@@ -119,16 +128,17 @@ internal class CrossfadeEngine(
     }
 
     /** Freeze an audible overlap's duration; changes apply to the next transition. */
-    fun updateCrossfade(seconds: Int) {
+    fun updateCrossfade(seconds: Int, adaptiveMode:Boolean=false) {
         val next=seconds.coerceIn(0,MAX_CROSSFADE_SECONDS)*1000L
-        if(next==requestedMs)return
-        requestedMs=next
+        if(next==requestedMs && adaptive==adaptiveMode)return
+        requestedMs=next;adaptive=adaptiveMode
         if(phase==DeckPhase.ARMING || phase==DeckPhase.READY)cancelFade("setting_changed",false)
         blocked=null
     }
 
     fun release() {
         released=true
+        analysisScope.cancel()
         handler.removeCallbacks(tick)
         primary?.removeListener(listener)
         cancelFade("release",false)
@@ -188,7 +198,7 @@ internal class CrossfadeEngine(
         val duration=if(phase==DeckPhase.IDLE)requestedMs else activeMs
         val eligible=CrossfadePlanner.crossfading(duration,player.duration,candidate!=null,
             player.repeatMode==Player.REPEAT_MODE_ONE,player.isCurrentMediaItemLive)
-        if(phase!=DeckPhase.IDLE && (!eligible || candidate!=target || current?.playerError!=null)) {
+        if(phase!=DeckPhase.IDLE && (!eligible || candidate!=target || current?.playerError!=null || (activeAdaptive && player.skipSilenceEnabled))) {
             cancelFade("target_changed")
             return
         }
@@ -205,6 +215,10 @@ internal class CrossfadeEngine(
             debugPlayback("crossfade_deck_ready")
         }
         if(phase==DeckPhase.IDLE) {
+            if(adaptive && eligible && (player.skipSilenceEnabled || (candidate!=null &&
+                adaptiveAlbumBoundary(candidate.from,candidate.to,!player.shuffleModeEnabled && candidate.toIndex==candidate.fromIndex+1)))) {
+                return
+            }
             if(CrossfadePlanner.tick(phase,remaining,duration,false,eligible,true,
                     player.playbackParameters.speed)==FadeAction.ARM && candidate!=null)arm(player,candidate)
             return
@@ -213,6 +227,14 @@ internal class CrossfadeEngine(
         if(phase==DeckPhase.ARMING || phase==DeckPhase.READY) {
             if(remaining<CrossfadePlanner.MIN_OVERLAP_MS){cancelFade("not_ready_in_time");return}
             if(phase==DeckPhase.READY) {
+                if(activeAdaptive && !planApplied) {
+                    val plan=adaptivePlan ?: if(remaining<=AdaptiveFadePlanner.FALLBACK_MS)
+                        AdaptiveFadePlanner.plan(activeMs,null,null) else return
+                    if(plan.overlapMs<CrossfadePlanner.MIN_OVERLAP_MS){cancelFade("adaptive_native_"+plan.reason);return}
+                    activeMs=plan.overlapMs;blendLinear=plan.linearBlend;planApplied=true
+                    analysisJob?.cancel();analysisJob=null
+                    debugPlayback("adaptive_crossfade_"+plan.reason+"_"+activeMs)
+                }
                 val window=CrossfadePlanner.overlap(activeMs,player.duration,current.duration)
                 if(current.isCurrentMediaItemLive || window<CrossfadePlanner.MIN_OVERLAP_MS) {
                     cancelFade("incoming_ineligible");return
@@ -241,13 +263,26 @@ internal class CrossfadeEngine(
                 cancelFade("deck_interrupted");return
             }
             val progress=CrossfadePlanner.fadeProgress(remaining,fadeWindowMs)
-            gains(FadeMath.fadeOut(progress),FadeMath.fadeIn(progress))
+            val (out,incoming)=adaptiveFadeGains(progress,blendLinear)
+            gains(out,incoming)
         }
     }
 
     private fun arm(player:ExoPlayer,candidate:Target) {
         activeMs=requestedMs
+        activeAdaptive=adaptive
+        adaptivePlan=null;planApplied=false;blendLinear=0f
         target=candidate
+        if(activeAdaptive) {
+            val duration=player.duration
+            val max=activeMs
+            analysisJob=analysisScope.launch {
+                val plan=try{withContext(Dispatchers.IO){analyze(candidate.from,candidate.to,duration,max)}}
+                catch(e:CancellationException){throw e}
+                catch(_:Exception){AdaptiveFadePlanner.plan(max,null,null)}
+                if(target==candidate && !planApplied)adaptivePlan=plan
+            }
+        }
         phase=DeckPhase.ARMING
         val current=deck ?: deckFactory().also { deck=it;it.addListener(deckListener) }
         current.playWhenReady=false
@@ -348,6 +383,7 @@ internal class CrossfadeEngine(
     private fun clearDeck() {
         // Reset state before calling player APIs that can deliver reentrant callbacks.
         phase=DeckPhase.IDLE;target=null;expectedSeek=null
+        analysisJob?.cancel();analysisJob=null;adaptivePlan=null;planApplied=false;activeAdaptive=false;blendLinear=0f
         activeMs=0;fadeWindowMs=0;handoffElapsed=0;blendElapsed=0;corrections=0
         gains(1f,0f)
         deck?.let { it.pause();it.stop();it.clearMediaItems() }

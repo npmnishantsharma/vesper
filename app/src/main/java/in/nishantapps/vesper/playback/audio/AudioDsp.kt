@@ -45,7 +45,7 @@ internal class StereoBalance(private val sampleRate:Int,initial:Int) {
 
 /** Stable peaking filters with per-channel state. Positive bands are relative to
  *  compensating headroom; output is limited and never intentionally amplified above full scale. */
-internal class PcmToneEngine(private val sampleRate:Int,private val channels:Int,preferences:AudioPreferences) {
+internal class PcmToneEngine(private val sampleRate:Int,private val channels:Int,preferences:AudioPreferences,previous:PcmToneEngine?=null) {
     private class Filter(frequency:Int,db:Int,rate:Int) {
         private val a=dbGain(db/2.0)
         private val w=2*PI*frequency.coerceAtMost((rate*.45).toInt())/rate
@@ -73,41 +73,57 @@ internal class PcmToneEngine(private val sampleRate:Int,private val channels:Int
         else emptyList()
     }
     private val headroom=if(enabled)dbGain(-activeBands.sumOf{max(0,it)}.toDouble()) else 1.0
-    private var power=0.0
-    private var gain=1.0
-    private val rmsAlpha=1-exp(-1.0/(sampleRate*channels*.40))
-    private val attack=1-exp(-1.0/(sampleRate*channels*.12))
-    private val release=1-exp(-1.0/(sampleRate*channels*2.0))
+    private val target=preferences.levelingTarget
+    // Device EQ swaps should not restart an unrelated loudness envelope.
+    private val leveler:LoudnessLeveler?=if(leveling)previous?.takeIf{it.sampleRate==sampleRate && it.channels==channels && it.leveling && it.target==target}?.leveler
+        ?: LoudnessLeveler(sampleRate,channels,target) else null
+    private val peakGuard:LinkedPeakGuard?=if(leveling)previous?.takeIf{it.sampleRate==sampleRate && it.channels==channels && it.leveling}?.peakGuard ?: LinkedPeakGuard(sampleRate) else null
+    private val frame=DoubleArray(channels)
     private var channel=0
     private val stereo=if(channels==2)StereoBalance(sampleRate,preferences.balance) else null
     fun setBalance(value:Int) { stereo?.set(value) }
-    fun sample(input:Short):Short {
-        if(!enabled && !leveling && stereo==null)return input
+    fun newTrack(){leveler?.resetMeasurement()}
+    private fun process(input:Short):Double {
         val balanceGain=stereo?.gain(channel) ?: 1.0
-        if(!enabled && !leveling) {
-            channel=(channel+1)%channels
-            return (input*balanceGain).roundToInt().toShort()
-        }
         var x=input.toDouble()/32768.0
-        if(leveling) {
-            power+=(x*x-power)*rmsAlpha
-            // Downward leveling only: no quiet-passage boost, maximum attenuation 12 dB.
-            val target=(.18/sqrt(power.coerceAtLeast(1e-12))).coerceIn(.2511886,1.0)
-            gain+=(target-gain)*(if(target<gain)attack else release)
-            x*=gain
-        }
+        x*=leveler?.gainForSample(x) ?: 1.0
         if(enabled) {
             x*=headroom
             filters[channel].forEach { x=it.next(x) }
         }
         channel=(channel+1)%channels
-        return (x*balanceGain*32768.0).roundToInt().coerceIn(-32768,32767).toShort()
+        return x*balanceGain
     }
+    private fun pcm(x:Double)=(x*32768.0).roundToInt().coerceIn(-32768,32767).toShort()
+    /** Single-sample path for mono callers/tests; playback uses the linked frame path. */
+    fun sample(input:Short):Short {
+        if(!enabled && !leveling && stereo==null)return input
+        val x=process(input)
+        return pcm(x*(peakGuard?.gainForPeak(abs(x)) ?: 1.0))
+    }
+    fun processFrame(input:ByteBuffer,output:ByteBuffer) {
+        if(!leveling) {
+            repeat(channels){output.putShort(sample(input.short))}
+            return
+        }
+        var peak=0.0
+        for(i in frame.indices) {
+            val x=process(input.short)
+            frame[i]=x;peak=max(peak,abs(x))
+        }
+        val gain=peakGuard?.gainForPeak(peak) ?: 1.0
+        for(x in frame)output.putShort(pcm(x*gain))
+    }
+
 }
 
 @UnstableApi
 internal class ToneProcessor(initial:AudioPreferences):BaseAudioProcessor() {
     @Volatile var preferences=initial
+    @Volatile private var trackEpoch=0L
+    private var appliedEpoch=0L
+    /** Main-thread signal; mutable DSP state remains on the audio thread. */
+    fun newTrack(){trackEpoch++}
     private var applied:AudioPreferences?=null
     private var engine:PcmToneEngine?=null
     private var scratch=ByteBuffer.allocate(0)
@@ -124,13 +140,17 @@ internal class ToneProcessor(initial:AudioPreferences):BaseAudioProcessor() {
         val output=replaceOutputBuffer(count).order(ByteOrder.nativeOrder())
         val config=preferences
         // Moving the balance slider must not reset the EQ filters or loudness envelope.
-        val toneConfig=config.copy(balance=0,quality=QualityPreference.HIGH,skipSilence=false,crossfadeSeconds=0)
+        val toneConfig=config.copy(balance=0,quality=QualityPreference.HIGH,skipSilence=false,crossfadeSeconds=0,adaptiveCrossfade=false,levelingTarget=if(config.normalization)config.levelingTarget else LevelingTarget.BALANCED)
         if(applied!=toneConfig || engine==null) {
-            engine=PcmToneEngine(inputAudioFormat.sampleRate,inputAudioFormat.channelCount,config)
+            engine=PcmToneEngine(inputAudioFormat.sampleRate,inputAudioFormat.channelCount,config,engine)
             applied=toneConfig
         }
         val dsp=checkNotNull(engine)
+        val epoch=trackEpoch
+        if(epoch!=appliedEpoch){dsp.newTrack();appliedEpoch=epoch}
         dsp.setBalance(config.balance)
+        val frameBytes=inputAudioFormat.channelCount*2
+        while(scratch.remaining()>=frameBytes)dsp.processFrame(scratch,output)
         while(scratch.remaining()>=2)output.putShort(dsp.sample(scratch.short))
         if(scratch.hasRemaining())output.put(scratch.get())
         output.flip()

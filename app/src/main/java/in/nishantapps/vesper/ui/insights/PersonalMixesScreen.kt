@@ -43,9 +43,7 @@ internal fun MixesContent(m:RoomModel,onMix:(Record)->Unit) {
     }
     val currentRows=rows
     val localIds=m.localRecords.flatMap { it.tracks }.mapTo(mutableSetOf()){it.id}
-    val catalog=(m.localRecords+m.records+m.remoteHome+m.remoteHomeSections.flatMap{it.records}+
-        m.remoteRelatedRecords+m.nativePlaylistRecords+m.listeningHistory.map{it.record}+more)
-        .map { r -> r.copy(tracks=r.tracks.filter { it.isRemoteTrack || it.id in localIds }) }
+    val catalog=m.personalMixCatalog()+more.map{r->r.copy(tracks=r.tracks.filter{it.isRemoteTrack || it.id in localIds})}
     val mixes=remember(catalog,m.liked,currentRows,today) {
         personalMixes(catalog,m.liked,currentRows.orEmpty(),today)
     }

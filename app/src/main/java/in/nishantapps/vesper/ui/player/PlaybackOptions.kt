@@ -13,10 +13,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 @Composable
 internal fun PlaybackOptions(m: RoomModel,onChoosePreset:()->Unit) {
     val audio=m.soundSettings
+    LaunchedEffect(Unit){while(true){m.refreshDeviceEq();delay(2000)}}
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(9.dp)) {
         Text("Streaming quality",color=Ink,fontSize=17.sp,fontWeight=FontWeight.Medium)
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
@@ -27,6 +29,7 @@ internal fun PlaybackOptions(m: RoomModel,onChoosePreset:()->Unit) {
         }
         Text("Automatic uses data saver on metered networks. Quality applies when a new stream is prepared; availability depends on the source.",color=Muted,fontSize=12.sp)
         HorizontalDivider(color=Ink.copy(alpha=.08f))
+        DeviceEqualizerOptions(m)
         SoundSwitch("Equalizer","Five-band tone adjustment",audio.equalizer) {
             m.updateSoundSettings(audio.copy(equalizer=it))
         }
@@ -61,8 +64,19 @@ internal fun PlaybackOptions(m: RoomModel,onChoosePreset:()->Unit) {
             modifier=Modifier.align(Alignment.CenterHorizontally)) { Text("Center balance") }
         Text("Adjusts Vesper's stereo output only. Mono audio and multichannel tracks are unchanged.",color=Muted,fontSize=12.sp)
         HorizontalDivider(color=Ink.copy(alpha=.08f))
-        SoundSwitch("Volume leveling","Gently reduces loud passages without boosting quiet audio.",audio.normalization) {
+        SoundSwitch("Volume normalization","Balances loudness with slow, silence-gated attenuation.",audio.normalization) {
             m.updateSoundSettings(audio.copy(normalization=it))
+        }
+        if(audio.normalization) {
+            Text("Normalization strength",color=Ink,fontSize=14.sp)
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                LevelingTarget.entries.forEach { target ->
+                    GlassChoiceChip(selected=audio.levelingTarget==target,
+                        onClick={m.updateSoundSettings(audio.copy(levelingTarget=target))},
+                        label={Text(target.label,fontSize=12.sp)},modifier=Modifier.weight(1f))
+                }
+            }
+            Text("Never boosts quiet audio. Slow gain changes preserve dynamics; linked peak protection reduces clipping. Works on decoded streams and local audio.",color=Muted,fontSize=12.sp)
         }
         SoundSwitch("Skip silence","Skip silent portions of decoded audio.",audio.skipSilence) {
             m.updateSoundSettings(audio.copy(skipSilence=it))
@@ -70,6 +84,7 @@ internal fun PlaybackOptions(m: RoomModel,onChoosePreset:()->Unit) {
         HorizontalDivider(color=Ink.copy(alpha=.08f))
         Text("Crossfade",color=Ink,fontSize=17.sp,fontWeight=FontWeight.Medium)
         Text(if(audio.crossfadeSeconds<=0)"Off · gapless playlist mode"
+            else if(audio.adaptiveCrossfade)"Adaptive · up to ${audio.crossfadeSeconds}s"
             else "Fades ${audio.crossfadeSeconds}s into the next track",color=Muted,fontSize=13.sp)
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
             listOf(0,3,6,9,12).forEach { seconds ->
@@ -77,13 +92,17 @@ internal fun PlaybackOptions(m: RoomModel,onChoosePreset:()->Unit) {
                     label={Text(if(seconds==0)"Off" else "${seconds}s",fontSize=12.sp)},modifier=Modifier.weight(1f))
             }
         }
+        if(audio.crossfadeSeconds>0)SoundSwitch("Adaptive crossfade","Analyze available audio edges and choose a shorter or longer transition.",audio.adaptiveCrossfade) {
+            m.updateSoundSettings(audio.copy(adaptiveCrossfade=it))
+        }
+        if(audio.adaptiveCrossfade && audio.crossfadeSeconds>0)Text("Local and downloaded audio can be analyzed. Unavailable analysis uses a short overlap; consecutive album tracks and skip silence use native transitions.",color=Muted,fontSize=12.sp)
         Text("Gapless mode preloads the next track and preserves supported encoder delay and padding. Crossfade overlaps buffered tracks; if the next track is not ready, playback continues normally. Network stalls and incompatible formats can still cause gaps.",color=Muted,fontSize=12.sp)
         HorizontalDivider(color=Ink.copy(alpha=.08f))
         Text("Playback speed · ${"%.2f".format(m.playbackSpeed)}×",color=Ink)
         GlassSlider(value=m.playbackSpeed,onValueChange={m.setAudioSettings(it,m.playbackPitch)},valueRange=.5f..2f,steps=5,description="Playback speed")
         Text("Pitch · ${"%.2f".format(m.playbackPitch)}×",color=Ink)
         GlassSlider(value=m.playbackPitch,onValueChange={m.setAudioSettings(m.playbackSpeed,it)},valueRange=.75f..1.25f,steps=3,description="Pitch")
-        GlassActionButton(onClick={m.setAudioSettings(1f,1f);m.updateSoundSettings(AudioPreferences())}) { Text("Reset audio settings") }
+        GlassActionButton(onClick={m.setAudioSettings(1f,1f);m.updateSoundSettings(AudioPreferences())}) { Text(if(m.activeDeviceEq!=null)"Reset audio & current EQ" else "Reset audio settings") }
         if(FeatureFlags.SLEEP_TIMER) {
             HorizontalDivider(color=Ink.copy(alpha=.08f))
             Text("Sleep timer",color=Ink,fontSize=17.sp)
@@ -96,6 +115,43 @@ internal fun PlaybackOptions(m: RoomModel,onChoosePreset:()->Unit) {
             if(m.sleepSeconds>0) GlassActionButton(onClick={m.startSleepTimer(0)}) { Text("Cancel timer") }
         }
     }
+}
+
+@Composable
+private fun DeviceEqualizerOptions(m:RoomModel) {
+    SoundSwitch("Per-device equalizer","Remember EQ separately for your audio outputs.",m.deviceEqEnabled,m::enableDeviceEq)
+    if(!m.deviceEqEnabled)return
+    var menu by remember{mutableStateOf(false)}
+    val active=m.activeDeviceEq
+    val selection=m.deviceEqSelection
+    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(active?.label ?: "Default EQ",color=Ink,fontSize=15.sp)
+            Text(if(active==null)"Using default settings" else if(active.key in m.deviceEqProfiles)"Saved device profile" else "Inherits default until edited",
+                color=Muted,fontSize=12.sp)
+        }
+        Box {
+            GlassActionButton(onClick={menu=true}){Text(if(selection==AUTO_EQ_ROUTE)"Automatic" else if(selection==DEFAULT_EQ_ROUTE)"Default" else "Manual")}
+            DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
+                DropdownMenuItem(text={Text("Automatic routing")},onClick={m.selectDeviceEq(AUTO_EQ_ROUTE);menu=false})
+                DropdownMenuItem(text={Text("Default EQ")},onClick={m.selectDeviceEq(DEFAULT_EQ_ROUTE);menu=false})
+                m.deviceEqSnapshot.connected.forEach{route->
+                    DropdownMenuItem(text={Text(route.label+(if(route.shared)" (shared)" else ""))},
+                        onClick={m.selectDeviceEq(route.key);menu=false})
+                }
+            }
+        }
+    }
+    if(selection==AUTO_EQ_ROUTE && m.deviceEqSnapshot.automatic==null)Text(
+        if(android.os.Build.VERSION.SDK_INT<33)"Automatic media routing requires Android 13+. Select an attached output manually."
+        else "No single recognized media route. Default EQ is active; you can choose a connected output manually.",
+        color=Muted,fontSize=12.sp)
+    if(selection!=AUTO_EQ_ROUTE && selection!=DEFAULT_EQ_ROUTE && active==null)
+        Text("Selected output is disconnected. Default EQ is active.",color=Muted,fontSize=12.sp)
+    if(active?.shared==true)Text("Android did not expose a stable device identifier. Similar outputs share this profile.",color=Muted,fontSize=12.sp)
+    if(active!=null && active.key in m.deviceEqProfiles)
+        GlassActionButton(onClick=m::resetDeviceEq){Text("Forget this device EQ")}
+    Text("Only EQ enablement, preset and bands are device-specific. Balance, normalization and crossfade remain global.",color=Muted,fontSize=12.sp)
 }
 
 @Composable

@@ -16,7 +16,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-internal const val HISTORY_LIMIT=100
+internal const val HISTORY_LIMIT=300
 
 internal data class ListeningEntry(val record:Record,val playedAt:Long?) {
     fun date(zone:ZoneId):LocalDate? = playedAt?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }
@@ -43,6 +43,40 @@ internal fun historyDays(entries:List<ListeningEntry>,zone:ZoneId):List<HistoryD
             items.filterNot { it.playlist }.map { it.displayRecord() }.distinctBy { it.id })
     }
 
+internal enum class HistoryKind(val label:String) { ALL("All"), SONGS("Songs"), PLAYLISTS("Playlists") }
+internal enum class HistoryRange(val label:String,val days:Int?) {
+    ALL("Any time",null), TODAY("Today",1), WEEK("7 days",7), MONTH("30 days",30)
+}
+internal fun filterHistory(entries:List<ListeningEntry>,query:String,kind:HistoryKind,range:HistoryRange,
+    today:LocalDate,zone:ZoneId):List<ListeningEntry> {
+    val terms=query.trim().split(Regex("""\s+""")).filter{it.isNotBlank()}
+    return entries.filter { e ->
+        val date=e.date(zone)
+        val matchesDate=range.days==null || (date!=null && !date.isAfter(today) && !date.isBefore(today.minusDays(range.days.toLong()-1)))
+        val matchesKind=kind==HistoryKind.ALL || (kind==HistoryKind.PLAYLISTS)==e.playlist
+        val text=e.record.title+" "+e.record.artist
+        matchesDate && matchesKind && terms.all{text.contains(it,ignoreCase=true)}
+    }.sortedByDescending{it.playedAt ?: Long.MIN_VALUE}
+}
+internal fun removeHistoryEntry(entries:List<ListeningEntry>,entry:ListeningEntry)=
+    entries.filterNot{it.record.id==entry.record.id && it.playedAt==entry.playedAt}
+
+/** Capture the actual track even when it was played from a playlist.
+ * Retain the separate collection card for reopening that playlist. */
+internal fun historyRecords(source:Record):List<Record> {
+    val track=source.tracks.singleOrNull() ?: return emptyList()
+    val song=historyRecord(SongMenuTarget(source,track).song) ?: return emptyList()
+    val collection=historyRecord(source)?.takeIf{it.isNativePlaylist || it.remoteKind==YouTubeKind.PLAYLIST}
+    return listOfNotNull(song,collection).distinctBy{it.id}
+}
+internal fun recentSongRecords(entries:List<ListeningEntry>,local:List<Record>,limit:Int=30):List<Record> {
+    val byId=local.associateBy{it.id}
+    return entries.sortedByDescending{it.playedAt ?: Long.MIN_VALUE}.asSequence()
+        .filterNot{it.playlist}.mapNotNull{e->
+            val track=e.record.tracks.singleOrNull() ?: return@mapNotNull null
+            if(track.isRemoteTrack)SongMenuTarget(e.record,track).song else byId[track.id]
+        }.distinctBy{it.id}.take(limit).toList()
+}
 internal object ListeningHistoryCodec {
     fun encode(entries:List<ListeningEntry>,scope:String):String=JSONObject().put("scope",scope)
         .put("records",JSONArray().apply {
@@ -90,6 +124,19 @@ internal class ListeningHistory(context:Context) {
     private val prefs=app.getSharedPreferences("listening_history",0)
     fun read()=ListeningHistoryCodec.decode(prefs.getString("records",null),playbackScope(app))
     fun clear() { prefs.edit().remove("records").apply() }
+    private fun write(entries:List<ListeningEntry>,scope:String) {
+        var bounded=entries.take(HISTORY_LIMIT)
+        var encoded=ListeningHistoryCodec.encode(bounded,scope)
+        while(encoded.length>512*1024 && bounded.isNotEmpty()) {
+            bounded=bounded.take(bounded.size*3/4)
+            encoded=ListeningHistoryCodec.encode(bounded,scope)
+        }
+        if(scope==playbackScope(app))prefs.edit().putString("records",encoded).apply()
+    }
+    fun remove(entry:ListeningEntry) {
+        val scope=playbackScope(app)
+        write(removeHistoryEntry(read(),entry),scope)
+    }
     fun observe(listener:SharedPreferences.OnSharedPreferenceChangeListener) {
         prefs.registerOnSharedPreferenceChangeListener(listener)
     }
@@ -102,8 +149,9 @@ internal class ListeningHistory(context:Context) {
         val item=player.currentMediaItem ?: return
         val scope=playbackScope(app)
         val source=playbackFromItems(listOf(item),item.mediaId,0,false,0,scope)?.record ?: return
-        val record=historyRecord(source) ?: return
-        val encoded=ListeningHistoryCodec.encode(recentListening(read(),ListeningEntry(record,System.currentTimeMillis())),scope)
-        if(encoded.length<=512*1024 && scope==playbackScope(app))prefs.edit().putString("records",encoded).apply()
+        val records=historyRecords(source)
+        val now=System.currentTimeMillis()
+        val next=records.asReversed().fold(read()){old,record->recentListening(old,ListeningEntry(record,now))}
+        if(records.isNotEmpty())write(next,scope)
     }
 }

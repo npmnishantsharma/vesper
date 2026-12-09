@@ -21,7 +21,9 @@ internal data class AudioPreferences(
     val normalization:Boolean=false,val skipSilence:Boolean=false,
     val balance:Int=0,
     /** Seconds of overlap between tracks; 0 uses native Media3 playlist transitions. */
-    val crossfadeSeconds:Int=0
+    val crossfadeSeconds:Int=0,
+    val adaptiveCrossfade:Boolean=false,
+    val levelingTarget:LevelingTarget=LevelingTarget.BALANCED
 ) {
     companion object {
         fun read(prefs:SharedPreferences):AudioPreferences {
@@ -31,7 +33,8 @@ internal data class AudioPreferences(
             return AudioPreferences(runCatching{QualityPreference.valueOf(prefs.getString("quality","HIGH")!!)}.getOrDefault(QualityPreference.HIGH),
                 prefs.getBoolean("eq_enabled",false),preset,bands,prefs.getBoolean("normalize",false),prefs.getBoolean("skip_silence",false),
                 prefs.getInt("stereo_balance",0).coerceIn(-100,100),
-                prefs.getInt("crossfade_seconds",0).coerceIn(0,MAX_CROSSFADE_SECONDS))
+                prefs.getInt("crossfade_seconds",0).coerceIn(0,MAX_CROSSFADE_SECONDS),prefs.getBoolean("adaptive_crossfade",false),
+                runCatching{LevelingTarget.valueOf(prefs.getString("leveling_target","BALANCED")!!)}.getOrDefault(LevelingTarget.BALANCED))
         }
     }
     fun save(prefs:SharedPreferences) {
@@ -40,6 +43,8 @@ internal data class AudioPreferences(
             .putBoolean("normalize",normalization).putBoolean("skip_silence",skipSilence)
             .putInt("stereo_balance",balance.coerceIn(-100,100))
             .putInt("crossfade_seconds",crossfadeSeconds.coerceIn(0,MAX_CROSSFADE_SECONDS))
+            .putBoolean("adaptive_crossfade",adaptiveCrossfade)
+            .putString("leveling_target",levelingTarget.name)
             .apply()
     }
 }

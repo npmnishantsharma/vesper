@@ -11,6 +11,8 @@ import `in`.nishantapps.vesper.data.playlists.*
 import `in`.nishantapps.vesper.playback.*
 import `in`.nishantapps.vesper.playback.audio.*
 import `in`.nishantapps.vesper.playback.history.*
+import `in`.nishantapps.vesper.playback.insights.*
+import java.time.LocalDate
 import `in`.nishantapps.vesper.playback.lyrics.*
 import `in`.nishantapps.vesper.ui.home.*
 import `in`.nishantapps.vesper.ui.library.*
@@ -445,7 +447,10 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         searchContinuation = null
         remoteKnown = remoteKnown.filter { it.id in liked }
         youtubeAccountRevision = youtubeSession.revision
+        resetSmartShuffle()
         speedDialPins=SpeedDialCodec.decode(homePrefs.getString(speedDialPreferenceKey(),null))
+        moodTags=MoodTagsCodec.decode(homePrefs.getString(moodPreferenceKey(),null))
+        dailyMixGeneration++;dailyMixSignature=null;dailyMixRecords=emptyList();dailyMixLoading=false;dailyMixDate=null
         clearListeningHistory()
     }
 
@@ -970,6 +975,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         val r=currentRecord ?: return false
         if(!queueMatches(c,r)) return false
         val tracks=moveUpcoming(r.tracks,c.currentMediaItemIndex,from,to) ?: return false
+        resetSmartShuffle()
         return updateQueue(r,tracks) {
             c.shuffleModeEnabled=false
             c.moveMediaItem(from,to)
@@ -989,6 +995,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         val c=controller ?: return
         val r=currentRecord ?: return
         if(!queueMatches(c,r)) return
+        resetSmartShuffle()
         val first=c.currentMediaItemIndex+1
         if(first in r.tracks.indices) {
             if(!updateQueue(r,r.tracks.take(first)) { c.removeMediaItems(first,c.mediaItemCount) }) return
@@ -1040,6 +1047,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         if(at !in 0..r.tracks.size) return
         removedQueueIds.remove(track.id)
         val tracks=r.tracks.toMutableList().apply { add(at,track) }
+        if(next)resetSmartShuffle()
         if(updateQueue(r,tracks) {
             if(next) c.shuffleModeEnabled=false
             c.addMediaItem(at,item)
@@ -1454,6 +1462,85 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         val next=speedDialPins.filter{it.remote!=null || it.id in available}
         if(next!=speedDialPins)saveSpeedDial(next)
     }
+    internal var dailyMixRecords by mutableStateOf<List<Record>>(emptyList());private set
+    internal var dailyMixLoading by mutableStateOf(false);private set
+    internal var dailyMixDate by mutableStateOf<LocalDate?>(null);private set
+    private var dailyMixGeneration=0L
+    private var dailyMixSignature:List<Any?>?=null
+    internal fun personalMixCatalog():List<Record> {
+        val localIds=localRecords.flatMap{it.tracks}.mapTo(mutableSetOf()){it.id}
+        return (localRecords+records+remoteHome+remoteHomeSections.flatMap{it.records}+
+            remoteRelatedRecords+nativePlaylistRecords+listeningHistory.map{it.record}+speedDialRecords)
+            .filterNot{it.isGeneratedMix || it.isDemo}
+            .map{r->r.copy(tracks=r.tracks.filter{it.isRemoteTrack || it.id in localIds})}
+    }
+    internal suspend fun refreshDailyMixes(force:Boolean=false) {
+        val today=LocalDate.now()
+        val account=playbackScope(app)
+        val store=InsightsStore.get(app)
+        val catalog=personalMixCatalog()
+        val favorites=liked.toSet()
+        val signature=listOf(today,account,store.revision,catalog,favorites)
+        if(!force && (dailyMixLoading || signature==dailyMixSignature))return
+        val generation=++dailyMixGeneration
+        dailyMixLoading=true
+        try {
+            val (mixes,statsAvailable)=withContext(Dispatchers.IO) {
+                val rows=runCatching{store.readRows(account,today.minusDays(364),today)}
+                personalMixes(catalog,favorites,rows.getOrDefault(emptyList()),today) to rows.isSuccess
+            }
+            if(generation==dailyMixGeneration && account==playbackScope(app)) {
+                dailyMixRecords=mixes.filter{it.tracks.isNotEmpty()}.map{it.record(today)}
+                dailyMixDate=today
+                dailyMixSignature=signature.takeIf{statsAvailable}
+            }
+        } finally {if(generation==dailyMixGeneration)dailyMixLoading=false}
+    }
+    private fun moodPreferenceKey()="mood_tags_"+playbackScope(app)
+    internal var moodTags by mutableStateOf(MoodTagsCodec.decode(homePrefs.getString(moodPreferenceKey(),null)));private set
+    internal fun moodsFor(song:Record)=moodTags.firstOrNull{it.pin.id==song.id}?.moods.orEmpty()
+    internal fun toggleMood(song:Record,mood:SessionMood) {
+        val pin=speedDialPin(song) ?: return
+        if(song.tracks.size!=1)return
+        val old=moodsFor(song)
+        val next=if(mood in old)old-mood else old+mood
+        if(old.isEmpty() && moodTags.size>=300){message="Mood tag limit reached.";return}
+        moodTags=(moodTags.filterNot{it.pin.id==song.id}+if(next.isEmpty())emptyList() else listOf(MoodTag(pin,next)))
+        homePrefs.edit().putString(moodPreferenceKey(),MoodTagsCodec.encode(moodTags)).apply()
+    }
+    internal suspend fun createMoodSession(mood:SessionMood,minutes:Int,includeProvider:Boolean):MoodSession {
+        val revision=youtubeAccountRevision
+        val scope=playbackScope(app)
+        val tags=moodTags.toList()
+        val localIds=localRecords.flatMap{it.tracks}.mapTo(mutableSetOf()){it.id}
+        val catalog=(localRecords+records+remoteHome+remoteHomeSections.flatMap{it.records}+
+            nativePlaylistRecords+listeningHistory.map{it.record}).distinctBy{it.id}
+        val recent=listeningHistory.take(15).flatMap{it.record.tracks}.mapTo(mutableSetOf()){it.id}
+        val favorites=liked.toSet()
+        val provider=mutableListOf<Record>()
+        if(includeProvider && includesYouTube) {
+            val moods=remoteExplore?.moodsAndGenres ?: try{youtube.explorePage().moodsAndGenres}
+                catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
+                catch(_:Exception){emptyList()}
+            val category=moods.firstOrNull{mood.matchesLabel(it.title)}
+            if(category!=null) {
+                val page=try{youtube.artistItems(category.endpoint)}
+                    catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
+                    catch(_:Exception){null}
+                val items=(page?.records.orEmpty()+page?.sections.orEmpty().flatMap{it.records}).distinctBy{it.id}
+                provider+=items.filter{it.remoteKind==YouTubeKind.SONG && it.tracks.isNotEmpty()}
+                for(item in items.filter{it.remoteKind==YouTubeKind.PLAYLIST || it.remoteKind==YouTubeKind.ALBUM}.take(3)) {
+                    if(revision!=youtubeAccountRevision || provider.sumOf{it.tracks.size}>=60)break
+                    val detail=try{fetchDetail(item)}catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}catch(_:Exception){null}
+                    if(detail!=null)provider+=detail
+                }
+            }
+        }
+        if(revision!=youtubeAccountRevision || scope!=playbackScope(app))throw kotlinx.coroutines.CancellationException("Account changed")
+        val session=withContext(Dispatchers.Default){buildMoodSession(mood,minutes,catalog,tags,provider,localIds,favorites,recent)}
+        if(revision!=youtubeAccountRevision || scope!=playbackScope(app))throw kotlinx.coroutines.CancellationException("Account changed")
+        return session
+    }
     internal var playerLayout by mutableStateOf(PlayerLayout.decode(prefs.getString("player_layout",null))); private set
     internal fun updatePlayerLayout(value:PlayerLayout) {
         playerLayout=value
@@ -1496,6 +1583,29 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     internal var listeningHistory by mutableStateOf(historyStore.read()); private set
     private val historyListener=android.content.SharedPreferences.OnSharedPreferenceChangeListener { _,_ ->
         listeningHistory=historyStore.read()
+    }
+    internal val recentlyPlayedSongs get()=recentSongRecords(listeningHistory,localRecords,12)
+    internal fun removeListeningEntry(entry:ListeningEntry) {
+        historyStore.remove(entry)
+        listeningHistory=historyStore.read()
+        message="Removed from history"
+    }
+    internal fun openHistoryEntry(entry:ListeningEntry) {
+        if(entry.playlist){open(entry.displayRecord());return}
+        val song=recentSongRecords(listOf(entry),localRecords,1).firstOrNull()
+        if(song==null){message="This local song is no longer in your library.";return}
+        play(song)
+    }
+    internal fun playListeningHistory(entries:List<ListeningEntry>,shuffled:Boolean=false) {
+        val songs=recentSongRecords(entries,localRecords,150)
+        val tracks=songs.flatMap{r->r.tracks.map{it.withQueueOrigin(r)}}.distinctBy{it.id}
+        if(tracks.isEmpty()){message="No playable songs in this history.";return}
+        play(Record("vesper-mix-recent-history","Recently played","Listening history",Source.LOCAL,"Mix",
+            artUri=songs.firstOrNull()?.artUri,tracks=tracks),index=if(shuffled)tracks.indices.random() else 0,shuffled=shuffled)
+    }
+    internal fun openListeningHistory() {
+        libraryFilter=LibraryFilter.HISTORY
+        navigate(Screen.LIBRARY)
     }
     internal fun clearListeningHistory() {
         historyStore.clear()
@@ -1591,10 +1701,34 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     var buffering by mutableStateOf(false); private set
     var remotePlaybackError by mutableStateOf<String?>(null); private set
     private val soundPrefs=audioPreferences(app)
-    internal var soundSettings by mutableStateOf(AudioPreferences.read(soundPrefs)); private set
+    private val deviceEqStore=DeviceEqStore(soundPrefs)
+    private val deviceEqMonitor=DeviceEqMonitor.get(app)
+    internal var deviceEqSnapshot by mutableStateOf(deviceEqMonitor.snapshot);private set
+    internal var deviceEqEnabled by mutableStateOf(deviceEqStore.enabled);private set
+    internal var deviceEqSelection by mutableStateOf(deviceEqStore.selection);private set
+    internal var deviceEqProfiles by mutableStateOf(deviceEqStore.profiles);private set
+    internal val activeDeviceEq get()=selectedEqRoute(deviceEqEnabled,deviceEqSelection,deviceEqSnapshot)
+    internal var soundSettings by mutableStateOf(deviceEqStore.effective(deviceEqSnapshot)); private set
+    private fun reloadSoundSettings() {
+        deviceEqEnabled=deviceEqStore.enabled;deviceEqSelection=deviceEqStore.selection
+        deviceEqProfiles=deviceEqStore.profiles
+        soundSettings=deviceEqStore.effective(deviceEqSnapshot)
+    }
+    private val deviceEqObserver:(EqRouteSnapshot)->Unit={snapshot->
+        deviceEqSnapshot=snapshot;reloadSoundSettings()
+    }
+    private val soundPrefsListener=android.content.SharedPreferences.OnSharedPreferenceChangeListener{_,_->reloadSoundSettings()}
+    internal fun refreshDeviceEq(){deviceEqMonitor.refresh(true)}
+    internal fun enableDeviceEq(value:Boolean){deviceEqStore.setEnabled(value);reloadSoundSettings()}
+    internal fun selectDeviceEq(key:String){
+        if(key==AUTO_EQ_ROUTE || key==DEFAULT_EQ_ROUTE || deviceEqSnapshot.connected.any{it.key==key}) {
+            deviceEqStore.select(key);reloadSoundSettings()
+        }
+    }
+    internal fun resetDeviceEq(){activeDeviceEq?.let{deviceEqStore.reset(it);reloadSoundSettings()}}
     internal fun updateSoundSettings(next:AudioPreferences) {
-        soundSettings=next
-        next.save(soundPrefs)
+        if(!deviceEqStore.saveSettings(next,deviceEqSnapshot))message="Device EQ profile limit reached."
+        reloadSoundSettings()
     }
     var playbackSpeed by mutableFloatStateOf(prefs.getFloat("audio_speed",1f).coerceIn(.5f,2f)); private set
     var playbackPitch by mutableFloatStateOf(prefs.getFloat("audio_pitch",1f).coerceIn(.75f,1.25f)); private set
@@ -1605,6 +1739,16 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     var position by mutableLongStateOf(restoredPlayback?.position ?: 0L); private set
     var duration by mutableLongStateOf((currentRecord?.tracks?.getOrNull(trackIndex)?.seconds ?: 0)*1000L); private set
     var shuffle by mutableStateOf(false); private set
+    internal var smartShuffle by mutableStateOf(false);private set
+    internal var smartShuffleBusy by mutableStateOf(false);private set
+    internal val shuffleChoice get()=if(smartShuffle)ShuffleChoice.SMART else if(shuffle)ShuffleChoice.RANDOM else ShuffleChoice.OFF
+    private var smartShuffleJob:Job?=null
+    private var smartShuffleGeneration=0L
+    private fun resetSmartShuffle() {
+        smartShuffleGeneration++
+        smartShuffleJob?.cancel();smartShuffleJob=null
+        smartShuffleBusy=false;smartShuffle=false
+    }
     var repeat by mutableStateOf(false); private set
     internal var repeatOne by mutableStateOf(false); private set
     var message by mutableStateOf<String?>(null)
@@ -1690,6 +1834,8 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     private val future = MediaController.Builder(app, SessionToken(app,ComponentName(app,PlaybackService::class.java))).buildAsync()
     init {
         historyStore.observe(historyListener)
+        soundPrefs.registerOnSharedPreferenceChangeListener(soundPrefsListener)
+        deviceEqMonitor.observe(deviceEqObserver)
         observeDownloads()
         prefs.edit().remove("source").putStringSet("liked",liked).apply()
         if (youtubeSession.enabled) verifyYoutubeAccount()
@@ -1773,6 +1919,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         buffering=c.playWhenReady && c.playbackState==Player.STATE_BUFFERING
         position=c.currentPosition.coerceAtLeast(0)
         duration=if(c.duration>0) c.duration else (currentRecord?.tracks?.getOrNull(trackIndex)?.seconds ?: 0)*1000L
+        if(c.shuffleModeEnabled || c.mediaItemCount==0)smartShuffle=false
         shuffle=c.shuffleModeEnabled; repeat=c.repeatMode!=Player.REPEAT_MODE_OFF; repeatOne=c.repeatMode==Player.REPEAT_MODE_ONE
     }
     private var settingsOrigin=Screen.HOME
@@ -1872,6 +2019,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     private fun startPlayback(sourceRecord: Record, index:Int, shuffled:Boolean) {
+        resetSmartShuffle()
         val record=sourceRecord.copy(tracks=sourceRecord.tracks.map { it.withQueueOrigin(sourceRecord) })
         playbackExtrasJob?.cancel()
         queueGeneration++
@@ -2023,8 +2171,48 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         controller?.let { if(it.hasPreviousMediaItem())it.seekToPreviousMediaItem() else it.seekTo(0) }
         sync()
     }
-    fun toggleShuffle() {
-        controller?.let { it.shuffleModeEnabled=!it.shuffleModeEnabled }; sync()
+    fun toggleShuffle() { setShuffleChoice(if(shuffleChoice==ShuffleChoice.OFF)ShuffleChoice.RANDOM else ShuffleChoice.OFF) }
+    internal fun setShuffleChoice(choice:ShuffleChoice) {
+        val c=controller ?: return
+        resetSmartShuffle()
+        if(choice!=ShuffleChoice.SMART) {
+            c.shuffleModeEnabled=choice==ShuffleChoice.RANDOM
+            sync()
+            return
+        }
+        val record=currentRecord ?: return
+        val index=c.currentMediaItemIndex
+        if(!queueMatches(c,record) || index !in record.tracks.indices || record.tracks.size-index<=2) {
+            message="Add at least two upcoming songs for Smart Shuffle."
+            return
+        }
+        val revision=youtubeAccountRevision
+        val scope=playbackScope(app)
+        val history=listeningHistory.toList()
+        val favorites=liked.toSet()
+        smartShuffleBusy=true
+        val generation=smartShuffleGeneration
+        smartShuffleJob=viewModelScope.launch {
+            try {
+                val order=withContext(Dispatchers.IO) {
+                    val today=LocalDate.now()
+                    val rows=runCatching{InsightsStore.get(app).readRows(scope,today.minusDays(29),today)}.getOrDefault(emptyList())
+                    smartUpcomingOrder(record.tracks,index,record.artist,favorites,history,rows,today)
+                }
+                if(generation!=smartShuffleGeneration || revision!=youtubeAccountRevision || scope!=playbackScope(app) || controller!==c ||
+                    c.currentMediaItemIndex!=index || currentRecord?.tracks!=record.tracks || !queueMatches(c,record)) {
+                    message="Queue changed. Try Smart Shuffle again."
+                    return@launch
+                }
+                val moves=upcomingMoves(record.tracks.size,index,order)
+                val reordered=record.tracks.take(index+1)+order.map{record.tracks[it]}
+                c.shuffleModeEnabled=false
+                if(updateQueue(record,reordered){moves.forEach{(from,to)->c.moveMediaItem(from,to)}}) {
+                    smartShuffle=true
+                    message="Smart Shuffle · upcoming songs arranged"
+                }
+            } finally { if(generation==smartShuffleGeneration)smartShuffleBusy=false }
+        }
     }
     fun toggleRepeat() {
         controller?.let { it.repeatMode=if(it.repeatMode==Player.REPEAT_MODE_OFF) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF };sync()
@@ -2122,6 +2310,8 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     }.getOrDefault(emptyList())
     override fun onCleared() {
         historyStore.unobserve(historyListener)
+        soundPrefs.unregisterOnSharedPreferenceChangeListener(soundPrefsListener)
+        deviceEqMonitor.unobserve(deviceEqObserver)
         prefs.unregisterOnSharedPreferenceChangeListener(downloadListener)
         MediaController.releaseFuture(future); super.onCleared()
     }

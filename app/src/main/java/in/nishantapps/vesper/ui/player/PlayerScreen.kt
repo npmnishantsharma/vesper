@@ -3,6 +3,7 @@ package `in`.nishantapps.vesper.ui.player
 import `in`.nishantapps.vesper.core.model.*
 import `in`.nishantapps.vesper.core.state.*
 import `in`.nishantapps.vesper.playback.*
+import `in`.nishantapps.vesper.playback.insights.ShuffleChoice
 import `in`.nishantapps.vesper.ui.components.*
 import `in`.nishantapps.vesper.ui.onboarding.*
 
@@ -273,11 +274,10 @@ internal fun PlayerScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->
         }
         Row(Modifier.fillMaxWidth().height(68.dp),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
             if(vinyl) {
-                IconButton(onClick=m::toggleShuffle){Icon(RecordIcons.Shuffle,if(m.shuffle)"Shuffle on" else "Shuffle off",tint=if(m.shuffle)Accent else Ink)}
+                ShuffleControl(m,true)
                 IconButton(onClick={changeSong(false,false)}){Icon(RecordIcons.Previous,"Previous",Modifier.size(29.dp),tint=Ink)}
             } else {
-                GlassIcon(RecordIcons.Shuffle,if(m.shuffle)"Shuffle on" else "Shuffle off",size=42,
-                    selected=m.shuffle,themed=true,onClick=m::toggleShuffle)
+                ShuffleControl(m,false)
                 GlassIcon(RecordIcons.Previous,"Previous",size=48,glyphSize=27,themed=true,onClick={changeSong(false,false)})
             }
             GlassIcon(if(m.playing||m.buffering)RecordIcons.Pause else RecordIcons.Play,
@@ -300,5 +300,33 @@ internal fun PlayerScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->
             GlassIcon(RecordIcons.Queue,"Queue",modifier=Modifier.tourTarget(TourTarget.PLAYER_QUEUE),size=44,themed=!vinyl){m.loadRemotePlaybackContext();more("Queue")}
         }
         Spacer(Modifier.height(8.dp))
+    }
+}
+
+
+@Composable
+private fun ShuffleControl(m:RoomModel,vinyl:Boolean) {
+    var expanded by remember{mutableStateOf(false)}
+    val mode=m.shuffleChoice
+    val selected=mode!=ShuffleChoice.OFF
+    Box {
+        if(vinyl) IconButton(onClick={expanded=true}) {
+            Icon(RecordIcons.Shuffle,mode.label,tint=if(selected)Accent else Ink)
+        } else GlassIcon(RecordIcons.Shuffle,mode.label,size=42,selected=selected,themed=true,onClick={expanded=true})
+        if(m.smartShuffle)Text("S",color=Accent,fontSize=9.sp,fontWeight=FontWeight.Bold,
+            modifier=Modifier.align(Alignment.TopEnd).padding(2.dp))
+        DropdownMenu(expanded=expanded,onDismissRequest={expanded=false}) {
+            ShuffleChoice.entries.forEach { choice ->
+                DropdownMenuItem(text={
+                    Column {
+                        Text(choice.label,fontWeight=if(choice==mode)FontWeight.SemiBold else FontWeight.Normal)
+                        if(choice==ShuffleChoice.SMART)Text("Variety, favorites and recent listens",fontSize=11.sp,color=Muted)
+                        if(choice==ShuffleChoice.OFF && m.smartShuffle)Text("Keep the current queue order",fontSize=11.sp,color=Muted)
+                    }
+                },enabled=!m.smartShuffleBusy,onClick={expanded=false;m.setShuffleChoice(choice)},
+                    trailingIcon={if(choice==mode)Icon(RecordIcons.Done,"Selected",tint=Accent)})
+            }
+            if(m.smartShuffleBusy)DropdownMenuItem(text={Text("Arranging upcoming songs…")},enabled=false,onClick={})
+        }
     }
 }

@@ -4,6 +4,8 @@ import `in`.nishantapps.vesper.core.model.*
 import `in`.nishantapps.vesper.core.state.*
 import `in`.nishantapps.vesper.data.catalog.*
 import `in`.nishantapps.vesper.data.home.*
+import `in`.nishantapps.vesper.playback.insights.*
+import `in`.nishantapps.vesper.ui.insights.MoodSessionDialog
 import `in`.nishantapps.vesper.ui.components.*
 
 import androidx.compose.foundation.*
@@ -67,6 +69,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -85,6 +88,12 @@ private fun Record.kindLabel() = when(remoteKind) {
 internal fun homeSections(m:RoomModel):List<YouTubeSection> {
     return buildList<YouTubeSection> {
         add(YouTubeSection("Speed Dial",m.speedDialRecords,YouTubeEndpoint("vesper-speed-dial"),layout=HomeLayout.GRID))
+        add(YouTubeSection("Recently played",m.recentlyPlayedSongs,YouTubeEndpoint("vesper-recent-history"),
+            layout=HomeLayout.LIST))
+        add(YouTubeSection("Made for you",m.dailyMixRecords,YouTubeEndpoint("vesper-daily-mixes"),
+            subtitle=m.dailyMixDate?.let{"Updated · "+it.format(java.time.format.DateTimeFormatter.ofPattern("d MMM"))} ?: "Daily rotation",layout=HomeLayout.CAROUSEL))
+        add(YouTubeSection("Mood sessions",emptyList(),subtitle="Choose your listening mood",layout=HomeLayout.GRID,
+            destinations=SessionMood.entries.map{YouTubeMoodGenre(it.label,it.endpoint,null)}))
         if (m.includesYouTube) {
             addAll(m.remoteHomeSections)
             val grouped = m.remoteHomeSections.flatMap { it.records }.map { it.id }.toSet()
@@ -163,6 +172,12 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
             initialFetchComplete=true
         } finally {
             refreshing = false
+        }
+    }
+    LaunchedEffect(m.youtubeAccountRevision,m.remoteHome,m.remoteHomeSections,m.liked,m.localRecords,m.nativePlaylists,m.listeningHistory,m.speedDialPins) {
+        while(true) {
+            m.refreshDailyMixes()
+            delay(60_000)
         }
     }
     val onlineContent=m.remoteHome.isNotEmpty() || m.remoteHomeSections.isNotEmpty() ||
@@ -701,6 +716,9 @@ private fun rememberHomeRow(viewport: HomeViewportStore?, key: String, count: In
 private fun HomeShelf(section: YouTubeSection, layout: HomeLayout, compact: Boolean, m: RoomModel, about: () -> Unit, showSubtitles: Boolean, showPlayButtons: Boolean, viewport: HomeViewportStore? = null, contentGutter: Dp = gutter) {
     val records = section.records
     val isSpeedDial=section.homeKey()==SPEED_DIAL_KEY
+    val isDailyMix=section.more?.browseId=="vesper-daily-mixes"
+    val isRecent=section.more?.browseId=="vesper-recent-history"
+    val mixScope=rememberCoroutineScope()
     var editPins by remember{mutableStateOf(false)}
     val actual = if (layout == HomeLayout.AUTO) {if(isSpeedDial)HomeLayout.GRID else HomeLayout.CAROUSEL} else layout
     val cardWidth = if (compact) 112.dp else 154.dp
@@ -723,6 +741,10 @@ private fun HomeShelf(section: YouTubeSection, layout: HomeLayout, compact: Bool
             }
             if(isSpeedDial && m.speedDialPins.isNotEmpty()) {
                 GlassActionButton(onClick={if(!editPins)m.pruneUnavailableSpeedDial();editPins=!editPins}){Text(if(editPins)"Done" else "Edit")}
+            } else if(isRecent) {
+                GlassActionButton(onClick=m::openListeningHistory){Text("View all")}
+            } else if(isDailyMix) {
+                GlassActionButton(enabled=!m.dailyMixLoading,onClick={mixScope.launch{m.refreshDailyMixes(force=true)}}){Text("Refresh")}
             } else if(!isSpeedDial)section.more?.let { endpoint ->
                 GlassActionButton(onClick = { m.openBrowse(endpoint, section.title) }) { Text("More", color = Ink) }
             }
@@ -731,6 +753,11 @@ private fun HomeShelf(section: YouTubeSection, layout: HomeLayout, compact: Bool
             SpeedDialEditor(m,records,contentGutter)
         } else if(isSpeedDial && records.isEmpty()) {
             Text("Pin music from a song or album menu to keep it here.",color=Muted,fontSize=13.sp,modifier=Modifier.padding(horizontal=contentGutter))
+        } else if(isRecent && records.isEmpty()) {
+            Text("Songs you play appear here.",color=Muted,fontSize=13.sp,modifier=Modifier.padding(horizontal=contentGutter))
+        } else if(isDailyMix && records.isEmpty()) {
+            Text(if(m.dailyMixLoading)"Creating your mixes…" else "Play or save some music to build your mixes.",
+                color=Muted,fontSize=13.sp,modifier=Modifier.padding(horizontal=contentGutter))
         } else if (records.isNotEmpty()) when (actual) {
             HomeLayout.LIST -> LazyRow(state=recordScroll,contentPadding = PaddingValues(horizontal = contentGutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(records.chunked(if (compact) 5 else 4)) { group ->
@@ -881,6 +908,24 @@ private fun HomeShelfRow(r: Record, compact: Boolean, m: RoomModel, showSubtitle
 
 @Composable
 private fun HomeDestination(mood: YouTubeMoodGenre, m: RoomModel, modifier: Modifier) {
+    val session=SessionMood.fromEndpoint(mood.endpoint.browseId)
+    if(session!=null) {
+        var open by remember(mood.endpoint.browseId,m.youtubeAccountRevision){mutableStateOf(false)}
+        Row(modifier.height(76.dp).glass(18).clickable{open=true}.padding(12.dp),
+            verticalAlignment=Alignment.CenterVertically) {
+            Box(Modifier.size(28.dp).clip(CircleShape).background(Color(session.color).copy(alpha=.35f)),contentAlignment=Alignment.Center) {
+                Icon(RecordIcons.Equalizer,null,tint=Color(session.color),modifier=Modifier.size(18.dp))
+            }
+            Spacer(Modifier.width(9.dp))
+            Column(Modifier.weight(1f)) {
+                Text(session.label,color=Ink,fontWeight=FontWeight.Medium,maxLines=1)
+                Text(session.description,color=Muted,fontSize=11.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+            }
+            Icon(RecordIcons.Chevron,null,tint=Muted,modifier=Modifier.size(16.dp))
+        }
+        if(open)MoodSessionDialog(m,session,onDismiss={open=false})
+        return
+    }
     Row(modifier.height(70.dp).glass(18).clickable { m.openBrowse(mood.endpoint, mood.title) }.padding(12.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Text(mood.title, Modifier.weight(1f), color = Ink, fontWeight = FontWeight.Medium,

@@ -2,6 +2,7 @@ package `in`.nishantapps.vesper.ui.components
 
 import `in`.nishantapps.vesper.core.model.*
 import `in`.nishantapps.vesper.core.state.RoomModel
+import `in`.nishantapps.vesper.playback.insights.SessionMood
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
@@ -52,6 +53,7 @@ internal fun SongMenuContent(m:RoomModel,target:SongMenuTarget,dismiss:()->Unit,
     var links by remember(target){mutableStateOf(target.track.destinationsIn(target.record))}
     var loadingLinks by remember(target){mutableStateOf(target.track.isRemoteTrack)}
     var chooseArtist by remember(target){mutableStateOf(false)}
+    var chooseMood by remember(target){mutableStateOf(false)}
     LaunchedEffect(target) {
         try { links=m.resolveSongDestinations(target) }
         finally { loadingLinks=false }
@@ -109,6 +111,18 @@ internal fun SongMenuContent(m:RoomModel,target:SongMenuTarget,dismiss:()->Unit,
                 if(!downloaded && m.failedDownloads.any{it.id==song.id})m.downloadError?.let { Text(it,color=Muted,fontSize=12.sp,modifier=Modifier.padding(start=49.dp)) }
             }
             SongAction(RecordIcons.Bookmark,if(m.isPinned(song))"Remove from Speed Dial" else "Pin to Speed Dial"){m.toggleSpeedDial(song);dismiss()}
+            SongAction(RecordIcons.Equalizer,"Mood tags",trailing={Icon(RecordIcons.Down,null,Modifier.size(19.dp).rotate(if(chooseMood)180f else 0f),tint=Muted)}){chooseMood=!chooseMood}
+            AnimatedVisibility(chooseMood,enter=expandVertically()+fadeIn(),exit=shrinkVertically()+fadeOut()) {
+                Column(Modifier.fillMaxWidth().padding(start=42.dp,bottom=8.dp)) {
+                    SessionMood.entries.chunked(2).forEach { pair ->
+                        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                            pair.forEach{mood->FilterChip(selected=mood in m.moodsFor(song),
+                                onClick={m.toggleMood(song,mood)},label={Text(mood.label)})}
+                        }
+                    }
+                    Text("Choose how this song fits your listening sessions.",fontSize=11.sp,color=Muted)
+                }
+            }
             links.album?.let { album -> SongAction(RecordIcons.Album,"Go to album"){dismiss();m.open(album.asRecord())} }
             if(links.artists.isNotEmpty()) {
                 val expandable=links.artists.size>1
