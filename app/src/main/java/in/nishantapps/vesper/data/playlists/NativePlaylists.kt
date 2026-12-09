@@ -43,7 +43,7 @@ internal object NativePlaylistCodec {
                     p.tracks.take(PLAYLIST_TRACK_LIMIT).forEach { t ->
                         put(JSONObject().put("id",t.id).put("title",t.title.take(512))
                             .put("artist",t.artist?.take(512)).put("seconds",t.seconds)
-                            .put("art",safeArt(t.artUri))
+                            .put("art",safeArt(t.artUri)).put("destinations",t.destinations.encode())
                             .put("uri",if(t.isRemoteTrack)null else t.uri))
                     }
                 }))
@@ -77,7 +77,7 @@ internal object NativePlaylistCodec {
                         val art=safeArt(t.optional("art"))
                         val origin=QueueTrackOrigin(if(remote)"yt-song-$video" else tid,name,artist,art,
                             if(remote)YouTubeKind.SONG else null,if(remote)video else null)
-                        Track(name,t.optInt("seconds").coerceIn(0,86400),uri,tid,art,artist,origin)
+                        Track(name,t.optInt("seconds").coerceIn(0,86400),uri,tid,art,artist,origin,SongDestinations.decode(t.optJSONObject("destinations")))
                     }.getOrNull()
                 }.distinctBy { it.id }
                 NativePlaylist(id,title,p.optString("description").take(1000),safeArt(p.optional("cover")),tracks,

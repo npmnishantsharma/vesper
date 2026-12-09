@@ -4,6 +4,8 @@ import android.content.ClipData
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import `in`.nishantapps.vesper.R
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.compose.foundation.Image
@@ -31,7 +33,6 @@ import `in`.nishantapps.vesper.data.artwork.openCoverStream
 import `in`.nishantapps.vesper.playback.remoteMediaUri
 import `in`.nishantapps.vesper.playback.playbackItem
 import `in`.nishantapps.vesper.ui.components.*
-import `in`.nishantapps.vesper.ui.player.PlayerLayout
 import kotlinx.coroutines.*
 import java.io.File
 import java.util.UUID
@@ -39,8 +40,16 @@ import kotlin.math.roundToLong
 
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
-internal fun ShareClipContent(m:RoomModel,song:Record) {
+internal fun ShareClipContent(m:RoomModel,song:Record,storyTarget:ClipShareTarget?=null) {
     val context=LocalContext.current
+    val brand=remember(context) {
+        Bitmap.createBitmap(128,128,Bitmap.Config.ARGB_8888).also { bitmap ->
+            requireNotNull(context.getDrawable(R.drawable.ic_vesper)).mutate().apply {
+                setBounds(0,0,128,128)
+                draw(Canvas(bitmap))
+            }
+        }
+    }
     val track=song.tracks.singleOrNull()
     val isRemote=track?.isRemoteTrack==true
     val localUri=if(!isRemote)track?.uri?.let(Uri::parse)?.takeIf { it.scheme in setOf("content","file") } else null
@@ -62,7 +71,7 @@ internal fun ShareClipContent(m:RoomModel,song:Record) {
     var error by remember { mutableStateOf<String?>(null) }
     var start by remember(song.id) { mutableLongStateOf(0L) }
     var seconds by remember { mutableIntStateOf(15) }
-    var mode by remember { mutableStateOf(if(m.playerLayout==PlayerLayout.IMMERSIVE)ClipMode.LYRICS else ClipMode.PLAYER) }
+    var mode by remember { mutableStateOf(ClipMode.BOTH) }
     var ratio by remember { mutableStateOf(ClipRatio.STORY) }
     var consent by remember { mutableStateOf(false) }
     // Timed lyrics come automatically from the lyrics APIs (see
@@ -81,7 +90,7 @@ internal fun ShareClipContent(m:RoomModel,song:Record) {
         finally { lyricsLoading=false }
     }
     val cues=apiCues.orEmpty()
-    val needsLyrics=mode!=ClipMode.PLAYER || m.playerLayout==PlayerLayout.IMMERSIVE
+    val needsLyrics=mode!=ClipMode.PLAYER
     val length=minOf(seconds*1000L,duration)
     val maxStart=(duration-length).coerceAtLeast(0)
     val startMs=start.coerceIn(0,maxStart)
@@ -174,7 +183,18 @@ internal fun ShareClipContent(m:RoomModel,song:Record) {
                 .putExtra(Intent.EXTRA_STREAM,content)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             send.clipData=ClipData.newRawUri("Vesper clip",content)
-            context.startActivity(Intent.createChooser(send,"Share music clip"))
+            if(storyTarget!=null) {
+                val target=if(storyTarget.story)Intent("com.instagram.share.ADD_TO_STORY")
+                    .setDataAndType(content,"video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    .apply { clipData=ClipData.newRawUri("Vesper clip",content) }
+                    else Intent(send)
+                target.component=storyTarget.component
+                try { context.startActivity(target) } catch(_:android.content.ActivityNotFoundException) {
+                    context.startActivity(Intent.createChooser(send,"Share music clip"))
+                } catch(_:SecurityException) {
+                    context.startActivity(Intent.createChooser(send,"Share music clip"))
+                }
+            } else context.startActivity(Intent.createChooser(send,"Share music clip"))
         } catch(e:Exception) { error="Couldn't open the Android share menu." }
     }
     DisposableEffect(song.id) {
@@ -228,7 +248,7 @@ internal fun ShareClipContent(m:RoomModel,song:Record) {
     // The preview uses the exact same renderer as the encoded video.
     LaunchedEffect(style,cover,prepared,preview) {
         if(!prepared || length<=0)return@LaunchedEffect
-        val renderer=withContext(Dispatchers.Default){ClipRender(style,cover)}
+        val renderer=withContext(Dispatchers.Default){ClipRender(style,cover,brand)}
         while(isActive) {
             val player=preview
             val elapsed=(player?.currentPosition ?: 0L).coerceIn(0,length)
@@ -237,7 +257,7 @@ internal fun ShareClipContent(m:RoomModel,song:Record) {
             if(player==null)break
             if(player.playerError!=null) { error="Couldn't preview this clip.";stopPreview();break }
             if(player.playbackState==Player.STATE_ENDED || elapsed>=length) { stopPreview();break }
-            delay(100)
+            delay(66)
         }
     }
     LaunchedEffect(export) {
@@ -250,9 +270,9 @@ internal fun ShareClipContent(m:RoomModel,song:Record) {
     }
     fun mediaClip()=MediaItem.Builder().setUri(Uri.fromFile(requireNotNull(matching).file)).build()
     val busy=export!=null
-    val valid=prepared && energyReady && length>0 && consent && (!needsLyrics || (!lyricsLoading && cues.isNotEmpty()))
+    val valid=prepared && energyReady && length>0 && consent && (mode!=ClipMode.LYRICS || (!lyricsLoading && cues.isNotEmpty()))
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-        Text("${m.playerLayout.label} · ${m.backgroundPreferences.mode.label} · ${if(m.motionBackground)"Motion on" else "Motion off"}${if(isRemote)" · YouTube Music (streaming)" else ""}",color=Muted)
+        Text("Story card · ${m.backgroundPreferences.mode.label} · ${if(m.motionBackground)"Motion on" else "Motion off"}${if(isRemote)" · YouTube Music (streaming)" else ""}",color=Muted)
         image?.let {
             Box(Modifier.fillMaxWidth().heightIn(max=330.dp),contentAlignment=Alignment.Center) {
                 Image(it.asImageBitmap(),"Clip preview",Modifier.heightIn(max=330.dp).aspectRatio(ratio.w.toFloat()/ratio.h))
@@ -265,7 +285,7 @@ internal fun ShareClipContent(m:RoomModel,song:Record) {
         }
         analysisError?.let {
             Text(it,color=MaterialTheme.colorScheme.error)
-            OutlinedButton(onClick={retryAudio++},enabled=!busy && !preparingAudio){Text("Retry audio preparation")}
+            OutlinedButton(onClick={stopPreview();retryAudio++},enabled=!busy && !preparingAudio){Text("Retry audio preparation")}
         }
         if(reactive && energyReady && energy.isEmpty())Text("Audio decoded, but energy analysis failed; using gentle fluid motion.",color=Muted)
         if(reactive && energyReady && energy.isNotEmpty())Text("Audio-reactive motion ready · ${energy.size} energy samples",color=Muted)
@@ -284,14 +304,14 @@ internal fun ShareClipContent(m:RoomModel,song:Record) {
             }
         }
         Row(horizontalArrangement=Arrangement.spacedBy(4.dp)) {
-            (if(m.playerLayout==PlayerLayout.IMMERSIVE)listOf(ClipMode.LYRICS) else ClipMode.entries).forEach { value ->
+            ClipMode.entries.forEach { value ->
                 FilterChip(selected=mode==value,onClick={stopPreview();mode=value},enabled=!busy,label={Text(value.label)})
             }
         }
         if(needsLyrics) {
             Text(when {
                 lyricsLoading -> "Fetching timed lyrics from the lyrics API…"
-                cues.isEmpty() -> "No timed lyrics found for this song from the lyrics API."
+                cues.isEmpty() -> "No timed lyrics found. Hybrid can still export a clean story card."
                 else -> "${cues.size} timed lyric lines · from ${lyricsSource ?: "lyrics API"} · uses your lyrics appearance"
             },color=Muted)
         }
@@ -327,7 +347,7 @@ internal fun ShareClipContent(m:RoomModel,song:Record) {
                     blank.eraseColor(android.graphics.Color.BLACK)
                     seed.outputStream().use{check(blank.compress(Bitmap.CompressFormat.PNG,100,it))}
                     blank.recycle()
-                    val renderer=ClipRender(style,cover)
+                    val renderer=ClipRender(style,cover,brand)
                     val overlay=object:BitmapOverlay() {
                         override fun getBitmap(presentationTimeUs:Long):Bitmap=renderer.render(presentationTimeUs/1000)
                     }

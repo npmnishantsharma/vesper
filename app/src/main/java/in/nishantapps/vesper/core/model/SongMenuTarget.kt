@@ -10,7 +10,7 @@ internal data class SongMenuTarget(val record:Record,val track:Track) {
         return Record(if(remote)"yt-song-$videoId" else track.id,track.title,track.artist ?: parent.artist,
             parent.source,"Song",art=parent.art,
             artUri=track.artUri ?: parent.artUri,
-            tracks=listOf(track.copy(artist=track.artist ?: parent.artist,artUri=track.artUri ?: parent.artUri)),
+            tracks=listOf(track.copy(artist=track.artist ?: parent.artist,artUri=track.artUri ?: parent.artUri,destinations=track.destinationsIn(record))),
             colors=record.colors,remoteKind=if(remote)YouTubeKind.SONG else null,remoteId=if(remote)videoId else null)
     }
 }

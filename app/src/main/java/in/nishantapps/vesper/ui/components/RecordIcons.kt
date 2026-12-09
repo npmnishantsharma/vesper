@@ -73,4 +73,11 @@ object RecordIcons {
     val Download by lazy { icon("Download",24f,"M12 3V16 M6 10L12 16 18 10 M4 17V20Q4 21 5 21H19Q20 21 20 20V17" to false) }
     val Info by lazy { icon("Info",24f,"M12 2.5A9.5 9.5 0 1 0 12 21.5A9.5 9.5 0 1 0 12 2.5Z M12 11V17 M12 7V7.5" to false) }
     val Image by lazy { icon("Image",24f,"M4 4h16v16H4Z M4 16l5-5 4 4 2-2 5 5 M15 8h.1" to false ) }
+    val PlayNext by lazy { icon("PlayNext",24f,"M3 4V20 M3 4L10 8L3 12 M13 5H21 M13 10H21 M7 15H21 M7 20H21" to false) }
+    val Bookmark by lazy { icon("Bookmark",24f,"M6 3H18Q19 3 19 4V21L12 16L5 21V4Q5 3 6 3Z" to false) }
+    val Artist by lazy { icon("Artist",24f,"M8 3A4 4 0 1 0 8 11A4 4 0 1 0 8 3Z M2 21V18Q2 14 8 14H11 M16 17V7L22 5V15 M12 17A2 2 0 1 0 16 17A2 2 0 1 0 12 17Z M18 15A2 2 0 1 0 22 15A2 2 0 1 0 18 15Z" to false) }
+    val QueueClear by lazy { icon("QueueClear",24f,"M3 5H21 M3 10H21 M3 15H10 M3 20H10 M15 15L21 21 M21 15L15 21" to false) }
+    val Sleep by lazy { icon("Sleep",24f,"M20 16A9 9 0 1 1 9 3A8 8 0 0 0 20 16Z M17 3V9 M14 6H20" to false) }
+    val ShareArrow by lazy { icon("ShareArrow",24f,"M13 3L22 11L13 19V14C7 14 4 17 2 21C2 12 6 8 13 8Z" to false) }
+    val QueueAdd by lazy { icon("QueueAdd",24f,"M3 4H21 M3 9H21 M3 14H12 M3 19H12 M18 13V21 M14 17H22" to false) }
 }

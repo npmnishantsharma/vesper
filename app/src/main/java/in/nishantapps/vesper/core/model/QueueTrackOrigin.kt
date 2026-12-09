@@ -23,7 +23,7 @@ internal fun Track.queueOrigin(record:Record):QueueTrackOrigin {
 
 internal fun Track.withQueueOrigin(record:Record):Track {
     val o=queueOrigin(record)
-    return copy(artist=artist ?: o.artist,artUri=artUri ?: o.artUri,origin=o)
+    return copy(artist=artist ?: o.artist,artUri=artUri ?: o.artUri,origin=o,destinations=destinationsIn(record))
 }
 
 internal fun Record.forQueueTrack(track:Track):Record {

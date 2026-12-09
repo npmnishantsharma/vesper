@@ -15,6 +15,8 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
+internal const val MAX_CROSSFADE_SECONDS=12
+
 internal object FadeMath {
     fun fadeOut(progress: Float): Float = cos(progress.coerceIn(0f, 1f) * PI / 2).toFloat()
     fun fadeIn(progress: Float): Float = sin(progress.coerceIn(0f, 1f) * PI / 2).toFloat()
@@ -31,8 +33,13 @@ internal object CrossfadePlanner {
     const val MIN_OVERLAP_MS = 750L
     const val HANDOFF_MS = 120L
     const val HANDOFF_TIMEOUT_MS = 3_000L
-    const val ALIGN_TOLERANCE_MS = 60L
+    const val ALIGN_TOLERANCE_MS = 30L
     const val MAX_CORRECTIONS = 1
+
+    fun bufferedForOverlap(positionMs:Long,bufferedPositionMs:Long,overlapMs:Long,durationMs:Long):Boolean {
+        if(durationMs<=0 || overlapMs<MIN_OVERLAP_MS)return false
+        return bufferedPositionMs>=minOf(durationMs,positionMs+overlapMs+500L)
+    }
 
     fun fadeProgress(remainingMs: Long, crossfadeMs: Long): Float =
         if (crossfadeMs <= 0L) 0f else (1f - remainingMs.toFloat() / crossfadeMs).coerceIn(0f, 1f)
@@ -117,6 +124,7 @@ internal class CrossfadeEngine(
         if(next==requestedMs)return
         requestedMs=next
         if(phase==DeckPhase.ARMING || phase==DeckPhase.READY)cancelFade("setting_changed",false)
+        blocked=null
     }
 
     fun release() {
@@ -140,7 +148,7 @@ internal class CrossfadeEngine(
                 ErrorReporter.report("playback","crossfade",e)
                 cancelFade("exception")
             }
-            if(!released)handler.postDelayed(this,if(phase==DeckPhase.IDLE)200L else 40L)
+            if(!released)handler.postDelayed(this,if(phase==DeckPhase.IDLE)200L else 20L)
         }
     }
 
@@ -185,7 +193,9 @@ internal class CrossfadeEngine(
             return
         }
         if(!player.isPlaying) {
-            if(phase!=DeckPhase.IDLE)cancelFade("primary_interrupted",phase==DeckPhase.STARTING || phase==DeckPhase.PLAYING)
+            if(phase==DeckPhase.ARMING || phase==DeckPhase.READY) {
+                if(!intended(player))cancelFade("primary_paused",false)
+            } else if(phase!=DeckPhase.IDLE)cancelFade("primary_interrupted")
             publishGains()
             return
         }
@@ -207,7 +217,10 @@ internal class CrossfadeEngine(
                 if(current.isCurrentMediaItemLive || window<CrossfadePlanner.MIN_OVERLAP_MS) {
                     cancelFade("incoming_ineligible");return
                 }
-                if(CrossfadePlanner.tick(phase,remaining,window,current.playbackState==Player.STATE_READY,
+                val ready=current.playbackState==Player.STATE_READY &&
+                    CrossfadePlanner.bufferedForOverlap(current.currentPosition,current.bufferedPosition,
+                        minOf(window,remaining),current.duration)
+                if(CrossfadePlanner.tick(phase,remaining,window,ready,
                         eligible,true)==FadeAction.START_FADE)startFade(player,current,now)
             }
             return
@@ -215,7 +228,7 @@ internal class CrossfadeEngine(
         if(phase==DeckPhase.STARTING) {
             if(current.isPlaying && remaining>=CrossfadePlanner.MIN_OVERLAP_MS) {
                 // Start at full outgoing gain, even if the decoder became ready late.
-                fadeWindowMs=remaining
+                fadeWindowMs=minOf(remaining,CrossfadePlanner.overlap(activeMs,player.duration,current.duration))
                 phase=DeckPhase.PLAYING
                 debugPlayback("crossfade_fade_started")
             } else if(remaining<CrossfadePlanner.MIN_OVERLAP_MS || now-startedAt>1_000L) {
@@ -241,7 +254,7 @@ internal class CrossfadeEngine(
         current.volume=0f;deckGain=0f
         current.playbackParameters=player.playbackParameters
         current.skipSilenceEnabled=player.skipSilenceEnabled
-        current.setMediaItems(listOf(candidate.to))
+        current.setMediaItems(listOf(candidate.to),0,0L)
         current.prepare()
         debugPlayback("crossfade_deck_armed")
     }
@@ -283,7 +296,9 @@ internal class CrossfadeEngine(
         }
         if(!intended(player)) {
             current.pause()
-            publishGains()
+            // Align the paused session to the deck's last position before releasing it.
+            alignPrimary(player,current,0L)
+            clearDeck()
             return
         }
         if(!current.playWhenReady)current.play()
@@ -316,7 +331,7 @@ internal class CrossfadeEngine(
             HandoffAction.WAIT->gains(0f,1f)
             HandoffAction.ALIGN->{
                 corrections++
-                val lead=((now-seekAt).coerceIn(0L,250L)*player.playbackParameters.speed).toLong()
+                val lead=((now-seekAt).coerceIn(0L,150L)*player.playbackParameters.speed).toLong()
                 alignPrimary(player,current,lead)
             }
             HandoffAction.BLEND->{phase=DeckPhase.BLENDING;blendElapsed=0;gains(0f,1f)}
@@ -363,6 +378,8 @@ internal class CrossfadeEngine(
                     (nextTarget(player)!=target || player.repeatMode==Player.REPEAT_MODE_ONE))
                     cancelFade("queue_changed",false)
                 if(events.contains(Player.EVENT_PLAYER_ERROR))cancelFade("primary_error")
+                if((phase==DeckPhase.PLAYING || phase==DeckPhase.STARTING) &&
+                    deck?.skipSilenceEnabled!=primary?.skipSilenceEnabled)cancelFade("silence_setting_changed")
             }
             publishGains()
         }
@@ -405,5 +422,5 @@ internal class CrossfadeEngine(
         }
     }
 
-    companion object { const val MAX_CROSSFADE_SECONDS=12 }
+
 }

@@ -11,7 +11,7 @@ import `in`.nishantapps.vesper.ui.player.*
 import `in`.nishantapps.vesper.ui.theme.*
 import kotlin.math.*
 
-internal enum class ClipMode(val label:String) { PLAYER("Player"), LYRICS("Lyrics"), BOTH("Player + lyrics") }
+internal enum class ClipMode(val label:String) { PLAYER("Minimal"), LYRICS("Lyrics"), BOTH("Hybrid") }
 internal enum class ClipRatio(val label:String,val w:Int,val h:Int) {
     STORY("9:16",720,1280), SQUARE("1:1",720,720), LANDSCAPE("16:9",1280,720)
 }
@@ -32,9 +32,8 @@ internal data class ClipStyle(val song:Record,val layout:PlayerLayout,val backgr
     val motion:Boolean,val lyrics:LyricsAppearance,val mode:ClipMode,val ratio:ClipRatio,
     val startMs:Long,val durationMs:Long,val trackMs:Long,val cues:List<ClipCue>,val energy:List<Float> = emptyList())
 
-/** Export and preview use the identical deterministic canvas. Reuse Vesper's fluid solver,
- * palette selection and vinyl ring proportions instead of a separate visual theme. */
-internal class ClipRender(private val config:ClipStyle,private val cover:Bitmap?) {
+/** Identical deterministic story-card canvas for preview and export. */
+internal class ClipRender(private val config:ClipStyle,private val cover:Bitmap?,private val brand:Bitmap) {
     private val p=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val pigment=cover?.let { extractFluidPigment(it.asImageBitmap()) } ?: run {
         val colors=config.song.colors.map { it.toArgb() }.ifEmpty { listOf(0xff252126.toInt()) }.toIntArray()
@@ -58,7 +57,7 @@ internal class ClipRender(private val config:ClipStyle,private val cover:Bitmap?
     private fun artwork(x:Float,y:Float,size:Float,circle:Boolean,rotation:Float=0f) {
         canvas.save()
         val rect=RectF(x,y,x+size,y+size)
-        val clip=Path().apply { if(circle)addOval(rect,Path.Direction.CW) else addRoundRect(rect,18f,18f,Path.Direction.CW) }
+        val clip=Path().apply { if(circle)addOval(rect,Path.Direction.CW) else addRoundRect(rect,6f,6f,Path.Direction.CW) }
         canvas.clipPath(clip);canvas.rotate(rotation,x+size/2,y+size/2)
         fill(accent);canvas.drawRect(rect,p)
         cover?.let { image ->
@@ -67,48 +66,59 @@ internal class ClipRender(private val config:ClipStyle,private val cover:Bitmap?
         }
         canvas.restore()
     }
-    private fun disc(x:Float,y:Float,size:Float,pos:Long,elapsed:Long) {
-        val cx=x+size/2;val cy=y+size/2;val r=size*.407f
-        fill(accent);p.shader=RadialGradient(cx,cy,size*.5f,intArrayOf(accent,Color.TRANSPARENT),null,Shader.TileMode.CLAMP)
-        canvas.drawCircle(cx,cy,size*.5f,p)
-        fill(0xff111116.toInt());canvas.drawCircle(cx,cy,r,p)
-        p.style=Paint.Style.STROKE;p.strokeWidth=1f
-        for(i in 0..59){p.color=if(i%3==0)0xff343039.toInt() else 0xff201e25.toInt();canvas.drawCircle(cx,cy,r*(.49f+i*.0082f),p)}
-        artwork(cx-size*.215f,cy-size*.215f,size*.43f,true,(elapsed/1000f*18f)%360f)
-        fill(0xff18151b.toInt());canvas.drawCircle(cx,cy,4f,p)
-        val ring=size*VINYL_SEEK_RADIUS_FRACTION
-        p.style=Paint.Style.STROKE;p.strokeWidth=3f;p.color=0x55ffffff;canvas.drawCircle(cx,cy,ring,p)
-        p.color=accent;p.strokeCap=Paint.Cap.ROUND
-        val f=(pos.toFloat()/config.trackMs.coerceAtLeast(1)).coerceIn(0f,1f)
-        canvas.drawArc(RectF(cx-ring,cy-ring,cx+ring,cy+ring),-90f,f*360,false,p)
-        fill(white);val a=(f*2*PI-PI/2).toFloat();canvas.drawCircle(cx+ring*cos(a),cy+ring*sin(a),5f,p)
+    private fun block(value:String,left:Float,top:Float,width:Float,size:Float,color:Int,
+                      lines:Int=2,bold:Boolean=true,alignment:Layout.Alignment=Layout.Alignment.ALIGN_NORMAL,
+                      family:String="sans-serif"):Float {
+        val paint=TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color=color;textSize=size;typeface=Typeface.create(family,if(bold)Typeface.BOLD else Typeface.NORMAL)
+        }
+        val layout=StaticLayout.Builder.obtain(value,0,value.length,paint,width.toInt().coerceAtLeast(1))
+            .setAlignment(alignment).setIncludePad(false).setMaxLines(lines)
+            .setEllipsize(android.text.TextUtils.TruncateAt.END).build()
+        canvas.save();canvas.translate(left,top);layout.draw(canvas);canvas.restore()
+        return layout.height.toFloat()
     }
-    private fun lyric(pos:Long,left:Float,top:Float,width:Float,height:Float,focused:Boolean) {
-        val index=config.cues.indexOfLast { it.ms<=pos }
+    private fun storyLyrics(pos:Long,elapsed:Long,top:Float,bottom:Float) {
+        val index=activeStoryCue(config.cues,pos)
+        if(index<0)return
+        val cue=config.cues[index]
+        val next=config.cues.getOrNull(index+1)
+        val opacity=storyLyricOpacity(elapsed,config.durationMs,pos,cue.ms,next?.ms,config.mode)
+        if(opacity<=0f)return
         val align=when(config.lyrics.alignment) {
             LyricAlignment.CENTER -> Layout.Alignment.ALIGN_CENTER
             LyricAlignment.END -> Layout.Alignment.ALIGN_OPPOSITE
-            LyricAlignment.AUTO -> if(focused)Layout.Alignment.ALIGN_CENTER else Layout.Alignment.ALIGN_NORMAL
             else -> Layout.Alignment.ALIGN_NORMAL
         }
         val highlight=config.lyrics.highlight.color(androidx.compose.ui.graphics.Color.White,androidx.compose.ui.graphics.Color(accent)).toArgb()
-        canvas.save();canvas.clipRect(left,top,left+width,top+height)
-        var y=top+12
-        val indices=if(focused)listOf(index,index+1) else listOf(index-1,index,index+1,index+2)
-        for(i in indices) {
-            val cue=config.cues.getOrNull(i) ?: continue
-            val active=i==index
-            val tp=TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                color=if(active)highlight else 0x79ffffff
-                textSize=(config.lyrics.size+(if(focused)5 else 0))*1.1f
-                typeface=Typeface.create(config.lyrics.font.androidFamily,Typeface.BOLD)
-                if(!active && config.lyrics.blur>0f)maskFilter=BlurMaskFilter(config.lyrics.blur,BlurMaskFilter.Blur.NORMAL)
-            }
-            val l=StaticLayout.Builder.obtain(cue.text,0,cue.text.length,tp,width.toInt().coerceAtLeast(1))
-                .setAlignment(align).setIncludePad(false).setMaxLines(3).build()
-            canvas.save();canvas.translate(left,y);l.draw(canvas);canvas.restore();y+=l.height+20f
-        }
+        fun fade(c:Int,alpha:Float)=Color.argb((Color.alpha(c)*alpha).roundToInt().coerceIn(0,255),Color.red(c),Color.green(c),Color.blue(c))
+        canvas.save();canvas.clipRect(40f,top,360f,bottom)
+        val y=top+(1-opacity)*5f
+        val size=(config.lyrics.size*.83f).coerceIn(17f,29f)
+        val h=block(cue.text,40f,y,320f,size,fade(highlight,opacity),2,true,align,config.lyrics.font.androidFamily)
+        if(next!=null && y+h+12f+size<bottom)
+            block(next.text,40f,y+h+12f,320f,size*.8f,fade(white,opacity*.38f),1,false,align,config.lyrics.font.androidFamily)
         canvas.restore()
+    }
+    private fun storyCard(elapsed:Long) {
+        val pos=config.startMs+elapsed
+        // Match the shared-card proportions rather than recreating playback controls.
+        val compact=config.mode!=ClipMode.PLAYER
+        val size=if(compact) 276f else 320f
+        val x=(400f-size)/2
+        val y=if(compact)104f else 120f
+        val left=40f
+        fill(white)
+        canvas.drawBitmap(brand,null,RectF(left-4f,61f,left+30f,95f),p)
+        text("Vesper",left+32f,84f,19f,white,true,max=280f)
+        fill(0x66000000);p.setShadowLayer(16f,0f,7f,0x66000000)
+        canvas.drawRoundRect(x,y,x+size,y+size,5f,5f,p);p.clearShadowLayer()
+        artwork(x,y,size,false)
+        val titleY=y+size+22f
+        val titleHeight=block(config.song.title,left,titleY,320f,if(compact)25f else 29f,white)
+        val artistY=titleY+titleHeight+9f
+        val artistHeight=block(config.song.artist+"  ·  Song",left,artistY,320f,15f,muted,1,false)
+        if(compact)storyLyrics(pos,elapsed,artistY+artistHeight+24f,635f)
     }
     fun render(elapsed:Long):Bitmap {
         val t=elapsed.coerceIn(0,config.durationMs)
@@ -132,38 +142,16 @@ internal class ClipRender(private val config:ClipStyle,private val cover:Bitmap?
             }
             canvas.drawRect(0f,0f,frame.width.toFloat(),frame.height.toFloat(),p);p.shader=null
         }
+        fill(0x30000000)
+        canvas.drawRect(0f,0f,frame.width.toFloat(),frame.height.toFloat(),p)
+        fill(white)
+        p.shader=LinearGradient(0f,0f,0f,frame.height.toFloat(),
+            intArrayOf(0x10000000,0x18000000,0x99000000.toInt()),floatArrayOf(0f,.45f,1f),Shader.TileMode.CLAMP)
+        canvas.drawRect(0f,0f,frame.width.toFloat(),frame.height.toFloat(),p);p.shader=null
         canvas.save()
         val scale=min(frame.width/400f,frame.height/700f)
         canvas.translate((frame.width-400*scale)/2,(frame.height-700*scale)/2);canvas.scale(scale,scale)
-        val pos=config.startMs+t
-        val showLyrics=config.layout==PlayerLayout.IMMERSIVE || config.mode==ClipMode.LYRICS || (config.mode==ClipMode.BOTH && t>=config.durationMs/2)
-        text("VESPER",200f,34f,13f,white,true,true)
-        if(showLyrics) {
-            artwork(24f,58f,60f,false)
-            text(config.song.title,98f,83f,20f,white,true,max=270f)
-            text(config.song.artist,98f,105f,14f,muted,max=270f)
-            lyric(pos,28f,153f,344f,365f,config.layout==PlayerLayout.IMMERSIVE)
-        } else {
-            if(config.layout==PlayerLayout.VINYL)disc(22f,90f,356f,pos,t)
-            else artwork(40f,100f,320f,false)
-            text(config.song.title,24f,481f,34f,white,max=352f)
-            text(config.song.artist,24f,510f,17f,muted,max=352f)
-        }
-        if(config.layout!=PlayerLayout.VINYL || showLyrics) {
-            fill(0x55ffffff);canvas.drawRoundRect(25f,547f,375f,551f,3f,3f,p)
-            fill(accent);canvas.drawRoundRect(25f,547f,25f+350f*(pos.toFloat()/config.trackMs.coerceAtLeast(1)).coerceIn(0f,1f),551f,3f,3f,p)
-        }
-        fun clock(ms:Long)="%d:%02d".format(ms/60000,ms/1000%60)
-        text(clock(pos),25f,573f,13f,muted);text(clock(config.trackMs),375f,573f,13f,muted,center=true,max=60f)
-        fill(0x35ffffff);canvas.drawCircle(200f,622f,32f,p)
-        fill(white);canvas.drawRoundRect(191f,608f,197f,636f,2f,2f,p);canvas.drawRoundRect(203f,608f,209f,636f,2f,2f,p)
-        fill(white)
-        for((x,next) in listOf(112f to false,288f to true)) {
-            val d=if(next)1f else -1f
-            val path=Path().apply{moveTo(x-d*9,612f);lineTo(x+d*7,622f);lineTo(x-d*9,632f);close()}
-            canvas.drawPath(path,p);canvas.drawRect(x+d*9-1.5f,612f,x+d*9+1.5f,632f,p)
-        }
-        text("Music, in your hands.",200f,685f,11f,muted,center=true)
+        storyCard(t)
         canvas.restore()
         return frame
     }

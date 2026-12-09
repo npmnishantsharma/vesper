@@ -180,6 +180,24 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         if(track!=null && !record.isDemo && record.source in setOf(Source.YOUTUBE,Source.LOCAL))
             songMenu=SongMenuTarget(record,track)
     }
+    internal suspend fun resolveSongDestinations(target:SongMenuTarget):SongDestinations {
+        val track=target.track
+        var links=track.destinationsIn(target.record)
+        if(!track.isRemoteTrack)return links
+        val known=(remoteKnown+remoteHome+remoteRelatedRecords).flatMap { r ->
+            r.tracks.filter{it.id==track.id}.map{it.destinationsIn(r)}
+        }
+        known.forEach { links=links.merge(it) }
+        if(links.album!=null && links.artists.isNotEmpty())return links
+        val id=track.id.removePrefix("yt-track-")
+        if(!id.matches(Regex("[A-Za-z0-9_-]{11}")))return links
+        val revision=youtubeAccountRevision
+        val fetched=try { youtube.queueTracks(listOf(id)).firstOrNull{it.id==track.id}?.destinations }
+            catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(e:Exception){null}
+        return if(revision==youtubeAccountRevision && fetched!=null)links.merge(fetched) else links
+    }
+
     internal fun closeSongMenu() { songMenu=null }
     private val removedQueueIds=mutableSetOf<String>()
     private var queueGeneration=0L
@@ -1151,7 +1169,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         remoteKnown.filter { it.id in liked }.forEach { record ->
             array.put(JSONObject().put("id", record.id).put("title", record.title).put("artist", record.artist)
                 .put("genre", record.genre).put("kind", record.remoteKind?.name).put("remoteId", record.remoteId)
-                .put("params", record.remoteParams).put("art", record.artUri))
+                .put("params", record.remoteParams).put("art", record.artUri).put("destinations",record.tracks.firstOrNull()?.destinations?.encode()))
         }
         prefs.edit().putString("remoteFavorites", array.toString()).apply()
     }
@@ -1162,7 +1180,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
             val kind = runCatching { YouTubeKind.valueOf(o.getString("kind")) }.getOrNull() ?: return@mapNotNull null
             val id = o.getString("remoteId")
             val tracks = if (kind == YouTubeKind.SONG) listOf(Track(o.getString("title"), 0,
-                "https://music.youtube.com/watch?v=$id", "yt-track-$id")) else emptyList()
+                "https://music.youtube.com/watch?v=$id", "yt-track-$id",destinations=SongDestinations.decode(o.optJSONObject("destinations")))) else emptyList()
             Record(o.getString("id"), o.getString("title"), o.getString("artist"), Source.YOUTUBE, o.getString("genre"),
                 artUri = o.optString("art").ifBlank { null }, tracks = tracks, remoteKind = kind,
                 remoteId = id, remoteParams = o.optString("params").ifBlank { null })

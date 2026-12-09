@@ -110,7 +110,11 @@ class CrossfadeEngineTest {
     @Test fun handoffWaitsForPrimaryReadinessAndPendingSeek() {
         assertEquals(HandoffAction.WAIT,CrossfadePlanner.handoff(false,true,0,100,0,false))
         assertEquals(HandoffAction.WAIT,CrossfadePlanner.handoff(true,true,0,100,0,true))
-        assertEquals(HandoffAction.BLEND,CrossfadePlanner.handoff(true,true,35,400,0,false))
+        assertEquals(HandoffAction.BLEND,CrossfadePlanner.handoff(true,true,25,400,0,false))
+    }
+
+    @Test fun handoffDoesNotBlendMisalignedAudio() {
+        assertEquals(HandoffAction.ALIGN,CrossfadePlanner.handoff(true,true,35,400,0,false))
     }
 
     @Test fun misalignedHandoffCorrectsOnceRatherThanMixingDifferentPositions() {
@@ -121,5 +125,12 @@ class CrossfadeEngineTest {
     @Test fun stalledHandoffHasBoundedFallback() {
         assertEquals(HandoffAction.FALLBACK,CrossfadePlanner.handoff(false,true,0,3000,0,false))
         assertEquals(HandoffAction.FALLBACK,CrossfadePlanner.handoff(true,false,0,100,0,false))
+    }
+    @Test fun overlapRequiresEnoughBufferedAudio() {
+        assertFalse(CrossfadePlanner.bufferedForOverlap(0,1000,6000,180000))
+        assertTrue(CrossfadePlanner.bufferedForOverlap(0,6500,6000,180000))
+        assertTrue(CrossfadePlanner.bufferedForOverlap(0,3000,1500,3000))
+        assertFalse(CrossfadePlanner.bufferedForOverlap(0,10000,6000,-1))
+        assertFalse(CrossfadePlanner.bufferedForOverlap(0,10000,500,180000))
     }
 }

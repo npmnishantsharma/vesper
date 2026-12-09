@@ -24,6 +24,7 @@ import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.session.MediaSession
@@ -215,14 +216,23 @@ class PlaybackService : MediaSessionService() {
                     }
                 }
             ))
+            .setLoadControl(DefaultLoadControl.Builder()
+                .setBufferDurationsMs(15_000,30_000,1_000,2_000)
+                .setPrioritizeTimeOverSizeThresholds(true).build())
             .setAudioAttributes(AudioAttributes.DEFAULT, true)
             .setHandleAudioBecomingNoisy(true)
             .build()
+        // Native playlist preloading reuses the next media period, avoiding a second decoder
+        // and preserving encoder delay/padding for supported gapless formats.
+        player.setPreloadConfiguration(ExoPlayer.PreloadConfiguration(10_000_000L))
         // The crossfade deck mirrors the primary audio chain but never takes audio focus or noisy routing:
         // it only overlaps the incoming track while the primary player keeps the MediaSession.
         crossfade = CrossfadeEngine(deckFactory = {
             ExoPlayer.Builder(this, renderers(true))
                 .setMediaSourceFactory(sources)
+                .setLoadControl(DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(8_000,16_000,750,1_500)
+                    .setPrioritizeTimeOverSizeThresholds(true).build())
                 .setAudioAttributes(AudioAttributes.DEFAULT, false)
                 .setHandleAudioBecomingNoisy(false)
                 .build()

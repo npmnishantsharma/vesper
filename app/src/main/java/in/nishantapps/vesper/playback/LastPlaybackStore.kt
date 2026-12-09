@@ -103,6 +103,7 @@ internal fun playbackItem(context: Context, record: Record, track: Track): Media
         putString("vesper.remoteParams",origin.params)
         putString("vesper.scope",playbackScope(context))
         putInt("vesper.seconds",track.seconds)
+        putString("vesper.destinations",track.destinationsIn(record).encode().toString())
         putString("vesper.albumArt",origin.artUri)
         putString("vesper.albumArtist",origin.artist)
     }
@@ -138,7 +139,7 @@ internal fun playbackFromItems(items:List<MediaItem>,activeId:String,position:Lo
             extra?.getString("vesper.albumArt"),kind,
             if(remote)extra?.getString("vesper.remoteId") ?: video else null,
             if(remote)extra?.getString("vesper.remoteParams") else null)
-        Track(title,extra?.getInt("vesper.seconds") ?: 0,uri,id,md.artworkUri?.toString(),md.artist?.toString(),origin)
+        Track(title,extra?.getInt("vesper.seconds") ?: 0,uri,id,md.artworkUri?.toString(),md.artist?.toString(),origin,SongDestinations.decode(runCatching{JSONObject(extra?.getString("vesper.destinations").orEmpty())}.getOrNull()))
     }
     val index=activeIndex?.takeIf { tracks.getOrNull(it)?.id==activeId } ?: items.indexOf(active)
     if(index !in tracks.indices)return null
@@ -166,6 +167,7 @@ internal object LastPlaybackCodec {
                 r.tracks.forEach { t ->
                     put(JSONObject().put("id", t.id).put("title", t.title).put("seconds", t.seconds)
                         .put("uri", if (!t.isRemoteTrack) t.uri else null).put("art", t.artUri).put("artist", t.artist)
+                        .put("destinations",t.destinationsIn(r).encode())
                         .put("origin",t.queueOrigin(r).let { o -> JSONObject().put("id",o.id).put("title",o.title)
                             .put("artist",o.artist).put("art",o.artUri).put("kind",o.kind?.name)
                             .put("remoteId",o.remoteId).put("params",o.params) }))
@@ -194,7 +196,7 @@ internal object LastPlaybackCodec {
                 QueueTrackOrigin(o.getString("id"),o.getString("title"),o.getString("artist"),o.optional("art"),
                     kind,if(trackRemote)o.optional("remoteId") else null,if(trackRemote)o.optional("params") else null)
             }
-            Track(t.getString("title"), t.optInt("seconds").coerceAtLeast(0), uri, id, t.optional("art"), t.optional("artist"),origin)
+            Track(t.getString("title"), t.optInt("seconds").coerceAtLeast(0), uri, id, t.optional("art"), t.optional("artist"),origin,SongDestinations.decode(t.optJSONObject("destinations")))
         }
         val index = obj.optInt("index", -1)
         if (index !in tracks.indices) return null

@@ -77,6 +77,7 @@ internal object HomeSnapshotCodec {
                     .put("artist", record.artist).put("genre", record.genre)
                     .put("kind", record.remoteKind!!.name).put("remoteId", record.remoteId)
                     .put("art", safeArtwork(record.artUri)).put("params", record.remoteParams)
+                    .put("destinations",record.tracks.firstOrNull()?.destinations?.encode())
                     .put("seconds", record.tracks.firstOrNull()?.seconds ?: 0))
             }
     }
@@ -90,7 +91,7 @@ internal object HomeSnapshotCodec {
             val remoteId = obj.text("remoteId") ?: return@mapNotNull null
             if (kind == YouTubeKind.SONG && !remoteId.matches(Regex("[A-Za-z0-9_-]{11}"))) return@mapNotNull null
             val tracks = if (kind == YouTubeKind.SONG) listOf(Track(title, obj.optInt("seconds").coerceAtLeast(0),
-                "https://music.youtube.com/watch?v=$remoteId", "yt-track-$remoteId")) else emptyList()
+                "https://music.youtube.com/watch?v=$remoteId", "yt-track-$remoteId",destinations=SongDestinations.decode(obj.optJSONObject("destinations")))) else emptyList()
             Record(id, title, obj.text("artist") ?: "", Source.YOUTUBE, obj.text("genre") ?: "",
                 artUri = safeArtwork(obj.text("art", 4096)), tracks = tracks, remoteKind = kind,
                 remoteId = remoteId, remoteParams = obj.text("params", 4096))

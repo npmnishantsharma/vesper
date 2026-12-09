@@ -580,7 +580,7 @@ class InnerTubeClient(context: Context) {
             }.distinctBy { it.id }
             return@withContext record.copy(
                 title = page.title.ifBlank { record.title }, artUri = page.artUri ?: record.artUri,
-                tracks = tracks, remoteSections = page.sections,
+                tracks = tracks.map { it.copy(destinations=it.destinationsIn(record.copy(title=page.title.ifBlank{record.title}))) }, remoteSections = page.sections,
                 remoteShuffleEndpoint = page.shuffleEndpoint, remoteRadioEndpoint = page.radioEndpoint
             )
         }
@@ -603,7 +603,7 @@ class InnerTubeClient(context: Context) {
         val art = header?.let(::thumbnail) ?: record.artUri
             ?: if (record.remoteKind == YouTubeKind.PLAYLIST) tracks.firstNotNullOfOrNull { it.artUri } else null
         record.copy(
-            title = title, artist = author, artUri = art, tracks = tracks.distinctBy { it.id },
+            title = title, artist = author, artUri = art, tracks = tracks.distinctBy { it.id }.map { it.copy(destinations=it.destinationsIn(record.copy(title=title))) },
             remoteSections = if (record.remoteKind == YouTubeKind.ALBUM) parseSections(doc) else record.remoteSections,
             remoteShuffleEndpoint = if (record.remoteKind == YouTubeKind.PLAYLIST) endpointForIcon(doc, "MUSIC_SHUFFLE") else record.remoteShuffleEndpoint,
             remoteRadioEndpoint = if (record.remoteKind == YouTubeKind.PLAYLIST) endpointForIcon(doc, "MIX") else record.remoteRadioEndpoint
@@ -804,12 +804,34 @@ class InnerTubeClient(context: Context) {
             )
         }
 
+        internal fun songDestinations(vararg text:JSONObject?):SongDestinations {
+            val links=mutableListOf<SongDestination>()
+            for(obj in text) {
+                val runs=obj?.optJSONArray("runs") ?: continue
+                for(i in 0 until runs.length()) {
+                    val run=runs.optJSONObject(i) ?: continue
+                    val endpoint=run.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint") ?: continue
+                    val id=endpoint.optString("browseId")
+                    val kind=when {
+                        validDestination(id,YouTubeKind.ALBUM)->YouTubeKind.ALBUM
+                        validDestination(id,YouTubeKind.ARTIST)->YouTubeKind.ARTIST
+                        else->continue
+                    }
+                    val title=run.optString("text").trim().take(512)
+                    if(title.isNotBlank())links+=SongDestination(id,title,kind,endpoint.optString("params").ifBlank{null})
+                }
+            }
+            return SongDestinations(links.firstOrNull{it.kind==YouTubeKind.ALBUM},
+                links.filter{it.kind==YouTubeKind.ARTIST}.distinctBy{it.id}.take(20))
+        }
+
         internal fun trackFromPanel(renderer: JSONObject): Track? {
             val videoId = renderer.optString("videoId").takeIf { it.matches(Regex("[A-Za-z0-9_-]{11}")) } ?: return null
             val title = renderer.optJSONObject("title")?.let(::readText)?.ifBlank { null } ?: return null
             val duration = renderer.optJSONObject("lengthText")?.let(::readText)?.let(::duration) ?: 0
             return Track(title, duration, "https://music.youtube.com/watch?v=$videoId", "yt-track-$videoId",
-                thumbnail(renderer), renderer.optJSONObject("shortBylineText")?.let(::readText)?.ifBlank { null })
+                thumbnail(renderer), renderer.optJSONObject("shortBylineText")?.let(::readText)?.ifBlank { null },
+                destinations=songDestinations(renderer.optJSONObject("shortBylineText"),renderer.optJSONObject("longBylineText")))
         }
 
         internal fun decodeContentEncoding(input: InputStream, contentEncoding: String?): InputStream =
@@ -923,7 +945,7 @@ class InnerTubeClient(context: Context) {
             val fixed = node.optJSONArray("fixedColumns")?.optJSONObject(0)
                 ?.optJSONObject("musicResponsiveListItemFixedColumnRenderer")?.optJSONObject("text")?.let(::readText).orEmpty()
             val tracks = if (kind == YouTubeKind.SONG) listOf(Track(title, duration("$fixed $subtitle"),
-                "https://music.youtube.com/watch?v=$remoteId", "yt-track-$remoteId", thumbnail(node), author)) else emptyList()
+                "https://music.youtube.com/watch?v=$remoteId", "yt-track-$remoteId", thumbnail(node), author,destinations=songDestinations(subtitleObj,column(node,2),column(node,3)))) else emptyList()
             return Record(id = "yt-" + kind.name.lowercase(Locale.ROOT) + "-" + remoteId, title = title, artist = author,
                 source = Source.YOUTUBE, genre = kind.name.lowercase(Locale.ROOT).replaceFirstChar { it.uppercase() },
                 artUri = thumbnail(node), tracks = tracks, remoteKind = kind, remoteId = remoteId,

@@ -31,7 +31,7 @@ internal data class AudioPreferences(
             return AudioPreferences(runCatching{QualityPreference.valueOf(prefs.getString("quality","HIGH")!!)}.getOrDefault(QualityPreference.HIGH),
                 prefs.getBoolean("eq_enabled",false),preset,bands,prefs.getBoolean("normalize",false),prefs.getBoolean("skip_silence",false),
                 prefs.getInt("stereo_balance",0).coerceIn(-100,100),
-                prefs.getInt("crossfade_seconds",0).coerceIn(0,CrossfadeEngine.MAX_CROSSFADE_SECONDS))
+                prefs.getInt("crossfade_seconds",0).coerceIn(0,MAX_CROSSFADE_SECONDS))
         }
     }
     fun save(prefs:SharedPreferences) {
@@ -39,7 +39,7 @@ internal data class AudioPreferences(
             .putString("eq_preset",preset.name).putString("eq_bands",bands.joinToString(","))
             .putBoolean("normalize",normalization).putBoolean("skip_silence",skipSilence)
             .putInt("stereo_balance",balance.coerceIn(-100,100))
-            .putInt("crossfade_seconds",crossfadeSeconds.coerceIn(0,CrossfadeEngine.MAX_CROSSFADE_SECONDS))
+            .putInt("crossfade_seconds",crossfadeSeconds.coerceIn(0,MAX_CROSSFADE_SECONDS))
             .apply()
     }
 }

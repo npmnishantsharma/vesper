@@ -38,7 +38,8 @@ class QueueOrderTest {
         assertEquals("Second",song.title)
         assertEquals("Track artist",song.artist)
         assertEquals(second.artUri,song.artUri)
-        assertEquals(listOf(second),song.tracks)
+        assertEquals(listOf(second),song.tracks.map { it.copy(destinations=second.destinations) })
+        assertEquals("MPREtest",song.tracks.single().destinations.album?.id)
     }
 
     @Test fun localSongKeepsLocalUri() {

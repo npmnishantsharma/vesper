@@ -17,6 +17,8 @@ import `in`.nishantapps.vesper.ui.navigation.*
 import `in`.nishantapps.vesper.ui.onboarding.*
 import `in`.nishantapps.vesper.ui.player.*
 import `in`.nishantapps.vesper.ui.player.share.ShareClipContent
+import `in`.nishantapps.vesper.ui.player.share.SongShareSheet
+import `in`.nishantapps.vesper.ui.player.share.ClipShareTarget
 import `in`.nishantapps.vesper.ui.playlists.*
 import `in`.nishantapps.vesper.ui.search.*
 import `in`.nishantapps.vesper.ui.settings.*
@@ -165,6 +167,8 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
     val insightScope=rememberCoroutineScope()
     var playlistSong by remember { mutableStateOf<SongMenuTarget?>(null) }
     var clipSong by remember { mutableStateOf<Record?>(null) }
+    var sharePosition by remember { mutableLongStateOf(0L) }
+    var storyTarget by remember { mutableStateOf<ClipShareTarget?>(null) }
     var playlistSort by remember(m.selected?.id) { mutableStateOf(PlaylistSort.MANUAL) }
     var libraryLayoutTarget by remember { mutableStateOf(LibraryLayoutTarget.ALL) }
     var confirmHomeReset by remember { mutableStateOf(false) }
@@ -458,7 +462,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                                     account={sheet="YouTube Music account"},
                                     customize={m.navigate(Screen.HOME);homeEditing=true},
                                     playback={sheet="Playback settings"},resetHome={confirmHomeReset=true},
-                                    background={sheet="Background"},openInsights={sheet="Insights"},playerAppearance={sheet="Player layout"},miniAppearance={sheet="Mini-player style"},lyricsAppearance={sheet="Lyrics appearance"},replayTour={tour.replay();m.navigate(Screen.HOME)},checkUpdates={sheet="Software update"})
+                                    background={sheet="Background"},openInsights={sheet="Insights"},playerAppearance={sheet="Player layout"},miniAppearance={sheet="Mini-player style"},lyricsAppearance={sheet="Lyrics appearance"},replayTour={tour.replay();m.navigate(Screen.HOME)},checkUpdates={sheet="Software update"},playerSettings={sheet="Player settings"})
                             }
                         }
                     }
@@ -566,10 +570,8 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                 "song-menu" -> (m.songMenu ?: lastSong)?.let { target ->
                     Box(Modifier.fillMaxWidth()) {
                         SongMenuContent(m,target,m::closeSongMenu,
-                            if(m.screen==Screen.PLAYER) ({ m.closeSongMenu();sheet="Player options" }) else null,
                             onPlaylist={playlistSong=it;m.closeSongMenu();sheet="Add to playlist"},
-                            onDownload={m.closeSongMenu();m.clearDownloadError();sheet="Download audio"},
-                            onShareClip={clipSong=it;m.closeSongMenu();sheet="Share music clip"})
+                            onShareClip={clipSong=it;sharePosition=if(m.currentRecord?.tracks?.getOrNull(m.trackIndex)?.id==it.tracks.firstOrNull()?.id)m.position else 0L;storyTarget=null;m.closeSongMenu();sheet="Share"})
                     }
                 }
                 "sheet:Add to library" -> LibraryAddContent(
@@ -577,6 +579,11 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                     onImportPlaylist={sheet=null;playlistImport.launch(arrayOf("*/*"))},
                     onUpload={sheet=null;audio.launch(arrayOf("audio/*"))},
                     onDownload={m.clearDownloadError();sheet="Download audio"},importBusy=m.playlistTransferBusy)
+                "sheet:Share" -> clipSong?.let { song ->
+                    SongShareSheet(song,sharePosition,onDismiss={sheet=null},onClip={target->
+                        storyTarget=target;sheet="Share music clip"
+                    })
+                }
                 "sheet:Download audio" -> if(FeatureFlags.DOWNLOADS)DownloadAudioContent(m) {sheet=null}
                 "sheet:Add to playlist" -> playlistSong?.let { target ->
                     Box(Modifier.fillMaxWidth()) {
@@ -730,9 +737,9 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                             }
                         }
                         "Share music clip" -> clipSong?.let { song ->
-                            ShareClipContent(m,song)
+                            ShareClipContent(m,song,storyTarget)
                         }
-                        "Player options" -> PlayerOptionsMenu(m,r,onOpen={sheet=it},onCover={chooseCover(it);sheet=null})
+                        "Player settings" -> PlayerOptionsMenu(m,m.currentRecord?.let { q -> q.tracks.getOrNull(m.trackIndex)?.let { q.forQueueTrack(it) } },onOpen={sheet=it},onCover={chooseCover(it);sheet=null})
                         "Related music" -> {
                             m.remoteRelatedRecords.forEach { item ->
                                 RecordRow(item,item.artist,{sheet=null;m.open(item)})
