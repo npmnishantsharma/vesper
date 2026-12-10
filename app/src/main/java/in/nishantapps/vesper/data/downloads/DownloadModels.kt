@@ -7,6 +7,9 @@ import java.util.Locale
 
 internal const val MAX_QUEUE_TASKS=500
 internal const val MAX_AUDIO_BYTES=250L*1024*1024
+/** Range size and connection count for a parallel transfer. CDN hosts throttle one connection. */
+internal const val PARALLEL_CHUNK_BYTES=1L*1024*1024
+internal const val PARALLEL_CONNECTIONS=4
 internal const val MAX_COVER_BYTES=8L*1024*1024
 internal val REMOTE_TRACK_ID=Regex("[A-Za-z0-9_-]{11}")
 
@@ -153,6 +156,34 @@ internal fun resumePlan(partialBytes:Long,totalBytes:Long?,validator:String?):Re
     if(offset<=0L)return ResumePlan()
     if(totalBytes!=null && offset>=totalBytes)return ResumePlan()
     return ResumePlan(offset,"bytes=$offset-",validator?.takeIf{it.isNotBlank()})
+}
+
+internal data class ContentRange(val start:Long, val end:Long, val total:Long)
+
+/** Full `bytes a-b/total` parser; the start-only variant cannot validate a chunk. */
+internal fun parseContentRange(value:String?):ContentRange? {
+    val raw=value?.trim().orEmpty()
+    if(!raw.startsWith("bytes",true))return null
+    val match=Regex("""(?i)bytes\s+(\d+)-(\d+)/(\d+)""").matchEntire(raw) ?: return null
+    val start=match.groupValues[1].toLongOrNull() ?: return null
+    val end=match.groupValues[2].toLongOrNull() ?: return null
+    val total=match.groupValues[3].toLongOrNull() ?: return null
+    if(start<0L || end<start || total<=end)return null
+    return ContentRange(start,end,total)
+}
+
+/** Byte ranges whose union is exactly `0..total-1`, so no byte is fetched twice or skipped. */
+internal fun rangeChunks(total:Long,chunkBytes:Long=PARALLEL_CHUNK_BYTES):List<LongRange> {
+    if(total<=0L)return emptyList()
+    val size=chunkBytes.coerceAtLeast(64L*1024L)
+    val chunks=ArrayList<LongRange>()
+    var start=0L
+    while(start<total) {
+        val end=(start+size-1L).coerceAtMost(total-1L)
+        chunks+=start..end
+        start=end+1L
+    }
+    return chunks
 }
 
 /** Both resume validators are optional response headers, so either may be absent. */

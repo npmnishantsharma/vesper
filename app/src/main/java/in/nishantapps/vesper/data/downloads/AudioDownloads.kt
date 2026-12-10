@@ -6,9 +6,21 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import `in`.nishantapps.vesper.data.artwork.openCoverStream
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicLong
 import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
@@ -55,8 +67,28 @@ internal class AudioDownloads(private val context:Context) {
         require(validSavedAudioId(audioId)){"Invalid download id."}
         var uri=directAudioUri(source.url) ?: error("Enter a direct HTTPS audio-file URL.")
         check(layout.ensureDirectory()){"Couldn't create download folder."}
-        val temporary=layout.part(audioId)
         val plan=resumePlan(resumeFrom,null,validator)
+        // A fresh transfer of a range-capable file is fetched on several connections at once: a
+        // CDN host throttles each connection, so one sequential stream leaves most of the link idle.
+        if(!plan.resuming) {
+            val ranges=probeRanges(uri,source.headers)
+            if(ranges!=null) {
+                val total=ranges.total
+                DownloadLog.info("range_plan","task="+DownloadLog.task(audioId)+" total=$total chunks="+
+                    rangeChunks(total).size+" parallel="+PARALLEL_CONNECTIONS)
+                onValidator(ranges.validator,total)
+                return assemble(audioId,total,0L,uri.path.substringAfterLast('/').substringBeforeLast('.').ifBlank{"Downloaded audio"},source,progress) { temporary ->
+                    try {
+                        downloadRanges(temporary,uri,source.headers,total){ bytes,size->progress(bytes,size) }
+                    } catch(error:java.io.IOException) {
+                        DownloadLog.failure("range_transfer_failed",error,"task="+DownloadLog.task(audioId))
+                        throw error
+                    }
+                    Assembled(total,0,null)
+                }
+            }
+        }
+        val temporary=layout.part(audioId)
         if(!plan.resuming)temporary.delete()
         try {
             repeat(5) {
@@ -66,6 +98,7 @@ internal class AudioDownloads(private val context:Context) {
                     connection.instanceFollowRedirects=false
                     connection.connectTimeout=15000;connection.readTimeout=20000
                     connection.setRequestProperty("Accept","audio/*, application/octet-stream")
+                    connection.setRequestProperty("Accept-Encoding","identity")
                     source.headers.forEach { (name,value)->if(name.isNotBlank() && value.isNotBlank())connection.setRequestProperty(name,value) }
                     plan.range?.let{connection.setRequestProperty("Range",it)}
                     plan.ifRange?.let{connection.setRequestProperty("If-Range",it)}
