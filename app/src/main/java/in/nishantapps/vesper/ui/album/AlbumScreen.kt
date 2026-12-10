@@ -67,10 +67,9 @@ import kotlinx.coroutines.delay
 import kotlin.math.*
 
 @Composable
-private fun DetailHeader(m:RoomModel,r:Record,more:(()->Unit)?=null) {
+private fun DetailHeader(m:RoomModel,more:(()->Unit)?=null) {
     Box(Modifier.fillMaxWidth().height(53.dp)) {
         GlassIcon(RecordIcons.Down,"Go back",Modifier.align(Alignment.CenterStart),onClick=m::back)
-        Box(Modifier.align(Alignment.Center)){SourceBadge(r.source)}
         if(more!=null)GlassIcon(RecordIcons.More,"More options",Modifier.align(Alignment.CenterEnd),onClick=more)
     }
 }
@@ -80,7 +79,7 @@ internal fun LoadingScreen(m:RoomModel,artHandoff:Modifier) {
     val anim=remember { Animatable(0f) }
     LaunchedEffect(r.id) {anim.animateTo(1f,tween(1850,easing=CubicBezierEasing(.22f,.72f,.22f,1f)))}
     Column(Modifier.fillMaxSize().padding(horizontal=20.dp),horizontalAlignment=Alignment.CenterHorizontally) {
-        DetailHeader(m,r)
+        DetailHeader(m)
         Spacer(Modifier.weight(.7f))
         Eyebrow((r.title+" / "+r.artist).uppercase(),Ink)
         Spacer(Modifier.height(30.dp))
@@ -139,9 +138,7 @@ internal fun AlbumScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->U
     Column(Modifier.fillMaxSize().padding(horizontal=20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
         Row(Modifier.fillMaxWidth().height(53.dp),verticalAlignment=Alignment.CenterVertically) {
             BannerGlassIcon(RecordIcons.Down,"Go back",onClick=m::back)
-            Box(Modifier.weight(1f),contentAlignment=Alignment.Center) {
-                BannerSourceBadge(r.source)
-            }
+            Spacer(Modifier.weight(1f))
             BannerGlassIcon(RecordIcons.More,"More options"){more("Album options")}
         }
         Spacer(Modifier.height(100.dp))
