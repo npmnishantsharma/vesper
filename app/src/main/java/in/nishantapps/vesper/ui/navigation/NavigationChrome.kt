@@ -2,6 +2,8 @@ package `in`.nishantapps.vesper.ui.navigation
 
 import `in`.nishantapps.vesper.R
 import `in`.nishantapps.vesper.core.model.*
+import `in`.nishantapps.vesper.ui.adaptive.LocalAdaptiveLayout
+import `in`.nishantapps.vesper.ui.adaptive.adaptiveFocusOutline
 import `in`.nishantapps.vesper.core.state.*
 import `in`.nishantapps.vesper.ui.components.*
 import `in`.nishantapps.vesper.ui.player.*
@@ -125,7 +127,7 @@ internal fun NavBar(m:RoomModel,route:Screen,modifier:Modifier=Modifier,backdrop
     val icons=listOf(RecordIcons.Home,RecordIcons.Search,RecordIcons.Library,RecordIcons.Settings)
     // Measure the capsule, not the external top/bottom spacing.
     Box(modifier,contentAlignment=Alignment.Center) {
-        Box(Modifier.width(292.dp).height(56.dp)
+        Box(Modifier.widthIn(max=292.dp).fillMaxWidth().height(56.dp)
             .onGloballyPositioned { onBounds(Rect(it.positionInRoot(), Size(it.size.width.toFloat(), it.size.height.toFloat()))) }
             .shadow(8.dp,RoundedCornerShape(28.dp),clip=false).frostedChrome(28,backdropBlurred)) {
             BoxWithConstraints(Modifier.fillMaxSize().padding(6.dp)) {
@@ -142,7 +144,7 @@ internal fun NavBar(m:RoomModel,route:Screen,modifier:Modifier=Modifier,backdrop
                         else->null
                     }
                     val target=if(mark!=null)Modifier.tourTarget(mark) else Modifier
-                    Box(Modifier.weight(1f).fillMaxHeight().then(target).semantics { selected=route==t;contentDescription=t.name.lowercase().replaceFirstChar{it.uppercase()} }.clickable(role=Role.Tab){m.navigate(t)},contentAlignment=Alignment.Center) {
+                    Box(Modifier.weight(1f).fillMaxHeight().then(target).semantics { selected=route==t;contentDescription=t.name.lowercase().replaceFirstChar{it.uppercase()} }.adaptiveFocusOutline(22).clickable(role=Role.Tab){m.navigate(t)},contentAlignment=Alignment.Center) {
                         Icon(icons[i],null,tint=Ink.copy(alpha=if(route==t)1f else .82f))
                     }
                 }
@@ -154,7 +156,8 @@ internal fun NavBar(m:RoomModel,route:Screen,modifier:Modifier=Modifier,backdrop
 @Composable
 internal fun MiniPlayer(m:RoomModel,r:Record,backdropBlurred:Boolean,artHandoff:Modifier=Modifier,metadataHandoff:Modifier=Modifier,onBounds:(Rect)->Unit) {
     val t=r.tracks.getOrNull(m.trackIndex) ?: return
-    val style=m.miniPlayerStyle
+    val layout=LocalAdaptiveLayout.current
+    val style=if(layout.compact || layout.short)MiniPlayerStyle.COMPACT else m.miniPlayerStyle
     Box(Modifier.fillMaxWidth().padding(horizontal=style.margin.dp)) {
         SwipeableMiniPlayer(t.id,m.playerGestures,{gesture ->
             when(gesture) {

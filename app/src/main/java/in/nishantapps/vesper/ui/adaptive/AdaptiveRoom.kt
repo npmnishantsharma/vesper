@@ -27,6 +27,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.rotary.onRotaryScrollEvent
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -43,8 +45,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Keep the existing phone experience intact. All alternative panes observe
- * the same RoomModel / MediaSession: no duplicate player or independent queue.
+ * Every viewport uses the original full-featured application. The optional
+ * second pane is additive; it never substitutes a different catalog or settings
+ * route. Movable content keeps the existing sheet and navigation state when
+ * folding, resizing or rotating between one and two panes.
  */
 @Composable
 internal fun AdaptiveRoom(m: RoomModel, standardContent: @Composable () -> Unit) {
@@ -55,29 +59,50 @@ internal fun AdaptiveRoom(m: RoomModel, standardContent: @Composable () -> Unit)
         remember(context) { context.packageManager.hasSystemFeature(PackageManager.FEATURE_WATCH) }
     val tv = mode == Configuration.UI_MODE_TYPE_TELEVISION ||
         remember(context) { context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) }
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        when (vesperViewport(maxWidth.value,maxHeight.value,watch,tv)) {
-            VesperViewport.STANDARD -> standardContent()
-            VesperViewport.EXPANDED -> {
-                // Original application (all sheets, account and library functions)
-                // remains the primary pane. The right pane is a persistent player.
-                Row(Modifier.fillMaxSize().background(Night)) {
-                    val mainWidth = (maxWidth * .58f).coerceIn(480.dp,760.dp)
-                    Box(Modifier.width(mainWidth).fillMaxHeight()) { standardContent() }
+    val latestContent by rememberUpdatedState(standardContent)
+    val fullRoom = remember { movableContentOf { latestContent() } }
+    BoxWithConstraints(Modifier.fillMaxSize().background(Night)) {
+        val outerWidth=maxWidth
+        val outerHeight=maxHeight
+        val viewport=vesperViewport(outerWidth.value,outerHeight.value,watch,tv)
+        val pane=fullRoomPane(outerWidth.value,outerHeight.value,watch,tv,configuration.isScreenRound)
+        CompositionLocalProvider(LocalAdaptiveLayout provides pane) {
+            if(pane.twoPane) {
+                val inset=if(tv)adaptiveHorizontalInset(outerWidth.value,false,true).dp else 0.dp
+                Row(Modifier.fillMaxSize().padding(horizontal=inset,vertical=if(tv)12.dp else 0.dp)) {
+                    Box(Modifier.weight(1.35f).fillMaxHeight()) { fullRoom() }
                     VerticalDivider(color=Ink.copy(alpha=.10f))
                     Box(Modifier.weight(1f).fillMaxHeight().background(adaptiveBackdrop(m))
-                        .windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal=20.dp,vertical=16.dp)) {
+                        .windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal=16.dp,vertical=12.dp)) {
                         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                             verticalArrangement=Arrangement.spacedBy(12.dp)) {
-                            AdaptivePlayer(m, compact=false, tv=false, queue=true, allowLyrics=m.screen!=Screen.PLAYER)
+                            AdaptivePlayer(m, compact=false, tv=tv, queue=true, allowLyrics=m.screen!=Screen.PLAYER)
                         }
                     }
                 }
+            } else if(viewport==VesperViewport.WATCH || pane.verySmall) {
+                // The complete application remains available on unusually tiny
+                // viewports. A bounded scrollable surface is a compatibility
+                // fallback, not a native Wear layout; no actions are removed.
+                val scroll=rememberScrollState()
+                val coroutine=rememberCoroutineScope()
+                val rotary=remember { FocusRequester() }
+                val edge=if(configuration.isScreenRound)8.dp else 0.dp
+                val density=LocalDensity.current
+                val scale=compatibilityDensityScale((outerWidth-edge*2).value)
+                val adaptedDensity=Density(density.density*scale,density.fontScale)
+                val input=if(watch)Modifier.onRotaryScrollEvent {
+                    coroutine.launch { scroll.scrollBy(it.verticalScrollPixels) };true
+                }.focusRequester(rotary).focusable() else Modifier
+                LaunchedEffect(watch) { if(watch)rotary.requestFocus() }
+                Box(Modifier.fillMaxSize().padding(horizontal=edge).then(input).verticalScroll(scroll)) {
+                    CompositionLocalProvider(LocalDensity provides adaptedDensity) {
+                        Box(Modifier.fillMaxWidth().height(maxOf(440.dp,outerHeight/scale))) { fullRoom() }
+                    }
+                }
+            } else {
+                fullRoom()
             }
-            VesperViewport.SHORT_WIDE, VesperViewport.TELEVISION ->
-                AdaptiveBrowserRoom(m, sideBySide=maxWidth>=520.dp, round=false, watch=false, tv=tv)
-            VesperViewport.WATCH, VesperViewport.COMPACT ->
-                AdaptiveBrowserRoom(m, sideBySide=false, round=configuration.isScreenRound, watch=watch, tv=false)
         }
     }
 }
@@ -92,186 +117,6 @@ private fun adaptiveBackdrop(m: RoomModel): Brush {
         (tones.getOrNull(1) ?: Night).copy(alpha=1f),
         Night
     ).map { androidx.compose.ui.graphics.lerp(it,Night,.68f) })
-}
-
-private val navDestinations=listOf(
-    Screen.HOME to "Home", Screen.SEARCH to "Search",
-    Screen.LIBRARY to "Library", Screen.PLAYER to "Player",
-    Screen.SETTINGS to "Settings"
-)
-
-@Composable
-private fun AdaptiveBrowserRoom(m: RoomModel, sideBySide: Boolean, round: Boolean,
-    watch: Boolean, tv: Boolean) {
-    val screen=m.screen
-    val importAudio=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
-        it?.let { uri -> m.importAudio(uri) }
-    }
-    BackHandler(screen!=Screen.HOME) { m.back() }
-    LaunchedEffect(screen,m.youtubeAccountRevision) {
-        if(screen==Screen.HOME)m.loadRemoteHome()
-        if(screen==Screen.LIBRARY)m.loadLikedPlaylists()
-    }
-    LaunchedEffect(screen,m.searchInput,m.youtubeAccountRevision) {
-        if(screen==Screen.SEARCH && m.searchInput.trim().length>=2)
-            m.loadRemoteSearch(m.searchInput.trim(),null)
-    }
-    LaunchedEffect(m.message) {
-        val message=m.message
-        if(message!=null){ delay(4500); if(m.message==message)m.message=null }
-    }
-    BoxWithConstraints(Modifier.fillMaxSize().background(adaptiveBackdrop(m))
-        .windowInsetsPadding(WindowInsets.safeDrawing)) {
-        val inset=adaptiveHorizontalInset(maxWidth.value,round,tv).dp
-        val outer=Modifier.fillMaxSize().padding(horizontal=inset,
-            vertical=if(tv)20.dp else if(round)12.dp else 6.dp)
-        if(sideBySide) {
-            Row(outer,horizontalArrangement=Arrangement.spacedBy(16.dp)) {
-                AdaptiveBrowser(m,Modifier.weight(1.12f).fillMaxHeight(),watch,tv,sideBySide=true,
-                    importAudio={importAudio.launch(arrayOf("audio/*"))})
-                Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()),
-                    verticalArrangement=Arrangement.spacedBy(10.dp)) {
-                    AdaptivePlayer(m,compact=false,tv=tv,queue=true,allowLyrics=true)
-                }
-            }
-        } else {
-            AdaptiveBrowser(m,outer,watch,tv,sideBySide=false,
-                importAudio={importAudio.launch(arrayOf("audio/*"))})
-        }
-    }
-}
-
-@Composable
-private fun AdaptiveBrowser(m: RoomModel, modifier: Modifier, watch: Boolean, tv: Boolean,
-    sideBySide: Boolean, importAudio: () -> Unit) {
-    val screen=m.screen
-    val list=rememberLazyListState()
-    val focus=remember { FocusRequester() }
-    val rotaryFocus=remember { FocusRequester() }
-    val scope=rememberCoroutineScope()
-    val compact=!sideBySide
-    LaunchedEffect(screen) { list.scrollToItem(0) }
-    LaunchedEffect(watch,tv) {
-        if(watch)rotaryFocus.requestFocus()
-        else if(tv)focus.requestFocus()
-    }
-    val inputModifier=if(watch)Modifier.onRotaryScrollEvent {
-        scope.launch { list.scrollBy(it.verticalScrollPixels) }
-        true
-    }.focusRequester(rotaryFocus).focusable() else Modifier
-    val record=m.selected
-    val query=m.searchInput.trim()
-    val records=when(screen) {
-        Screen.HOME -> (m.recentlyPlayedSongs + m.speedDialRecords + m.dailyMixRecords + m.remoteHome + m.localRecords)
-        Screen.LIBRARY -> (m.nativePlaylistRecords + m.localRecords + m.remoteLikedPlaylists +
-            m.records.filter { it.id in m.liked })
-        Screen.SEARCH -> if(query.isEmpty())emptyList() else
-            (m.localRecords + m.nativePlaylistRecords).filter {
-                it.title.contains(query,true) || it.artist.contains(query,true)
-            } + if(query.length>=2 && m.displayedSearchQuery==query)m.remoteSearch else emptyList()
-        Screen.BROWSE -> m.remoteBrowse?.records.orEmpty()
-        else -> emptyList()
-    }.filterNot { it.isDemo }.distinctBy { it.id }
-    LazyColumn(modifier.then(inputModifier),state=list,
-        verticalArrangement=Arrangement.spacedBy(if(tv)10.dp else 6.dp),
-        contentPadding=PaddingValues(bottom=if(watch)26.dp else 18.dp)) {
-        item(key="navigation") {
-            Column(verticalArrangement=Arrangement.spacedBy(5.dp)) {
-                Text("Vesper",color=Ink,fontSize=if(tv)28.sp else 20.sp,fontWeight=FontWeight.Light)
-                // Use two-column rows even on a round watch. No 5-icon strip
-                // that can be clipped by its circular corners.
-                navDestinations.chunked(if(tv)3 else 2).forEachIndexed { rowIndex, destinations ->
-                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp)) {
-                        destinations.forEachIndexed { index,(destination,label) ->
-                            val first=if(tv && rowIndex==0 && index==0)Modifier.focusRequester(focus) else Modifier
-                            AdaptiveAction(label,Modifier.weight(1f).then(first),tv=tv,
-                                active=screen==destination,enabled=destination!=Screen.PLAYER || m.currentRecord!=null) {
-                                if(destination==Screen.PLAYER)m.showPlayer() else m.navigate(destination)
-                            }
-                        }
-                        repeat((if(tv)3 else 2)-destinations.size){ Spacer(Modifier.weight(1f)) }
-                    }
-                }
-                if(screen==Screen.ALBUM || screen==Screen.LOADING || screen==Screen.BROWSE)
-                    AdaptiveAction("Back",Modifier.fillMaxWidth(),tv=tv,onClick=m::back)
-                m.message?.let { Text(it,color=Ink,fontSize=13.sp) }
-            }
-        }
-        if(screen==Screen.PLAYER) {
-            if(!sideBySide)item(key="player"){
-                AdaptivePlayer(m,compact=true,tv=false,queue=true,allowLyrics=true)
-            } else item(key="player-info") {
-                Text("Now playing",fontSize=if(tv)26.sp else 20.sp,color=Ink)
-                Text("Playback and queue controls are in the right pane.",color=Muted,fontSize=14.sp)
-            }
-        } else {
-            if(!sideBySide && m.currentRecord!=null)item(key="mini-player"){
-                AdaptiveMiniPlayer(m)
-            }
-            when(screen) {
-                Screen.SEARCH -> item(key="search") {
-                    Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                        OutlinedTextField(m.searchInput,{m.searchInput=it.take(200)},Modifier.fillMaxWidth(),
-                            singleLine=true,label={Text("Search music")})
-                        if(m.remoteSearchLoading)LinearProgressIndicator(Modifier.fillMaxWidth())
-                        m.remoteSearchError?.let { Text("Online search unavailable.",color=Muted,fontSize=12.sp) }
-                    }
-                }
-                Screen.HOME -> item(key="home"){
-                    Text(if(m.remoteHomeLoading && records.isEmpty())"Loading music…" else "Listen now",
-                        color=Ink,fontSize=if(tv)24.sp else 18.sp)
-                }
-                Screen.LIBRARY -> item(key="library"){
-                    Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
-                        Text("Your library",color=Ink,fontSize=if(tv)24.sp else 18.sp)
-                        AdaptiveAction("Import audio",Modifier.fillMaxWidth(),tv=tv,onClick=importAudio)
-                    }
-                }
-                Screen.BROWSE -> item(key="browse"){Text(m.remoteBrowseTitle,color=Ink,fontSize=20.sp)}
-                Screen.LOADING -> item(key="loading"){
-                    Column(horizontalAlignment=Alignment.CenterHorizontally,modifier=Modifier.fillMaxWidth()){
-                        CircularProgressIndicator(Modifier.size(30.dp))
-                        Text("Loading album…",color=Muted)
-                    }
-                }
-                Screen.ALBUM -> if(record!=null) {
-                    item(key="album-header"){
-                        Column(verticalArrangement=Arrangement.spacedBy(6.dp),horizontalAlignment=Alignment.CenterHorizontally){
-                            Cover(record,Modifier.size(if(compact)92.dp else 144.dp).clip(RoundedCornerShape(14.dp)))
-                            Text(record.title,color=Ink,fontSize=if(tv)24.sp else 18.sp,textAlign=TextAlign.Center)
-                            Text(record.artist,color=Muted,fontSize=13.sp,textAlign=TextAlign.Center)
-                            AdaptiveAction("Play",Modifier.fillMaxWidth(),tv=tv,enabled=record.tracks.isNotEmpty()){m.play(record)}
-                            AdaptiveAction("Shuffle",Modifier.fillMaxWidth(),tv=tv,enabled=record.tracks.isNotEmpty()){m.play(record,0,true)}
-                        }
-                    }
-                    itemsIndexed(record.tracks,key={i,t->"track:"+i+":"+t.id}) { index,track ->
-                        AdaptiveTrackRow(track.title,track.artist ?: record.artist,record.forQueueTrack(track),tv,
-                            active=m.currentRecord?.tracks?.getOrNull(m.trackIndex)?.id==track.id) { m.play(record,index) }
-                    }
-                }
-                Screen.SETTINGS -> item(key="settings") {
-                    Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-                        Text("Playback settings",color=Ink,fontSize=20.sp)
-                        AdaptiveAction("Toggle shuffle",Modifier.fillMaxWidth(),tv=tv,onClick=m::toggleShuffle)
-                        AdaptiveAction("Cycle repeat",Modifier.fillMaxWidth(),tv=tv,onClick=m::toggleRepeat)
-                        AdaptiveAction("Import audio",Modifier.fillMaxWidth(),tv=tv,onClick=importAudio)
-                        Text("Advanced audio, playlist editing, and account setup are available in the full phone/tablet layout.",
-                            color=Muted,fontSize=13.sp)
-                    }
-                }
-                else -> Unit
-            }
-            itemsIndexed(records,key={i,r->"record:"+i+":"+r.id}) { _,r ->
-                AdaptiveTrackRow(r.title,r.artist,r,tv,active=false){m.open(r)}
-            }
-            if(records.isEmpty() && screen in setOf(Screen.HOME,Screen.SEARCH,Screen.LIBRARY) &&
-                !(screen==Screen.HOME && m.remoteHomeLoading) &&
-                !(screen==Screen.SEARCH && m.remoteSearchLoading))item(key="empty"){
-                Text(if(screen==Screen.SEARCH)"Enter a song or artist." else "No music available yet.",
-                    color=Muted,fontSize=13.sp)
-            }
-        }
-    }
 }
 
 @Composable
@@ -289,22 +134,6 @@ private fun AdaptiveTrackRow(title:String,artist:String,record:Record,tv:Boolean
             Text(artist,color=Muted,fontSize=if(tv)14.sp else 11.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
         }
         if(active)Icon(RecordIcons.Play,"Current track",Modifier.size(16.dp),tint=Accent)
-    }
-}
-
-@Composable
-private fun AdaptiveMiniPlayer(m:RoomModel) {
-    val record=m.currentRecord ?: return
-    val track=record.tracks.getOrNull(m.trackIndex) ?: return
-    Column(Modifier.fillMaxWidth().glass(18).background(Color.Black.copy(alpha=.32f)).padding(8.dp),
-        verticalArrangement=Arrangement.spacedBy(5.dp)) {
-        AdaptiveAction(track.title,Modifier.fillMaxWidth(),onClick=m::showPlayer)
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)) {
-            AdaptiveGlyph(RecordIcons.Previous,"Previous",Modifier.weight(1f),onClick=m::previousSong)
-            AdaptiveGlyph(if(m.playing)RecordIcons.Pause else RecordIcons.Play,
-                if(m.playing)"Pause" else "Play",Modifier.weight(1f),onClick=m::toggle)
-            AdaptiveGlyph(RecordIcons.Next,"Next",Modifier.weight(1f),onClick=m::next)
-        }
     }
 }
 

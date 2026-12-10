@@ -1,6 +1,7 @@
 package `in`.nishantapps.vesper.ui.album
 
 import `in`.nishantapps.vesper.core.model.*
+import `in`.nishantapps.vesper.ui.adaptive.LocalAdaptiveLayout
 import `in`.nishantapps.vesper.core.state.*
 import `in`.nishantapps.vesper.data.catalog.*
 import `in`.nishantapps.vesper.ui.components.*
@@ -135,25 +136,28 @@ internal fun AlbumScreen(m:RoomModel,more:(String)->Unit,bottomClearance:Dp) {
     LaunchedEffect(r.id,r.tracks,m.youtubeAccountRevision,m.screen) {
         if(m.screen==Screen.ALBUM)m.prefetchAlbumQualities(r)
     }
-    Column(Modifier.fillMaxSize().padding(horizontal=20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
+    val layout=LocalAdaptiveLayout.current
+    val header:@Composable ()->Unit={
+        Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(if(layout.short)8.dp else 14.dp)) {
         Row(Modifier.fillMaxWidth().height(53.dp),verticalAlignment=Alignment.CenterVertically) {
             BannerGlassIcon(RecordIcons.Down,"Go back",onClick=m::back)
             Spacer(Modifier.weight(1f))
             BannerGlassIcon(RecordIcons.More,"More options"){more("Album options")}
         }
-        Spacer(Modifier.height(100.dp))
+        Spacer(Modifier.height(if(layout.short)12.dp else if(layout.compact)48.dp else 100.dp))
         Column(verticalArrangement=Arrangement.spacedBy(5.dp)) {
-            Headline(r.title,43)
-            Text(r.artist,fontSize=18.sp,color=Muted)
+            Headline(r.title,if(layout.compact || layout.short)28 else 43)
+            Text(r.artist,fontSize=if(layout.compact)14.sp else 18.sp,color=Muted)
         }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val actionCount=if(FeatureFlags.DOWNLOADS && r.tracks.isNotEmpty() && r.remoteKind!=YouTubeKind.ARTIST)4 else 3
-            val actionSize=((maxWidth.value-22f-(actionCount-2)*8f)/actionCount).toInt().coerceIn(40,54)
+            val gap=if(layout.compact)4 else 8
+            val actionSize=((maxWidth.value-(actionCount-1)*gap)/actionCount).toInt().coerceIn(32,54)
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                 BannerGlassIcon(RecordIcons.Play,"Play album",size=actionSize,selected=true){m.play(r)}
-                Spacer(Modifier.width(22.dp))
+                Spacer(Modifier.width(if(layout.compact)4.dp else 14.dp))
                 Spacer(Modifier.weight(1f))
-                Row(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
+                Row(horizontalArrangement=Arrangement.spacedBy(gap.dp),verticalAlignment=Alignment.CenterVertically) {
                     if(FeatureFlags.DOWNLOADS && r.tracks.isNotEmpty() && r.remoteKind!=YouTubeKind.ARTIST) {
                         BannerGlassIcon(RecordIcons.Download,"Download collection",size=actionSize){m.downloadCollection(r)}
                     }
@@ -165,11 +169,17 @@ internal fun AlbumScreen(m:RoomModel,more:(String)->Unit,bottomClearance:Dp) {
                 }
             }
         }
-        // Only the track viewport scrolls and fades. Header and album controls stay pinned.
+        }
+    }
+    Column(Modifier.fillMaxSize().padding(horizontal=if(layout.compact)8.dp else 20.dp),
+        verticalArrangement=Arrangement.spacedBy(if(layout.short)6.dp else 14.dp)) {
+        if(!layout.short)header()
+        // Short windows scroll the complete header with the tracks.
         LazyColumn(
-            Modifier.weight(1f).fillMaxWidth().albumScrollFade(scroll), state=scroll,
-            contentPadding=PaddingValues(bottom=if(r.source==Source.LOCAL) 0.dp else bottomClearance)
+            Modifier.weight(1f).fillMaxWidth().then(if(layout.short)Modifier else Modifier.albumScrollFade(scroll)), state=scroll,
+            contentPadding=PaddingValues(bottom=bottomClearance+12.dp)
         ) {
+            if(layout.short)item(key="album-header"){header()}
             items(r.tracks.size, key={ index -> r.tracks[index].id + "-" + index }) { index ->
                 val t = r.tracks[index]
                 Column {
@@ -215,6 +225,6 @@ internal fun AlbumScreen(m:RoomModel,more:(String)->Unit,bottomClearance:Dp) {
             }
             if(r.remoteKind!=null && r.tracks.isEmpty()) item { Text("No tracks available.",color=Muted,fontSize=13.sp) }
         }
-        Spacer(Modifier.height(14.dp + if(r.source==Source.LOCAL) bottomClearance else 0.dp))
+        if(!layout.short)Spacer(Modifier.height(8.dp))
     }
 }

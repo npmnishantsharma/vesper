@@ -5,6 +5,7 @@ import `in`.nishantapps.vesper.core.state.*
 import `in`.nishantapps.vesper.playback.*
 import `in`.nishantapps.vesper.playback.insights.ShuffleChoice
 import `in`.nishantapps.vesper.ui.components.*
+import `in`.nishantapps.vesper.ui.adaptive.LocalAdaptiveLayout
 import `in`.nishantapps.vesper.ui.onboarding.*
 
 import android.os.Bundle
@@ -150,9 +151,15 @@ internal fun PlayerScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->
         }
     }
 
-    Column(Modifier.fillMaxSize().graphicsLayer {
+    val responsive=LocalAdaptiveLayout.current
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val short=maxHeight<480.dp || responsive.short
+    val scroll=rememberScrollState()
+    val contentHeight=if(short)maxOf(maxHeight,480.dp) else maxHeight
+    Column(Modifier.fillMaxWidth().then(if(short)Modifier.verticalScroll(scroll) else Modifier)
+        .height(contentHeight).graphicsLayer {
         translationY=motionY
-    }.padding(horizontal=20.dp),horizontalAlignment=Alignment.CenterHorizontally) {
+    }.padding(horizontal=if(responsive.compact)8.dp else 20.dp),horizontalAlignment=Alignment.CenterHorizontally) {
         Box(Modifier.fillMaxWidth().height(48.dp)) {
             Box(Modifier.fillMaxSize().padding(horizontal=56.dp)
                 .playerGestureSurface(track.id,gestures,swipeDirections,onGesture,animate=false,onDragMotion=reportMotion))
@@ -272,7 +279,7 @@ internal fun PlayerScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->
                 GlassActionButton(onClick=m::retryNativePlayback) { Text("Retry") }
             }
         }
-        Row(Modifier.fillMaxWidth().height(68.dp),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().height(68.dp).then(if(responsive.compact)Modifier.horizontalScroll(rememberScrollState()) else Modifier),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
             if(vinyl) {
                 ShuffleControl(m,true)
                 IconButton(onClick={changeSong(false,false)}){Icon(RecordIcons.Previous,"Previous",Modifier.size(29.dp),tint=Ink)}
@@ -300,6 +307,7 @@ internal fun PlayerScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->
             GlassIcon(RecordIcons.Queue,"Queue",modifier=Modifier.tourTarget(TourTarget.PLAYER_QUEUE),size=44,themed=!vinyl){m.loadRemotePlaybackContext();more("Queue")}
         }
         Spacer(Modifier.height(8.dp))
+    }
     }
 }
 

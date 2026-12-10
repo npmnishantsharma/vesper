@@ -1,6 +1,7 @@
 package `in`.nishantapps.vesper.ui.components
 
 import `in`.nishantapps.vesper.core.model.*
+import `in`.nishantapps.vesper.ui.adaptive.adaptiveFocusOutline
 import `in`.nishantapps.vesper.core.state.RoomModel
 import `in`.nishantapps.vesper.playback.insights.SessionMood
 import androidx.compose.animation.AnimatedVisibility
@@ -39,7 +40,7 @@ import androidx.compose.ui.unit.sp
 @OptIn(ExperimentalFoundationApi::class)
 internal fun Modifier.songClickable(m:RoomModel,record:Record,track:Track?=null,onClick:()->Unit):Modifier {
     val target=track ?: record.tracks.firstOrNull()?.takeIf { record.playsDirectlyOnTap() }
-    return if(target==null) clickable(onClick=onClick) else combinedClickable(
+    return if(target==null) adaptiveFocusOutline().clickable(onClick=onClick) else adaptiveFocusOutline().combinedClickable(
         onClick=onClick,onLongClick={m.openSongMenu(record,target)},onLongClickLabel="Song options")
 }
 

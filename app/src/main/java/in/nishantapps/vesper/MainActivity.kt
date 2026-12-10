@@ -10,6 +10,7 @@ import `in`.nishantapps.vesper.ui.insights.*
 import `in`.nishantapps.vesper.playback.audio.EqPreset
 import `in`.nishantapps.vesper.ui.account.*
 import `in`.nishantapps.vesper.ui.adaptive.AdaptiveRoom
+import `in`.nishantapps.vesper.ui.adaptive.LocalAdaptiveLayout
 import `in`.nishantapps.vesper.ui.album.*
 import `in`.nishantapps.vesper.ui.components.*
 import `in`.nishantapps.vesper.ui.home.*
@@ -203,9 +204,11 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
     val settingsScroll = rememberScrollState()
     val playbackOptionsScroll = rememberScrollState()
     val browseScroll = rememberLazyListState()
+    val adaptiveLayout=LocalAdaptiveLayout.current
+    val effectiveMiniStyle=if(adaptiveLayout.compact || adaptiveLayout.short)MiniPlayerStyle.COMPACT else m.miniPlayerStyle
     val miniRecord = m.currentRecord?.takeIf { !it.isDemo && it.tracks.getOrNull(m.trackIndex) != null }
     // Only reserve room at the end of scrollable content, never shrink its viewport.
-    val chromeClearance = 82.dp + if (miniRecord != null) m.miniPlayerStyle.height.dp else 0.dp
+    val chromeClearance = 82.dp + if (miniRecord != null) effectiveMiniStyle.height.dp else 0.dp
     val homeClearance by animateDpAsState(if(editingHome)0.dp else chromeClearance,tween(300,easing=FastOutSlowInEasing),label="home edit clearance")
     // Reserve the header/cutout only at the beginning of scrollable feeds.
     // The viewport itself extends behind the former status-bar area.
@@ -379,7 +382,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
         doneBounds?.takeIf { editLens }?.translate(-feedOrigin),
         modalBounds?.takeIf { modalLens }?.translate(-feedOrigin),
         headerLens || navLens || miniLens || editLens || modalLens || dragRect != null,
-        miniCornerRadius=m.miniPlayerStyle.radius.dp
+        miniCornerRadius=effectiveMiniStyle.radius.dp
     )
     Box(Modifier.fillMaxSize()) {
     CompositionLocalProvider(LocalTourRegistry provides tourRegistry) {
@@ -452,8 +455,8 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                                 Screen.LOADING -> LoadingScreen(m,artHandoff)
                                 Screen.ALBUM -> {
                                     val r=m.selected
-                                    if(r?.isNativePlaylist==true)NativePlaylistScreen(m,r,{sheet=it},if(miniRecord!=null)m.miniPlayerStyle.albumClearance.dp else 0.dp,playlistSort)
-                                    else AlbumScreen(m,{ sheet=it },if(miniRecord != null) m.miniPlayerStyle.albumClearance.dp else 0.dp)
+                                    if(r?.isNativePlaylist==true)NativePlaylistScreen(m,r,{sheet=it},if(miniRecord!=null)effectiveMiniStyle.albumClearance.dp else 0.dp,playlistSort)
+                                    else AlbumScreen(m,{ sheet=it },if(miniRecord != null) effectiveMiniStyle.albumClearance.dp else 0.dp)
                                 }
                                 Screen.PLAYER -> {
                                     val visibility=this@AnimatedContent

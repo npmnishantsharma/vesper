@@ -1,5 +1,6 @@
 package `in`.nishantapps.vesper.ui.components
 
+import `in`.nishantapps.vesper.ui.adaptive.LocalAdaptiveLayout
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.fadeIn
@@ -103,11 +104,12 @@ internal fun VesperSheet(
         BoxWithConstraints(Modifier.fillMaxSize()
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
             .imePadding(),contentAlignment=Alignment.BottomCenter) {
-            val limit=maxHeight*.94f
+            val layout=LocalAdaptiveLayout.current
+            val limit=maxHeight*(if(layout.short)1f else .94f)
             val shape=RoundedCornerShape(topStart=28.dp,topEnd=28.dp)
             Column(Modifier.then(surfaceAnimation)
                 .offset { IntOffset(0,drag.roundToInt()) }
-                .fillMaxWidth().heightIn(max=limit)
+                .widthIn(max=640.dp).fillMaxWidth().heightIn(max=limit)
                 .onGloballyPositioned {
                     val bounds=Rect(it.positionInRoot(),Size(it.size.width.toFloat(),it.size.height.toFloat()))
                     sheetBounds=bounds
@@ -166,7 +168,10 @@ internal fun GlassConfirmContent(
         .padding(horizontal=22.dp,vertical=22.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
         Text(title,color=Ink,fontSize=23.sp,fontWeight=FontWeight.Medium,lineHeight=29.sp)
         Text(message,color=Muted,fontSize=14.sp,lineHeight=21.sp)
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End,verticalAlignment=Alignment.CenterVertically) {
+        if(LocalAdaptiveLayout.current.compact) {
+            GlassActionButton(onClick=onConfirm,modifier=Modifier.fillMaxWidth()){Text(confirmText,color=Accent,fontWeight=FontWeight.Medium)}
+            GlassActionButton(onClick=onDismiss,modifier=Modifier.fillMaxWidth()){Text(dismissText,color=Ink)}
+        } else Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End,verticalAlignment=Alignment.CenterVertically) {
             GlassActionButton(onClick=onDismiss) { Text(dismissText,color=Ink) }
             Spacer(Modifier.width(8.dp))
             GlassActionButton(onClick=onConfirm,modifier=Modifier) { Text(confirmText,color=Accent,fontWeight=FontWeight.Medium) }

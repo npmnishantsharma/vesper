@@ -1,6 +1,7 @@
 package `in`.nishantapps.vesper.ui.components
 
 import `in`.nishantapps.vesper.core.model.*
+import `in`.nishantapps.vesper.ui.adaptive.adaptiveFocusOutline
 import `in`.nishantapps.vesper.data.artwork.*
 import `in`.nishantapps.vesper.playback.*
 
@@ -88,7 +89,7 @@ fun GlassIcon(icon: ImageVector, label:String, modifier:Modifier=Modifier, selec
     val backing=if(backingOverride!=null)Modifier.clip(CircleShape).background(backingOverride) else Modifier
     val selectedRim=if(selected && backingOverride!=null)Modifier.border(1.5.dp,accent.copy(alpha=.85f),CircleShape) else Modifier
     Box(modifier.size(size.dp).graphicsLayer { scaleX=scale;scaleY=scale }.then(backing).then(tint).glass(size/2,if(selected)1.35f else .82f).then(selectedRim)
-        .clickable(interactionSource=interaction,indication=null,role=Role.Button,onClick=onClick),contentAlignment=Alignment.Center) {
+        .adaptiveFocusOutline(size/2).clickable(interactionSource=interaction,indication=null,role=Role.Button,onClick=onClick),contentAlignment=Alignment.Center) {
         Icon(icon,label,tint=foregroundOverride ?: if(selected)Accent else Ink,modifier=Modifier.size((glyphSize ?: if(size>52)30 else 22).dp))
     }
 }

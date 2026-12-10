@@ -28,4 +28,14 @@ class AdaptiveViewportTest {
         assertEquals(48f,adaptiveHorizontalInset(1920f,false,true),.001f)
         assertTrue(adaptiveHorizontalInset(100f,true,false)<25f)
     }
+    @Test fun fullAppPanesAreAdditive() {
+        assertFalse(fullRoomPane(192f,192f,watch=true).twoPane)
+        assertTrue(fullRoomPane(192f,192f,watch=true).verySmall)
+        assertTrue(fullRoomPane(1200f,800f).twoPane)
+        assertFalse(fullRoomPane(780f,360f).twoPane)
+        assertTrue(fullRoomPane(780f,360f).short)
+        assertTrue(fullRoomPane(960f,540f,television=true).remoteInput)
+        assertEquals(1f,compatibilityDensityScale(360f),.001f)
+        assertTrue(compatibilityDensityScale(192f) in .55f..1f)
+    }
 }

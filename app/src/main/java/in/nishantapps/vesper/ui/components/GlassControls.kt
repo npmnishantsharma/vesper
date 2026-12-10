@@ -1,5 +1,6 @@
 package `in`.nishantapps.vesper.ui.components
 
+import `in`.nishantapps.vesper.ui.adaptive.adaptiveFocusOutline
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -30,7 +31,7 @@ internal fun GlassActionButton(onClick:()->Unit,modifier:Modifier=Modifier,enabl
         alpha=if(enabled)1f else .4f
         scaleX=1f-.025f*amount;scaleY=1f-.025f*amount
     }.glass(20,.85f+amount*.4f)
-        .clickable(interactionSource=interaction,indication=null,enabled=enabled,role=Role.Button,onClick=onClick)
+        .adaptiveFocusOutline(20).clickable(interactionSource=interaction,indication=null,enabled=enabled,role=Role.Button,onClick=onClick)
         .padding(horizontal=14.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically,
         horizontalArrangement=Arrangement.Center) {
         CompositionLocalProvider(LocalContentColor provides Ink,LocalTextStyle provides TextStyle(
@@ -47,7 +48,7 @@ internal fun GlassChoiceChip(selected:Boolean,onClick:()->Unit,label:@Composable
     val accent=Accent
     Row(modifier.heightIn(min=42.dp).glass(18,if(selected)1.35f else .65f)
         .background(accent.copy(alpha=if(selected).14f else .025f+amount*.07f))
-        .clickable(interactionSource=interaction,indication=null,role=Role.RadioButton,onClick=onClick)
+        .adaptiveFocusOutline(18).clickable(interactionSource=interaction,indication=null,role=Role.RadioButton,onClick=onClick)
         .semantics{this.selected=selected}.padding(horizontal=10.dp,vertical=8.dp),
         horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically) {
         CompositionLocalProvider(LocalContentColor provides if(selected)accent else Ink,

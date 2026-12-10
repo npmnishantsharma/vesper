@@ -1,46 +1,35 @@
-# Adaptive device layout branch
+# Full application responsive layout
 
-This branch is an experimental foundation, not a device-certified release.
-The normal phone interface and all its sheets remain unchanged for standard
-windows. Expanded windows place that interface beside a shared now-playing
-and queue pane. Short windows use a scrollable layout instead of clipping
-the full phone player. Wear and TV detection takes precedence over size.
+All window classes now enter the original RecordRoomContent, rather than
+substituting a simplified browser. This preserves access to the original
+Home, Search, Library, Browse, Album, Player, Settings and existing sheet
+routes (account, downloads, editing, queue, share and audio settings).
+Large enough windows add a shared now-playing pane; the main app remains
+mounted through in-process breakpoint changes using movable content.
 
-| Target | Layout |
-| --- | --- |
-| 192–319 dp / round watch | Compact scrollable music browser and player, rotary scrolling |
-| 320–839 dp, at least 520 dp high | Existing full application |
-| 840+ dp, at least 520 dp high | Existing app + persistent player and queue |
-| Wide landscape / split windows below 520 dp high | Side-by-side browse and playback |
-| Android TV / Google TV | Focus-visible buttons, D-pad navigation, two-pane layout |
+The album header scrolls with tracks in short windows. The playlist header
+has a bounded scroll region; narrow playlist actions wrap into a second row.
+Short players use a bounded scrollable player surface, not a collapsed artwork
+area. Mini-player style is adapted temporarily, without changing the saved
+style. Shared glass controls and song rows expose a TV focus outline.
+Common modal sheets are capped in width, and short-window modals can use
+the full available height.
 
-Shared RoomModel, existing MediaSession, cover cache, source catalog, lyrics,
-favorites, playlists and queue. No second playback service. Layout changes
-do not replace the ViewModel. Wear and TV use a calmer artwork-derived
-background and explicit controls rather than relying on swipes.
+Very small/round displays use a bounded, vertically scrollable compatibility
+surface and limited density adjustment. This is a temporary full-feature
+fallback, not a native watch-optimized layout. It does not establish that all
+controls are comfortable or reachable on every watch. The existing account,
+system picker, sharing and audio device behavior may differ by platform.
 
-## Validation before release
+## Verification required before claiming whole-app support
 
-- Build and run `./gradlew :app:assembleDebug :app:testDebugUnitTest`.
-- Inspect 192×192 and 240×240 round and rectangular Wear OS emulators;
-  verify rotary, round-edge clipping, touch, audio routing, and lifecycle.
-- Inspect 360×800, 280×700, 780×360, 768×1024 and 1200×800 windows;
-  rotate, resize, fold/unfold, open keyboard and use 200% text scale.
-- On Android TV: launcher banner, remote-only cold start, focus visibility,
-  list navigation, search keyboard, slider and Back key.
-- Ensure playback persists through configuration changes, active queue
-  navigation, background/foreground, lyrics and account session transitions.
-- Validate account and audio import on each platform.
-- Confirm safe insets, large text, reduced animation and accessibility.
-
-## Remaining platform work
-
-The compact/TV shell exposes essential browsing, searching, library, playback,
-favorites, queue and lyrics. Advanced account setup, playlist editing, downloads
-management, sharing, custom home editing and advanced audio settings still use
-the original full interface; they need dedicated non-touch and watch layouts.
-The queue preview is bounded. The common APK declares optional TV/watch
-features; separate Wear OS distribution, native Wear design validation,
-TV launcher image/store certification, and platform-specific instrumentation
-are still needed. Minimum Android API remains 26. This is Android only,
-not watchOS, tvOS, or non-Android televisions. No signed APK is published here.
+Android SDK and device build unavailable in the editing environment.
+Build the branch and run unit tests, then test every feature on:
+192 and 240 dp round/rectangular Wear, 280 dp split, 360 dp phones,
+short landscape, tablets, foldables, TV and 200% font scale.
+Exercise every sheet, IME, account flow, downloads, playlist edit, queue,
+lyrics, share, EQ, home customization, D-pad, rotary input, Back,
+focus and transitions. Check all scroll reachability, drag behavior,
+round safe zones, touch target sizing, and device-specific service support.
+TV/Wear store certification and hardware testing are pending.
+No signed APK was published; main is not changed.

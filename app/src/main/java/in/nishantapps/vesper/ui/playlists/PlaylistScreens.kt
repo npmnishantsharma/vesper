@@ -5,6 +5,7 @@ import `in`.nishantapps.vesper.core.state.RoomModel
 import `in`.nishantapps.vesper.data.playlists.*
 import `in`.nishantapps.vesper.ui.components.*
 import `in`.nishantapps.vesper.ui.album.BannerGlassIcon
+import `in`.nishantapps.vesper.ui.adaptive.LocalAdaptiveLayout
 import `in`.nishantapps.vesper.ui.player.ReorderableQueueList
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -37,7 +38,13 @@ internal fun NativePlaylistScreen(m:RoomModel,record:Record,more:(String)->Unit,
             PlaylistSort.ARTIST->tracks.sortedWith(compareBy<Track>{it.artist.orEmpty().lowercase()}.thenBy{it.title.lowercase()})
         }
     }
-    Column(Modifier.fillMaxSize().padding(horizontal=20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+    val layout=LocalAdaptiveLayout.current
+    Column(Modifier.fillMaxSize().padding(horizontal=if(layout.compact)8.dp else 20.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+        val headerScroll=rememberScrollState()
+        BoxWithConstraints(Modifier.fillMaxWidth().then(if(layout.short)Modifier.weight(1f,fill=false) else Modifier)) {
+            // On short screens the controls scroll independently from the queue.
+            Column(Modifier.fillMaxWidth().then(if(layout.short)Modifier.verticalScroll(headerScroll) else Modifier),
+                verticalArrangement=Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth().height(53.dp),verticalAlignment=Alignment.CenterVertically) {
             BannerGlassIcon(RecordIcons.Down,"Back",onClick=m::back)
             Spacer(Modifier.weight(1f))
@@ -46,32 +53,35 @@ internal fun NativePlaylistScreen(m:RoomModel,record:Record,more:(String)->Unit,
             BannerGlassIcon(RecordIcons.More,"Playlist options"){more("Playlist options")}
         }
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(16.dp)) {
-            Cover(record,Modifier.size(112.dp).clip(RoundedCornerShape(16.dp)))
+            Cover(record,Modifier.size(if(layout.compact || layout.short)64.dp else 112.dp).clip(RoundedCornerShape(16.dp)))
             Column(Modifier.weight(1f)) {
-                Text(p.title,color=Ink,fontSize=27.sp,fontWeight=FontWeight.Bold,maxLines=2,overflow=TextOverflow.Ellipsis)
+                Text(p.title,color=Ink,fontSize=if(layout.compact)19.sp else 27.sp,fontWeight=FontWeight.Bold,maxLines=2,overflow=TextOverflow.Ellipsis)
                 Text("${record.tracks.size} songs",color=Muted,fontSize=13.sp)
                 if(p.description.isNotBlank())Text(p.description,color=Muted,fontSize=12.sp,maxLines=3,overflow=TextOverflow.Ellipsis)
             }
         }
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(9.dp)) {
-            BannerGlassIcon(RecordIcons.Play,"Play playlist",size=54,selected=true) {
+            BannerGlassIcon(RecordIcons.Play,"Play playlist",size=if(layout.compact)40 else 54,selected=true) {
                 if(visible.isNotEmpty())m.play(record.copy(tracks=visible))
                 else m.message="Add songs to this playlist first."
             }
-            BannerGlassIcon(RecordIcons.Shuffle,"Shuffle playlist",size=46) {
+            BannerGlassIcon(RecordIcons.Shuffle,"Shuffle playlist",size=if(layout.compact)40 else 46) {
                 if(visible.isNotEmpty())m.play(record.copy(tracks=visible),visible.indices.random(),true)
             }
             if(FeatureFlags.DOWNLOADS && record.tracks.any{it.isRemoteTrack})
-                BannerGlassIcon(RecordIcons.Download,"Download playlist",size=46){m.downloadCollection(record)}
+                BannerGlassIcon(RecordIcons.Download,"Download playlist",size=if(layout.compact)40 else 46){m.downloadCollection(record)}
             Spacer(Modifier.weight(1f))
-            GlassActionButton(onClick={more("Playlist songs")}) { Icon(RecordIcons.Add,null);Spacer(Modifier.width(5.dp));Text("Add songs") }
+            if(!layout.compact)GlassActionButton(onClick={more("Playlist songs")}) { Icon(RecordIcons.Add,null);Spacer(Modifier.width(5.dp));Text("Add songs") }
         }
+        if(layout.compact)GlassActionButton(onClick={more("Playlist songs")},modifier=Modifier.fillMaxWidth()){ Text("Add songs") }
         GlassTextField(query,{query=it.take(200)},Modifier.fillMaxWidth(),singleLine=true,
             placeholder={Text("Search in playlist")},leadingIcon={Icon(RecordIcons.Search,null)},
             trailingIcon={if(query.isNotEmpty())IconButton(onClick={query=""}){Icon(RecordIcons.Close,"Clear search")}})
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
             Text(if(sort==PlaylistSort.MANUAL && query.isBlank())"Drag to reorder · Hold for options" else "${visible.size} songs",Modifier.weight(1f),color=Muted,fontSize=11.sp)
             GlassActionButton(onClick={more("Playlist sort")}) { Text(sort.label,color=Ink) }
+        }
+            }
         }
         if(visible.isEmpty())Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center) {
             Text(if(record.tracks.isEmpty())"Add some songs to get started." else "No matching songs.",color=Muted)
