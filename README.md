@@ -14,7 +14,7 @@ Current release candidate: **v0.1.0** · Android 8.0+ (API 26) · Kotlin / Jetpa
 - Synchronized lyrics when available, with customizable font, size, alignment, highlight and inactive-line blur.
 - Native local-audio playback, background media controls, editable queues, shuffle, repeat and a sleep timer.
 - True crossfade between tracks with an adjustable overlap, and fully gapless playback when crossfade is off.
-- Offline downloads: save direct audio links, audio from your device, and catalog songs served as plain audio files.
+- Offline downloads for songs, albums and playlists: low/medium/high quality, a persistent queue with notification progress, pause and resume from the exact byte, retries, automatic liked-song and smart downloads, artwork and synced lyrics saved with the audio, storage usage and integrity verification.
 - Streaming quality settings, equalizer, stereo balance, playback speed and pitch, volume leveling and skip silence.
 - Customizable Home shelves, saved music, playlists, listening history and on-device listening insights.
 - Native playlist import and export, and an adaptive Android home-screen widget.
@@ -40,7 +40,9 @@ Vesper is not affiliated with or endorsed by YouTube, Google, Apple or any music
 ## Current limitations
 
 - Crossfade falls back to a normal transition when the next track has not finished loading in time, for example on a slow connection.
-- Offline copies of catalog songs are saved only when the provider serves a plain audio file; adaptive HLS and SABR streams can't be saved. Downloads continue while the app stays open.
+- Offline copies of catalog songs are saved only when the provider serves a plain audio file; adaptive HLS and SABR streams can't be saved.
+- Download quality badges show the exact bitrates once a track has been resolved; before that, the three provider tiers are listed without invented numbers.
+- Lyrics are saved with a download only when a provider returns timed lyrics for that track.
 - Live glass refraction, blur and fluid effects depend on device capabilities. Older Android versions use simplified styling.
 - Home-screen widgets use static backgrounds and line-level lyrics rather than the full in-app effects.
 - Physical-device, launcher and online-provider testing is still required before the first public release.

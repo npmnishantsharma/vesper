@@ -4,6 +4,9 @@ import `in`.nishantapps.vesper.BuildConfig
 import `in`.nishantapps.vesper.core.diagnostics.*
 import `in`.nishantapps.vesper.data.account.*
 import `in`.nishantapps.vesper.data.catalog.*
+import `in`.nishantapps.vesper.data.downloads.AudioFormatInfo
+import `in`.nishantapps.vesper.data.downloads.DownloadQuality
+import `in`.nishantapps.vesper.data.downloads.selectFormatForQuality
 
 import android.util.Log
 import com.metrolist.innertubex.InnerTube
@@ -200,7 +203,8 @@ internal fun nativeAudioStreamFromPlayer(
         transport = AudioTransport.DIRECT,
         contentLength = chosen.contentLength,
         itag = chosen.itag.takeIf { it > 0 },
-        mimeType = if (isMuxed) chosenMimeType else null
+        mimeType = if (isMuxed) chosenMimeType else null,
+        bitrateKbps = (chosen.bitrate / 1000L).toInt()
     ).takeIf(::isSupportedStream)
 }
 
@@ -707,25 +711,40 @@ private fun checkPlaybackAccess(player: JSONObject, stage: String) {
 }
 
 /** Choose only clear streams present in the same explicitly authorized account response. */
-internal fun authorizedAccountStream(response: JSONObject, quality:`in`.nishantapps.vesper.data.downloads.DownloadQuality = `in`.nishantapps.vesper.data.downloads.DownloadQuality.HIGH): RemoteAudioStream {
+/**
+ * Every clear audio-only format in one authorized response, as the quality catalog and the
+ * download picker both see it. Protected or unsafe URLs are never included.
+ */
+internal fun availableAudioFormats(response: JSONObject): List<AudioFormatInfo> {
+    val formats = response.optJSONObject("streamingData")?.optJSONArray("adaptiveFormats")
+        ?: return emptyList()
+    return (0 until minOf(formats.length(), 64)).mapNotNull { i ->
+        val format = formats.optJSONObject(i) ?: return@mapNotNull null
+        val url = format.optString("url")
+        val mimeType = format.optString("mimeType")
+        val bitrate = format.optLong("bitrate")
+        if (bitrate <= 0L) return@mapNotNull null
+        val value = DirectAudioFormat(url, mimeType, bitrate, format.optBoolean("isDrc"))
+        if (selectDirectAudio(listOf(value)) == null) return@mapNotNull null
+        AudioFormatInfo(format.optInt("itag"), (bitrate / 1000L).toInt(), mimeType, url,
+            format.optLong("contentLength").takeIf { it > 0 }, format.optBoolean("isDrc"))
+    }
+}
+
+internal fun authorizedAccountStream(response: JSONObject, quality:DownloadQuality = DownloadQuality.HIGH): RemoteAudioStream {
     playbackAccessFailure(response)?.let { throw RemoteAudioUnavailable(it.second) }
     val data = response.optJSONObject("streamingData")
         ?: throw RemoteAudioUnavailable("No authorized media formats were returned.")
     val ttl = data.optLong("expiresInSeconds", 120).coerceIn(0L, 1800L)
-    val formats = data.optJSONArray("adaptiveFormats")
-    val candidates = (0 until (formats?.length() ?: 0)).mapNotNull { i ->
-        val format = formats?.optJSONObject(i) ?: return@mapNotNull null
-        val value = DirectAudioFormat(format.optString("url"), format.optString("mimeType"),
-            format.optLong("bitrate"), format.optBoolean("isDrc"))
-        if (selectDirectAudio(listOf(value)) == null) null else value to format
-    }
-    val ordered=candidates.filter{!it.first.drc}.ifEmpty{candidates}.sortedBy{it.first.bitrate}
-    val selected=ordered.getOrNull(when(quality.name){"LOW"->0;"MEDIUM"->(ordered.size-1).coerceAtLeast(0)/2;else->ordered.lastIndex})
+    val formats = availableAudioFormats(response)
+    val ordered = formats.filter{!it.isDrc}.ifEmpty{formats}.sortedBy{it.bitrateKbps}
+    val selected = selectFormatForQuality(ordered, quality)
     if (selected != null) {
-        val (format, details) = selected
-        return RemoteAudioStream(format.url, ttl,
-            contentLength = details.optLong("contentLength").takeIf { it > 0 },
-            itag = details.optInt("itag").takeIf { it > 0 })
+        return RemoteAudioStream(selected.url, ttl,
+            contentLength = selected.contentLength,
+            itag = selected.itag.takeIf { it > 0 },
+            mimeType = selected.mimeType.takeIf { it.isNotBlank() },
+            bitrateKbps = selected.bitrateKbps)
     }
     val hls = data.optString("hlsManifestUrl")
     if (isAllowedHlsUrl(hls)) return RemoteAudioStream(hls, ttl, transport = AudioTransport.HLS)

@@ -291,7 +291,11 @@ internal fun SearchResultRow(record:Record,video:Boolean=false,m:RoomModel?=null
         Cover(record,Modifier.size(54.dp).clip(if(artist)CircleShape else RoundedCornerShape(10.dp)))
         Column(Modifier.weight(1f).padding(horizontal=12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
             Text(record.title,color=Ink,fontSize=15.sp,fontWeight=FontWeight.Medium,maxLines=1,minLines=1,overflow=TextOverflow.Ellipsis)
-            Text(subtitle,color=Muted,fontSize=12.sp,maxLines=1,minLines=1,overflow=TextOverflow.Ellipsis)
+            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                Text(subtitle,color=Muted,fontSize=12.sp,maxLines=1,minLines=1,overflow=TextOverflow.Ellipsis,
+                    modifier=Modifier.weight(1f,fill=false))
+                if(song && m!=null) record.tracks.firstOrNull()?.let { track -> QualityBadges(m,track) }
+            }
         }
         if(song && m!=null) IconButton(onClick={m.openSongMenu(record)},modifier=Modifier.size(40.dp)) { Icon(RecordIcons.More,"Song options",tint=Muted) }
         else if(song)GlassIcon(RecordIcons.Play,"Play "+record.title,size=36,onClick=onClick)

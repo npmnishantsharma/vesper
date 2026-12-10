@@ -1,193 +1,250 @@
 package `in`.nishantapps.vesper.data.downloads
 
-import android.app.*
-import android.content.*
-import android.content.pm.ServiceInfo
+import android.content.Context
+import android.content.Intent
 import android.net.Uri
-import android.os.IBinder
 import androidx.core.content.ContextCompat
 import `in`.nishantapps.vesper.core.model.*
-import `in`.nishantapps.vesper.data.catalog.*
-import `in`.nishantapps.vesper.playback.*
-import kotlinx.coroutines.*
+import `in`.nishantapps.vesper.data.catalog.YouTubeKind
+import `in`.nishantapps.vesper.playback.playbackScope
 import kotlinx.coroutines.flow.MutableStateFlow
-import org.json.*
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 
-internal enum class DownloadQuality(val label:String) { LOW("Low"), MEDIUM("Medium"), HIGH("High") }
-internal data class DownloadTask(val id:String,val title:String,val artist:String,val uri:String,val source:String?,
-    val art:String?,val quality:DownloadQuality,val scope:String?,val error:String?=null) {
-    fun record():Record {
-        val remote=scope!=null
-        val video=uri.removePrefix("yt-track-")
-        return Record(source ?: id,title,artist,if(remote)Source.YOUTUBE else Source.LOCAL,"Song",artUri=art,
-            tracks=listOf(Track(title,0,if(remote)"https://music.youtube.com/watch?v=$video" else uri,if(remote)uri else id)),
-            remoteKind=if(remote)YouTubeKind.SONG else null,remoteId=if(remote)video else null)
-    }
-}
-internal object DownloadTaskCodec {
-    fun encode(tasks:List<DownloadTask>)=JSONArray().apply { tasks.forEach { t ->
-        put(JSONObject().put("id",t.id).put("title",t.title).put("artist",t.artist).put("uri",t.uri)
-            .put("source",t.source).put("art",t.art).put("quality",t.quality.name).put("scope",t.scope).put("error",t.error))
-    }}.toString()
-    fun decode(raw:String?):List<DownloadTask> = runCatching {
-        val a=JSONArray(raw ?: "[]")
-        (0 until minOf(a.length(),150)).mapNotNull { i -> runCatching {
-            val o=a.getJSONObject(i)
-            fun opt(k:String)=o.optString(k).takeIf{it.isNotBlank() && it!="null"}
-            val id=o.getString("id");require(id.matches(Regex("[a-f0-9-]{36}")))
-            val uri=o.getString("uri");val scope=opt("scope")
-            require(if(scope!=null)uri.matches(Regex("yt-track-[A-Za-z0-9_-]{11}")) else
-                uri.startsWith("content://") || uri.startsWith("file://") || directAudioUri(uri)!=null)
-            DownloadTask(id,o.getString("title"),o.optString("artist"),uri,opt("source"),opt("art"),
-                DownloadQuality.valueOf(o.getString("quality")),scope,opt("error"))
-        }.getOrNull() }.distinctBy{it.id}
-    }.getOrDefault(emptyList())
+/** A queued task as a library record, used by the compact rows in the song menu. */
+internal fun DownloadTask.record():Record {
+    val remote=scope!=null
+    val video=uri.removePrefix("yt-track-")
+    return Record(source ?: id,title,artist,if(remote)Source.YOUTUBE else Source.LOCAL,"Song",artUri=art,
+        tracks=listOf(Track(title,seconds,if(remote)"https://music.youtube.com/watch?v=$video" else uri,if(remote)uri else id)),
+        remoteKind=if(remote)YouTubeKind.SONG else null,remoteId=if(remote)video else null)
 }
 
-/** All queue mutations and library commits run on the main thread. The active entry stays
- * persisted until completion; after an interruption it restarts from zero, never appends blindly. */
+/**
+ * The single owner of the download queue. Every mutation is persisted before it becomes
+ * visible, so a process death never loses queued, paused or failed work. The active entry
+ * keeps its partial file, which is what makes byte-exact resume possible.
+ */
 internal object DownloadQueue {
     val tasks=MutableStateFlow<List<DownloadTask>>(emptyList())
     val progress=MutableStateFlow<DownloadProgress?>(null)
+    val progressById=MutableStateFlow<Map<String,DownloadProgress>>(emptyMap())
     val error=MutableStateFlow<String?>(null)
+    val notice=MutableStateFlow<String?>(null)
+    val storage=MutableStateFlow(DownloadStorage.EMPTY)
+    val pausedAll=MutableStateFlow(false)
+    val activeId=MutableStateFlow<String?>(null)
     private var initialized=false
-    private fun file(c:Context)=android.util.AtomicFile(File(c.noBackupFilesDir,"download_queue.json"))
+
+    fun settings(c:Context)=c.getSharedPreferences("record_room",Context.MODE_PRIVATE)
+    private fun queueFile(c:Context)=android.util.AtomicFile(File(c.noBackupFilesDir,"download_queue.json"))
+    internal fun savedId(taskId:String)="local-$taskId"
+
     fun init(c:Context) {
         if(initialized)return
         initialized=true
-        tasks.value=DownloadTaskCodec.decode(runCatching{file(c).readFully().toString(Charsets.UTF_8)}.getOrNull())
+        tasks.value=DownloadTaskCodec.decode(runCatching{queueFile(c).readFully().toString(Charsets.UTF_8)}.getOrNull())
+        pausedAll.value=settings(c).getBoolean("download_paused_all",false)
+        DownloadLayout(File(c.noBackupFilesDir,"downloads")).cleanupStale()
     }
-    fun update(c:Context,next:List<DownloadTask>) {
-        val f=file(c);val out=f.startWrite()
+
+    @Synchronized fun update(c:Context,next:List<DownloadTask>) {
+        val f=queueFile(c);val out=f.startWrite()
         try {out.write(DownloadTaskCodec.encode(next).toByteArray());f.finishWrite(out)}
         catch(e:Exception){f.failWrite(out);throw e}
         tasks.value=next
     }
+
+    @Synchronized fun updateTask(c:Context,id:String,block:(DownloadTask)->DownloadTask) {
+        val next=tasks.value.map{if(it.id==id)block(it) else it}
+        if(next!=tasks.value)update(c,next)
+    }
+
     fun start(c:Context) {
         init(c)
-        if(tasks.value.none{it.error==null})return
+        if(tasks.value.none{it.ready})return
         runCatching{ContextCompat.startForegroundService(c,Intent(c,DownloadService::class.java))}
             .onFailure{error.value="Open Vesper to resume downloads."}
     }
-    fun enqueue(c:Context,t:DownloadTask) {
+
+    fun enqueue(c:Context,t:DownloadTask):Boolean {
         init(c)
-        if(tasks.value.any{it.source!=null && it.source==t.source && it.error==null})return
-        if(tasks.value.size>=150){error.value="Download queue is full.";return}
+        if(tasks.value.any{it.key==t.key}) { notice.value="Already in the download queue"; return false }
+        if(t.scope==null && t.uri.startsWith("https://")) {
+            val sources=runCatching{JSONObject(settings(c).getString("downloaded_sources","{}"))}.getOrNull()
+            val saved=sources?.optString("link:"+t.uri).orEmpty()
+            if(saved.isNotBlank() && saved in settings(c).getStringSet("downloaded_audio",emptySet()).orEmpty()) {
+                notice.value="This link is already downloaded";return false
+            }
+        }
+        if(tasks.value.size>=MAX_QUEUE_TASKS){error.value="Download queue is full.";return false}
         error.value=null
-        update(c,tasks.value.filterNot{it.source!=null && it.source==t.source}+t)
+        val stamped=t.copy(madeAt=t.madeAt.takeIf{it>0} ?: System.currentTimeMillis())
+        update(c,tasks.value+stamped)
+        start(c)
+        return true
+    }
+
+    /** Bulk albums and playlists share one persisted write and one queue-cap check. */
+    fun enqueueAll(c:Context,additions:List<DownloadTask>):Int {
+        init(c)
+        val seen=tasks.value.mapTo(mutableSetOf()){it.key}
+        val now=System.currentTimeMillis()
+        val accepted=additions.asSequence()
+            .filter{seen.add(it.key)}
+            .take((MAX_QUEUE_TASKS-tasks.value.size).coerceAtLeast(0))
+            .map{it.copy(madeAt=it.madeAt.takeIf{age->age>0} ?: now)}
+            .toList()
+        if(accepted.isEmpty())return 0
+        error.value=null
+        update(c,tasks.value+accepted)
+        start(c)
+        return accepted.size
+    }
+
+    fun pause(c:Context,id:String) {
+        init(c)
+        updateTask(c,id){it.copy(paused=true)}
+        signal(c,"pause",id)
+    }
+
+    fun resume(c:Context,id:String) {
+        init(c)
+        pausedAll.value=false
+        settings(c).edit().putBoolean("download_paused_all",false).apply()
+        updateTask(c,id){it.copy(paused=false,wifiHold=false,error=null)}
         start(c)
     }
+
+    fun pauseAll(c:Context) {
+        init(c)
+        pausedAll.value=true
+        settings(c).edit().putBoolean("download_paused_all",true).apply()
+        update(c,tasks.value.map{it.copy(paused=true)})
+        DownloadService.pauseActive(c)
+    }
+
+    fun resumeAll(c:Context) {
+        init(c)
+        pausedAll.value=false
+        settings(c).edit().putBoolean("download_paused_all",false).apply()
+        // Failed tasks keep their message until the user retries them explicitly.
+        update(c,tasks.value.map{it.copy(paused=false,wifiHold=false)})
+        start(c)
+    }
+
     fun cancel(c:Context,id:String) {
+        init(c)
+        val task=tasks.value.firstOrNull{it.id==id}
         update(c,tasks.value.filterNot{it.id==id})
-        if(progress.value?.sourceKey==id) c.startService(Intent(c,DownloadService::class.java).setAction("cancel").putExtra("id",id))
+        if(activeId.value==id)DownloadService.cancelActive(c,id)
+        task?.let{AudioDownloads(c).layout.part(savedId(it.id)).delete()}
+        clearProgress(id)
+        refreshStorage(c)
     }
+
     fun retry(c:Context,id:String) {
-        error.value=null;update(c,tasks.value.map{if(it.id==id)it.copy(error=null) else it});start(c)
+        init(c)
+        error.value=null
+        updateTask(c,id){task->
+            val remote=task.scope!=null
+            task.copy(error=null,paused=false,wifiHold=false,attempts=0,
+                scope=if(remote)playbackScope(c) else task.scope,
+                validator=null)
+        }
+        start(c)
     }
-    fun register(c:Context,t:DownloadTask,s:SavedAudio) {
-        val prefs=c.getSharedPreferences("record_room",Context.MODE_PRIVATE)
+
+    fun retryAll(c:Context) {
+        init(c)
+        error.value=null
+        val scope=playbackScope(c)
+        update(c,tasks.value.map{ if(it.error==null)it else it.copy(error=null,paused=false,wifiHold=false,
+            attempts=0,scope=if(it.scope!=null)scope else null,validator=null) })
+        start(c)
+    }
+
+    fun clearFailed(c:Context) {
+        init(c)
+        val failed=tasks.value.filter{it.error!=null}
+        if(failed.isEmpty())return
+        update(c,tasks.value.filterNot{it.error!=null})
+        failed.forEach{AudioDownloads(c).layout.part(savedId(it.id)).delete()}
+        refreshStorage(c)
+    }
+
+    /** Move a queued task to the front without touching the active transfer. */
+    fun moveToFront(c:Context,id:String) {
+        init(c)
+        val task=tasks.value.firstOrNull{it.id==id} ?: return
+        if(activeId.value==id)return
+        update(c,listOf(task)+tasks.value.filterNot{it.id==id})
+    }
+
+    fun clearQueue(c:Context) {
+        init(c)
+        val active=activeId.value
+        val removable=tasks.value.filter{it.id!=active}
+        update(c,tasks.value.filter{it.id==active})
+        removable.forEach{AudioDownloads(c).layout.part(savedId(it.id)).delete()}
+        refreshStorage(c)
+    }
+
+    /** Tasks held back until an unmetered connection is available. */
+    @Synchronized fun holdForWifi(c:Context) {
+        val next=tasks.value.map{ if(it.ready)it.copy(wifiHold=true) else it }
+        if(next!=tasks.value)update(c,next)
+    }
+
+    @Synchronized fun releaseWifiHold(c:Context) {
+        val next=tasks.value.map{ if(it.wifiHold)it.copy(wifiHold=false) else it }
+        if(next!=tasks.value)update(c,next)
+        if(next.any{it.ready})start(c)
+    }
+
+    fun refreshStorage(c:Context) {
+        storage.value=AudioDownloads(c).storage(lyricsDirectory(c))
+    }
+
+    fun publish(p:DownloadProgress) {
+        progress.value=p
+        val id=p.taskId ?: return
+        progressById.value=progressById.value+(id to p)
+    }
+
+    fun clearProgress(id:String) {
+        progressById.value=progressById.value-id
+        if(progress.value?.taskId==id)progress.value=progressById.value.values.firstOrNull()
+    }
+
+    /** Commit a finished copy to the library exactly once, with its artwork and lyrics. */
+    fun register(c:Context,t:DownloadTask,s:SavedAudio,integrity:DownloadIntegrity?) {
+        val prefs=settings(c)
         val rows=JSONArray(prefs.getString("local","[]") ?: "[]")
         rows.put(JSONObject().put("id",s.id).put("title",s.title).put("artist",s.artist)
-            .put("art",s.cover?.let{Uri.fromFile(it).toString()} ?: "").put("uri",Uri.fromFile(s.file).toString())
-            .put("seconds",s.seconds).put("colors",JSONArray().put(0xff6d6574.toInt())))
+            .put("art",s.cover?.let{Uri.fromFile(it).toString()} ?: "")
+            .put("uri",Uri.fromFile(s.file).toString())
+            .put("seconds",s.seconds).put("colors",JSONArray().put(0xff6d6574.toInt()))
+            .put("quality",(integrity?.quality ?: DownloadQuality.nearest(s.bitrateKbps)).name)
+            .put("bitrate",s.bitrateKbps))
         val ids=prefs.getStringSet("downloaded_audio",emptySet()).orEmpty()+s.id
         val sources=JSONObject(prefs.getString("downloaded_sources","{}") ?: "{}")
         t.source?.let{sources.put(it,s.id)}
+        if(t.source==null && t.uri.startsWith("https://"))sources.put("link:"+t.uri,s.id)
         val done=JSONArray(prefs.getString("completed_download_tasks","[]") ?: "[]")
-        val recent=(0 until done.length()).map{done.optString(it)}.takeLast(299)+t.id
-        check(prefs.edit().putString("completed_download_tasks",JSONArray(recent).toString()).putString("local",rows.toString()).putStringSet("downloaded_audio",ids)
+        val recent=(0 until done.length()).map{done.optString(it)}.takeLast(499)+t.id
+        check(prefs.edit().putString("completed_download_tasks",JSONArray(recent).toString())
+            .putString("local",rows.toString()).putStringSet("downloaded_audio",ids)
             .putString("downloaded_sources",sources.toString()).commit()){"Could not register download"}
+        if(s.bitrateKbps>0)QualityCatalog.recordSingle("local:"+s.id,s.bitrateKbps,s.mimeType)
+        clearProgress(t.id)
+        refreshStorage(c)
     }
-}
-class DownloadService:Service() {
-    private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
-    private var runner:Job?=null
-    private var transfer:Job?=null
-    private var active:String?=null
-    private val manager get()=getSystemService(NotificationManager::class.java)
-    override fun onBind(intent:Intent?):IBinder?=null
-    override fun onCreate(){super.onCreate();DownloadQueue.init(this)
-        manager.createNotificationChannel(NotificationChannel("downloads","Audio downloads",NotificationManager.IMPORTANCE_LOW))}
-    private fun notification(title:String,progress:DownloadProgress?=null):Notification {
-        val cancel=PendingIntent.getService(this,active?.hashCode() ?: 0,Intent(this,DownloadService::class.java).setAction("cancel").putExtra("id",active),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val open=PendingIntent.getActivity(this,0,Intent(this,`in`.nishantapps.vesper.MainActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val b=Notification.Builder(this,"downloads").setContentIntent(open).setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle(title).setOnlyAlertOnce(true).setOngoing(true)
-        if(active!=null)b.addAction(Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel,"Cancel",cancel).build())
-        val fraction=progress?.fraction
-        return b.setProgress(100,((fraction ?: 0f)*100).toInt(),fraction==null).build()
+
+    private fun signal(c:Context,action:String,id:String) {
+        runCatching{c.startService(Intent(c,DownloadService::class.java).setAction(action).putExtra("id",id))}
     }
-    override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int {
-        if(intent?.action=="cancel") {
-            val id=intent.getStringExtra("id")
-            if(id!=null)DownloadQueue.update(this,DownloadQueue.tasks.value.filterNot{it.id==id})
-            if(id==active)transfer?.cancel()
-        }
-        if(runner?.isActive==true)return START_STICKY
-        val n=notification("Preparing downloads")
-        if(android.os.Build.VERSION.SDK_INT>=29)startForeground(820,n,ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        else startForeground(820,n)
-        runner=scope.launch {
-            while(true) {
-                val t=DownloadQueue.tasks.value.firstOrNull{it.error==null} ?: break
-                active=t.id
-                transfer=launch { execute(t) }
-                transfer?.join();transfer=null;active=null
-            }
-            DownloadQueue.progress.value=null
-            stopForeground(STOP_FOREGROUND_REMOVE);stopSelf()
-        }
-        return START_STICKY
-    }
-    private suspend fun execute(t:DownloadTask) {
-        var saved:SavedAudio?=null
-        var registered=false
-        val store=AudioDownloads(this)
-        try {
-            val done=JSONArray(getSharedPreferences("record_room",MODE_PRIVATE).getString("completed_download_tasks","[]") ?: "[]")
-            if((0 until done.length()).any{done.optString(it)==t.id} ||
-                (t.source!=null && offlineFile(this,t.source)!=null)) {
-                DownloadQueue.update(this,DownloadQueue.tasks.value.filterNot{it.id==t.id});return
-            }
-            DownloadQueue.progress.value=DownloadProgress(t.title,sourceKey=t.id)
-            manager.notify(820,notification(t.title))
-            val result=withContext(Dispatchers.IO) {
-                val report:(Long,Long?)->Unit={b,total->
-                    val p=DownloadProgress(t.title,b,total,t.id)
-                    DownloadQueue.progress.value=p;manager.notify(820,notification(t.title,p))
-                }
-                val audio=when {
-                    t.scope!=null -> {
-                        if(t.scope!=playbackScope(this@DownloadService))error("Account changed; retry with the original account.")
-                        // Retain the existing permitted-file resolver and eligibility checks.
-                        val stream=InnerTubeClient(this@DownloadService).resolveAudio(t.uri.removePrefix("yt-track-"),t.quality)
-                        if(!stream.canSaveOffline())error("No supported downloadable audio file.")
-                        store.download(stream.url,stream.headers,t.title,t.artist,report)
-                    }
-                    t.uri.startsWith("content://") || t.uri.startsWith("file://")->store.copy(Uri.parse(t.uri),t.title,report)
-                    else->store.download(t.uri,progress=report)
-                }
-                saved=audio
-                store.withOfflineCover(audio,t.art).also{saved=it}
-            }
-            currentCoroutineContext().ensureActive()
-            if(t.scope!=null && t.scope!=playbackScope(this))error("Account changed during download.")
-            if(DownloadQueue.tasks.value.none{it.id==t.id})return
-            DownloadQueue.register(this,t,result);registered=true
-            DownloadQueue.update(this,DownloadQueue.tasks.value.filterNot{it.id==t.id})
-        } catch(e:CancellationException){throw e}
-        catch(e:Exception) {
-            val msg="Download failed. Retry when the source is available."
-            DownloadQueue.error.value=msg
-            DownloadQueue.update(this,DownloadQueue.tasks.value.map{if(it.id==t.id)it.copy(error=msg) else it})
-        } finally {
-            if(!registered)saved?.let{store.delete(it.id)}
-            DownloadQueue.progress.value=null
-        }
-    }
-    override fun onDestroy(){scope.cancel();super.onDestroy()}
-    override fun onTimeout(startId:Int,fgsType:Int){scope.cancel();stopForeground(STOP_FOREGROUND_REMOVE);stopSelf()}
+
+    fun wifiOnly(c:Context)=settings(c).getBoolean("download_wifi_only",true)
 }

@@ -243,7 +243,8 @@ class PlaybackService : MediaSessionService() {
                 .setAudioAttributes(AudioAttributes.DEFAULT, false)
                 .setHandleAudioBecomingNoisy(false)
                 .build()
-        },onAudibleGains=pulses::gains,analyze=AdaptiveAudioAnalysis(applicationContext)::plan)
+        },onAudibleGains=pulses::gains,analyze=AdaptiveAudioAnalysis(applicationContext)::plan,
+            downloadedEdge={from,to->adaptiveCrossfadeReady(applicationContext,from,to)})
         fun applyAudioPreferences() {
             val settings=eqStore.effective(eqMonitor.snapshot)
             toneProcessors.forEach { it.preferences=settings }

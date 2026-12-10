@@ -3,7 +3,7 @@ package `in`.nishantapps.vesper.playback.audio
 import android.content.Context
 import android.net.Uri
 import androidx.media3.common.MediaItem
-import `in`.nishantapps.vesper.data.downloads.offlineFile
+import `in`.nishantapps.vesper.data.downloads.healthyOfflineFile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.*
@@ -77,6 +77,16 @@ internal object AdaptiveFadePlanner {
         return AdaptiveFadePlan(minOf(cap,limit),linear,if(mismatch)"tempo_mismatch" else if(quiet>=1000)"quiet_boundary" else "short_boundary")
     }
 }
+/** True when both edges decode from saved copies, which is what makes adaptive fades precise. */
+internal fun adaptiveCrossfadeReady(context:Context,from:MediaItem,to:MediaItem):Boolean {
+    fun local(item:MediaItem):Boolean {
+        val uri=item.localConfiguration?.uri ?: return false
+        if(uri.scheme=="file" || uri.scheme=="content")return true
+        val video=item.mediaId.removePrefix("yt-track-")
+        return item.mediaId.startsWith("yt-track-") && healthyOfflineFile(context,"yt-song-"+video)!=null
+    }
+    return local(from) && local(to)
+}
 internal fun adaptiveAlbumBoundary(from:MediaItem,to:MediaItem,sequential:Boolean):Boolean {
     if(!sequential)return false
     val a=from.mediaMetadata.extras;val b=to.mediaMetadata.extras
@@ -89,7 +99,7 @@ internal class AdaptiveAudioAnalysis(private val context:Context) {
         if(uri.scheme=="file" || uri.scheme=="content")return uri
         if(item.mediaId.startsWith("yt-track-")) {
             val video=item.mediaId.removePrefix("yt-track-")
-            return offlineFile(context,"yt-song-$video")?.let(Uri::fromFile)
+            return healthyOfflineFile(context,"yt-song-$video")?.let(Uri::fromFile)
         }
         return null
     }

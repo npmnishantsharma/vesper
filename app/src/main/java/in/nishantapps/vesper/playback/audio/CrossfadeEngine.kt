@@ -88,7 +88,9 @@ internal class CrossfadeEngine(
     private val deckFactory: () -> ExoPlayer,
     private val clock: () -> Long = { SystemClock.elapsedRealtime() },
     private val onAudibleGains:(Float,Float)->Unit={_,_->},
-    private val analyze:suspend (MediaItem,MediaItem,Long,Long)->AdaptiveFadePlan={_,_,_,max->AdaptiveFadePlanner.plan(max,null,null)}
+    private val analyze:suspend (MediaItem,MediaItem,Long,Long)->AdaptiveFadePlan={_,_,_,max->AdaptiveFadePlanner.plan(max,null,null)},
+    /** Both edges decode from saved copies, so an adaptive fade is always accurate. */
+    private val downloadedEdge:(MediaItem,MediaItem)->Boolean={_,_->false}
 ) {
     private data class Target(val fromIndex:Int,val from:MediaItem,val toIndex:Int,val to:MediaItem)
     private var primary: ExoPlayer? = null
@@ -216,7 +218,8 @@ internal class CrossfadeEngine(
         }
         if(phase==DeckPhase.IDLE) {
             if(adaptive && eligible && (player.skipSilenceEnabled || (candidate!=null &&
-                adaptiveAlbumBoundary(candidate.from,candidate.to,!player.shuffleModeEnabled && candidate.toIndex==candidate.fromIndex+1)))) {
+                (adaptiveAlbumBoundary(candidate.from,candidate.to,!player.shuffleModeEnabled && candidate.toIndex==candidate.fromIndex+1) ||
+                    downloadedEdge(candidate.from,candidate.to))))) {
                 return
             }
             if(CrossfadePlanner.tick(phase,remaining,duration,false,eligible,true,

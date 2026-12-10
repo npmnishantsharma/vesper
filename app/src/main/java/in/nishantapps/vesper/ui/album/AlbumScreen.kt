@@ -169,7 +169,13 @@ internal fun AlbumScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->U
                 Column {
                 Row(Modifier.fillMaxWidth().height(53.dp).songClickable(m,r,t) { m.play(r,index) },verticalAlignment=Alignment.CenterVertically) {
                     Text((index+1).toString().padStart(2,'0'),modifier=Modifier.width(34.dp),fontSize=12.sp,color=Accent)
-                    Column(Modifier.weight(1f)){Text(t.title,color=Ink,fontSize=16.sp,fontWeight=FontWeight.Medium,maxLines=1,overflow=TextOverflow.Ellipsis);Text(r.artist,fontSize=11.sp,color=Muted)}
+                    Column(Modifier.weight(1f)){Text(t.title,color=Ink,fontSize=16.sp,fontWeight=FontWeight.Medium,maxLines=1,overflow=TextOverflow.Ellipsis)
+                        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                            Text(r.artist,fontSize=11.sp,color=Muted,maxLines=1,overflow=TextOverflow.Ellipsis,
+                                modifier=Modifier.weight(1f,fill=false))
+                            QualityBadges(m,t)
+                        }
+                    }
                     IconButton(onClick={m.openSongMenu(r,t)}){Icon(RecordIcons.More,"Track options",tint=Muted)}
                 }
                 if(index < r.tracks.lastIndex) HorizontalDivider(color=Ink.copy(alpha=.055f))
@@ -191,7 +197,11 @@ internal fun AlbumScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->U
                         Cover(item, Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)))
                         Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                             Text(item.title, color = Ink, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(item.artist, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(item.artist, color = Muted, fontSize = 11.sp, maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                item.tracks.firstOrNull()?.let { track -> QualityBadges(m, track) }
+                            }
                         }
                         Icon(RecordIcons.Chevron, null, tint = Muted)
                     }

@@ -1,6 +1,6 @@
 # Vesper development roadmap
 
-Updated: 2026-12-08
+Updated: 2026-12-10
 
 ## Current direction
 
@@ -26,7 +26,7 @@ Keep Vesper lightweight, with a distinctive liquid glass interface and reliable 
 | True crossfade | Implemented; readiness-aware dual-player handoff, interruption fallback; device audio QA pending | High |
 | Gapless playback verification | Native Media3 transitions when crossfade is off; local/remote continuity QA pending | High |
 | Sleep timer | Temporarily hidden; implemented in ViewModel, service lifecycle work pending | High |
-| Advanced offline library | Downloads temporarily hidden; existing audio stays accessible on device. Background transfer, management and device QA pending | High |
+| Advanced offline library | Implemented: per-song/album/playlist/liked/smart downloads, quality tiers, persistent queue, notification progress, byte-exact pause and resume, integrity verification, artwork and lyrics, storage reporting and a dedicated Downloads section. Device QA pending | High |
 | Moods, genres and charts | Pending | Medium |
 | Backup and restore | Pending | Medium |
 | Animated album artwork | Pending | Medium |
@@ -39,7 +39,7 @@ Keep Vesper lightweight, with a distinctive liquid glass interface and reliable 
 ## UI cleanup
 
 - Shared glass buttons, choice chips, text fields, sliders and switches replace default Material controls across the app.
-- Incomplete Downloads and Sleep timer flows are hidden by feature flags; implementations and saved data are retained.
+- Downloads are implemented and enabled through the Library and Settings; the sleep timer remains behind its feature flag.
 
 ## Maintenance
 

@@ -99,14 +99,28 @@ internal fun SongMenuContent(m:RoomModel,target:SongMenuTarget,dismiss:()->Unit,
                         IconButton(onClick={m.removeSongDownload(song)}){Icon(RecordIcons.Close,"Remove download",tint=Muted)}
                     }
                 } else if(m.downloadProgress?.sourceKey==song.id) {
+                    val activeTask=m.downloadTasks.firstOrNull{it.source==song.id || it.id==m.downloadProgress?.taskId}
+                    val paused=activeTask?.paused==true
                     Row(Modifier.fillMaxWidth().heightIn(min=53.dp).padding(horizontal=4.dp),verticalAlignment=Alignment.CenterVertically) {
                         CircularProgressIndicator(Modifier.size(25.dp),strokeWidth=2.dp,color=Accent)
                         Spacer(Modifier.width(20.dp))
-                        Text("Downloading…"+(m.downloadProgress?.fraction?.let{" ${(it*100).toInt()}%"} ?: ""),color=Ink,fontSize=17.sp,modifier=Modifier.weight(1f))
-                        IconButton(onClick=m::cancelDownload){Icon(RecordIcons.Close,"Cancel download",tint=Muted)}
+                        Text((if(paused)"Paused" else "Downloading")+(m.downloadProgress?.fraction?.let{" ${(it*100).toInt()}%"} ?: ""),
+                            color=Ink,fontSize=17.sp,modifier=Modifier.weight(1f))
+                        IconButton(onClick={
+                            val id=activeTask?.id ?: return@IconButton
+                            if(paused)m.resumeDownload(id) else m.pauseDownload(id)
+                        }){Icon(if(paused)RecordIcons.Play else RecordIcons.Pause,if(paused)"Resume download" else "Pause download",tint=Muted)}
+                        IconButton(onClick={activeTask?.id?.let(m::cancelQueuedDownload) ?: m.cancelDownload()}){
+                            Icon(RecordIcons.Close,"Cancel download",tint=Muted)
+                        }
                     }
                 } else if(m.pendingDownloads.any{it.id==song.id}) {
-                    SongAction(RecordIcons.Close,"Queued · cancel"){m.cancelQueuedDownload(song.id)}
+                    val queued=m.downloadTasks.firstOrNull{it.source==song.id}
+                    val waiting=queued?.let{it.paused || it.wifiHold}==true
+                    SongAction(if(waiting)RecordIcons.Play else RecordIcons.Close,
+                        if(waiting)"Paused · resume" else "Queued · cancel") {
+                        if(waiting)queued?.let{m.resumeDownload(it.id)} else m.cancelQueuedDownload(song.id)
+                    }
                 } else SongAction(RecordIcons.Download,"Download"){m.saveOfflineCopy(song)}
                 if(!downloaded && m.failedDownloads.any{it.id==song.id})m.downloadError?.let { Text(it,color=Muted,fontSize=12.sp,modifier=Modifier.padding(start=49.dp)) }
             }

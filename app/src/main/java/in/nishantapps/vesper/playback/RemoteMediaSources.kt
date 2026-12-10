@@ -1,7 +1,7 @@
 package `in`.nishantapps.vesper.playback
 
 import `in`.nishantapps.vesper.BuildConfig
-import `in`.nishantapps.vesper.data.downloads.offlineFile
+import `in`.nishantapps.vesper.data.downloads.healthyOfflineFile
 import `in`.nishantapps.vesper.playback.audio.resolvedQuality
 import com.metrolist.innertubex.extraction.AudioQuality
 
@@ -100,7 +100,7 @@ private class RemoteMediaSource(
         quality=resolvedQuality(context)
         if(item.mediaMetadata.extras?.getString("vesper.scope")==playbackScope(context)) {
             val video=item.localConfiguration?.uri?.lastPathSegment
-            val file=video?.let { offlineFile(context,"yt-song-$it") }
+            val file=video?.let { healthyOfflineFile(context,"yt-song-$it") }
             if(file!=null) {
                 val source=localFactory.createMediaSource(item.buildUpon().setUri(Uri.fromFile(file)).build())
                 child=source

@@ -60,6 +60,8 @@ internal fun NativePlaylistScreen(m:RoomModel,record:Record,more:(String)->Unit,
             GlassIcon(RecordIcons.Shuffle,"Shuffle playlist",size=46) {
                 if(visible.isNotEmpty())m.play(record.copy(tracks=visible),visible.indices.random(),true)
             }
+            if(FeatureFlags.DOWNLOADS && record.tracks.any{it.isRemoteTrack})
+                GlassIcon(RecordIcons.Download,"Download playlist",size=46){m.downloadCollection(record)}
             Spacer(Modifier.weight(1f))
             GlassActionButton(onClick={more("Playlist songs")}) { Icon(RecordIcons.Add,null);Spacer(Modifier.width(5.dp));Text("Add songs") }
         }

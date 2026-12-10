@@ -4,6 +4,7 @@ import `in`.nishantapps.vesper.core.diagnostics.*
 import `in`.nishantapps.vesper.core.model.*
 import `in`.nishantapps.vesper.data.account.*
 import `in`.nishantapps.vesper.data.artwork.*
+import `in`.nishantapps.vesper.data.downloads.QualityCatalog
 import `in`.nishantapps.vesper.playback.*
 import `in`.nishantapps.vesper.playback.lyrics.*
 import `in`.nishantapps.vesper.ui.home.*
@@ -74,6 +75,7 @@ data class YouTubeAccountInfo(val name: String, val email: String?, val channelH
 private class CatalogHttpException(val status: Int) : IOException("YouTube Music returned HTTP $status")
 
 class InnerTubeClient(context: Context) {
+    private val appContext = context.applicationContext
     private val prefs = context.getSharedPreferences("youtube_public_context", Context.MODE_PRIVATE)
     private val session = YouTubeSession(context)
     internal val sessionRevision: Long get() = session.revision
@@ -542,6 +544,7 @@ class InnerTubeClient(context: Context) {
             val doc = playerDocument(videoId)
             if (!session.enabled || session.revision != revision)
                 throw RemoteAudioUnavailable("Account changed. Retry playback.")
+            recordQuality(videoId,doc)
             return authorizedAccountStream(doc,downloadQuality ?: `in`.nishantapps.vesper.data.downloads.DownloadQuality.HIGH)
         }
         var lastFailure: RemoteAudioUnavailable? = null
@@ -564,10 +567,21 @@ class InnerTubeClient(context: Context) {
             val stream = nativeAudioStreamFromPlayer(
                 doc, spec, allowMuxed = downloadQuality==null && spec == NativePlayerSpecs.IOS_PRODUCER, cpn = cpn, downloadQuality=downloadQuality
             )
-            if (stream != null) return stream
+            if (stream != null) {
+                recordQuality(videoId,doc)
+                return stream
+            }
             lastFailure = RemoteAudioUnavailable(AudioFailure.MISSING_URL.explanation)
         }
         throw lastFailure ?: RemoteAudioUnavailable("Native playback is unavailable for this track.")
+    }
+
+    /** Remember the real audio ladder for quality badges. Never stores signed URLs. */
+    private fun recordQuality(videoId:String,response:JSONObject) {
+        runCatching {
+            QualityCatalog.init(appContext)
+            QualityCatalog.record("yt:"+videoId,availableAudioFormats(response))
+        }
     }
 
     suspend fun details(record: Record): Record = withContext(Dispatchers.IO) {

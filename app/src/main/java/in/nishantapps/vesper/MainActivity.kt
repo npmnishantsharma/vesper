@@ -144,6 +144,17 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
     val audio=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){ it?.let { uri->m.importAudio(uri) } }
     val offlineAudio=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){ it?.let { uri->m.importAudio(uri,downloaded=true) } }
     val playlistImport=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(m::importPlaylistFile) }
+    // Download progress is useful only if notifications are allowed; ask once, when useful.
+    val notificationPermission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    val context=androidx.compose.ui.platform.LocalContext.current
+    val hasDownloads=m.hasActiveDownloads
+    if(hasDownloads && android.os.Build.VERSION.SDK_INT>=33) {
+        LaunchedEffect(Unit) {
+            val granted=context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+            if(!granted)notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
     var exportId by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     val exportJson=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         exportId?.let { id -> if(uri!=null)m.exportPlaylistFile(id,uri) }
@@ -431,6 +442,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                                 Screen.LIBRARY -> LibraryScreen(m,libraryScroll,{sheet="Add to library"},chromeClearance,topClearance,
                                     onLayout={target->libraryLayoutTarget=target;sheet="Library layout"},
                                     importDownload={offlineAudio.launch(arrayOf("audio/*"))},downloadAudio={m.clearDownloadError();sheet="Download audio"},
+                                    manageDownloads={sheet="Downloads"},
                                     clearHistory={sheet="Clear listening history"},
                                     refreshPlaylists={sheet="Sync playlists"},openMixes={sheet="Made for you"})
                                 Screen.BROWSE -> BrowseScreen(m,browseScroll,chromeClearance,topClearance)
@@ -462,7 +474,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                                     account={sheet="YouTube Music account"},
                                     customize={m.navigate(Screen.HOME);homeEditing=true},
                                     playback={sheet="Playback settings"},resetHome={confirmHomeReset=true},
-                                    background={sheet="Background"},openInsights={sheet="Insights"},playerAppearance={sheet="Player layout"},miniAppearance={sheet="Mini-player style"},lyricsAppearance={sheet="Lyrics appearance"},replayTour={tour.replay();m.navigate(Screen.HOME)},checkUpdates={sheet="Software update"},playerSettings={sheet="Player settings"})
+                                    background={sheet="Background"},openInsights={sheet="Insights"},playerAppearance={sheet="Player layout"},miniAppearance={sheet="Mini-player style"},lyricsAppearance={sheet="Lyrics appearance"},replayTour={tour.replay();m.navigate(Screen.HOME)},checkUpdates={sheet="Software update"},playerSettings={sheet="Player settings"},downloads={sheet="Downloads"})
                             }
                         }
                     }
@@ -585,6 +597,9 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                     })
                 }
                 "sheet:Download audio" -> if(FeatureFlags.DOWNLOADS)DownloadAudioContent(m) {sheet=null}
+                "sheet:Downloads" -> if(FeatureFlags.DOWNLOADS)DownloadsManagerContent(m,
+                    onDownloadAudio={m.clearDownloadError();sheet="Download audio"},
+                    onImport={sheet=null;offlineAudio.launch(arrayOf("audio/*"))},onClose={sheet=null})
                 "sheet:Add to playlist" -> playlistSong?.let { target ->
                     Box(Modifier.fillMaxWidth()) {
                         AddToPlaylistContent(m,target,onNew={sheet="New playlist"},onDone={sheet=null})

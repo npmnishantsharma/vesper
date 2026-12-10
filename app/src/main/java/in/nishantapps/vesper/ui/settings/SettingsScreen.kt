@@ -3,6 +3,7 @@ package `in`.nishantapps.vesper.ui.settings
 import `in`.nishantapps.vesper.BuildConfig
 import `in`.nishantapps.vesper.core.model.*
 import `in`.nishantapps.vesper.core.state.*
+import `in`.nishantapps.vesper.data.downloads.formatBytes
 import `in`.nishantapps.vesper.ui.components.*
 import `in`.nishantapps.vesper.ui.player.PlayerGesture
 
@@ -23,7 +24,7 @@ import androidx.compose.ui.unit.sp
 @Composable
 internal fun SettingsScreen(
     m:RoomModel, scroll:ScrollState, topClearance:Dp,bottomClearance:Dp,
-    account:()->Unit,customize:()->Unit,playback:()->Unit,resetHome:()->Unit,background:()->Unit,openInsights:()->Unit,playerAppearance:()->Unit,miniAppearance:()->Unit,lyricsAppearance:()->Unit,replayTour:()->Unit,checkUpdates:()->Unit,playerSettings:()->Unit
+    account:()->Unit,customize:()->Unit,playback:()->Unit,resetHome:()->Unit,background:()->Unit,openInsights:()->Unit,playerAppearance:()->Unit,miniAppearance:()->Unit,lyricsAppearance:()->Unit,replayTour:()->Unit,checkUpdates:()->Unit,playerSettings:()->Unit,downloads:()->Unit
 ) {
     val options=m.homePreferences
     Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal=20.dp)
@@ -103,6 +104,25 @@ internal fun SettingsScreen(
             SettingsLink("Player settings","Player appearance and additional controls",playerSettings)
             SettingsDivider()
             SettingsLink("Playback settings","Quality, equalizer, stereo balance and playback controls",playback)
+        }
+        SettingsGroup("Downloads") {
+            SettingsLink("Manage downloads",
+                m.downloadedRecords.size.toString()+" saved · "+formatBytes(m.downloadStorage.total),downloads)
+            SettingsDivider()
+            Row(Modifier.fillMaxWidth().padding(horizontal=15.dp,vertical=12.dp),
+                verticalAlignment=Alignment.CenterVertically) {
+                Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                    Text("Download quality",color=Ink,fontSize=16.sp,fontWeight=FontWeight.Medium)
+                    Text(m.downloadQuality.detail,color=Muted,fontSize=12.sp)
+                }
+                Text(m.downloadQuality.label,color=Accent,fontSize=13.sp)
+            }
+            SettingsDivider()
+            SettingsToggle("Download liked songs","Keep a copy of every song you like",m.autoDownloadLiked,m::setAutoDownloadLiked)
+            SettingsDivider()
+            SettingsToggle("Smart downloads","Save the songs you replay most",m.smartDownloadsEnabled,m::setSmartDownloadsEnabled)
+            SettingsDivider()
+            SettingsToggle("Wi-Fi only","Avoid mobile data for downloads",m.downloadWifiOnly,m::setDownloadWifiOnly)
         }
         SettingsGroup("Listening insights") {
             SettingsLink("Vesper Insights","Listening time, top songs, artists and albums",openInsights)

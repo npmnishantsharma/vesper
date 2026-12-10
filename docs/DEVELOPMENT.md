@@ -31,6 +31,7 @@ Production Kotlin sources live under
 | `data/artwork` | Artwork fetch and cache |
 | `data/catalog` | Remote catalog client and cache |
 | `data/home` | Home snapshots and viewport persistence |
+| `data/downloads` | Download queue, worker service, files, quality catalog, integrity and lyrics extras |
 | `playback` | Media3 service, transport and playback persistence |
 | `playback/history`, `playback/lyrics` | Listening history and synchronized lyrics |
 | `ui/home`, `ui/search`, `ui/library` | Main collection screens |
@@ -42,6 +43,38 @@ Production Kotlin sources live under
 The root package contains `MainActivity.kt` and `VesperApplication.kt`.
 Kotlin escapes the keyword `in` with backticks in package declarations and imports;
 the Android package itself is still exactly `in.nishantapps.vesper`.
+
+## Downloads
+
+The download subsystem is deliberately split so every rule can be tested without
+Android:
+
+| File | Responsibility |
+| --- | --- |
+| `DownloadQuality.kt` | Quality tiers, available-bitrate profiles and the format picker |
+| `DownloadModels.kt` | Task/progress models, persisted queue codec, resume plans, integrity verdicts, smart-download ranking, storage math |
+| `DownloadFiles.kt` | On-disk layout, saved-file validation, SHA-256, storage measurement |
+| `AudioDownloads.kt` | HTTP transfer with redirects, byte-exact resume, tag extraction, cover download, full verification |
+| `DownloadLyrics.kt` | Saves timed lyrics with the same keys the player reads |
+| `QualityCatalog.kt` | Bounded cache of the real audio formats seen per track |
+| `DownloadQueue.kt` | Persisted queue mutations, dedupe, pause/resume/cancel/retry, library registration |
+| `DownloadService.kt` | Foreground worker, notification progress, Wi-Fi gate, completion summary |
+
+Rules worth keeping:
+
+- The queue file is written before a mutation becomes visible; a process death
+  never loses queued, paused or failed work.
+- The partial file is named after the task (`local-<task id>.part`) and is kept on
+  pause and on transport failures. `resumePlan` and `resumeDecision` make the
+  restart byte-exact, and `If-Range` restarts instead of appending a stale file.
+- A finished copy records its byte count and SHA-256 in `<id>.meta.json`. A cheap
+  size audit runs on launch; `Verify` re-hashes the file and decodes it.
+- Catalog downloads store the account scope that authorized them. A changed
+  account fails the task with a clear message; retry re-authorizes explicitly.
+- Downloads also save artwork and timed lyrics. Lyrics use
+  `LyricLineKey(playbackScope, trackId, seconds)` so offline playback finds them.
+- Quality badges never invent numbers: verified bitrates come from the formats
+  the provider returned, and only unresolved catalog tracks show the tier ladder.
 
 ## Local development error reporting
 

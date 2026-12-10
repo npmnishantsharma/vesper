@@ -1,93 +1,130 @@
 package `in`.nishantapps.vesper.data.downloads
 
 import android.content.Context
-import android.net.Uri
-import android.media.MediaMetadataRetriever
 import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import android.net.Uri
 import `in`.nishantapps.vesper.data.artwork.openCoverStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.io.File
+import java.io.FileOutputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URI
-import java.util.UUID
 
-internal const val MAX_AUDIO_BYTES=250L*1024*1024
+internal fun writeIntegrity(file:File,value:DownloadIntegrity):Boolean=runCatching {
+    val atomic=android.util.AtomicFile(file)
+    val out=atomic.startWrite()
+    try { out.write(DownloadIntegrityCodec.encode(value).toByteArray());atomic.finishWrite(out) }
+    catch(error:Exception) { atomic.failWrite(out);throw error }
+    true
+}.getOrDefault(false)
 
-internal data class DownloadProgress(val title:String,val bytes:Long=0,val total:Long?=null,val sourceKey:String?=null) {
-    val fraction:Float? get()=total?.takeIf{it>0}?.let{(bytes.toDouble()/it).coerceIn(0.0,1.0).toFloat()}
-}
+internal data class SavedAudio(
+    val id:String, val file:File, val title:String, val artist:String, val seconds:Int, val cover:File?,
+    val bytes:Long=0L, val sha256:String="", val bitrateKbps:Int=0, val mimeType:String?=null
+)
 
-internal fun directAudioUri(raw:String):URI?=runCatching {
-    val uri=URI(raw.trim())
-    uri.takeIf{it.scheme.equals("https",true) && !it.host.isNullOrBlank() &&
-        it.userInfo==null && it.fragment==null && it.port in listOf(-1,443) &&
-        !it.path.orEmpty().endsWith(".m3u8",true) && !it.path.orEmpty().endsWith(".mpd",true)}
-}.getOrNull()
+/** A resolved audio source: a direct file, an authorized catalog stream or a device file. */
+internal data class DownloadSource(
+    val url:String,
+    val headers:Map<String,String> = emptyMap(),
+    val title:String?=null,
+    val artist:String?=null,
+    val mimeType:String?=null,
+    val bitrateKbps:Int=0
+)
 
-internal fun isAudioResponse(mime:String?):Boolean {
-    val type=mime?.substringBefore(';')?.trim()?.lowercase().orEmpty()
-    return type.startsWith("audio/") && type !in setOf("audio/mpegurl","audio/x-mpegurl") ||
-        type in setOf("application/octet-stream","binary/octet-stream")
-}
-
-internal data class SavedAudio(val id:String,val file:File,val title:String,val artist:String,val seconds:Int,val cover:File?)
+internal data class SavedTransfer(val saved:SavedAudio,val integrity:DownloadIntegrity,val resumedFrom:Long=0L)
 
 internal class AudioDownloads(private val context:Context) {
-    private val directory=File(context.noBackupFilesDir,"downloads")
+    val directory=File(context.noBackupFilesDir,"downloads")
+    val layout=DownloadLayout(directory)
 
     /**
-     * Saves a direct HTTPS audio file. [headers] carries stream authorization for catalog
-     * downloads; [title] and [artist] override embedded tags when the stream carries none.
+     * Download (or resume) a direct HTTPS audio file. [resumeFrom] is the byte offset already
+     * present in the partial file; a matching [validator] makes the server reject a stale resume
+     * and the transfer restarts from zero instead of appending garbage.
      */
-    suspend fun download(raw:String,headers:Map<String,String> = emptyMap(),title:String?=null,artist:String?=null,
-                         progress:(Long,Long?)->Unit):SavedAudio {
-        var uri=directAudioUri(raw) ?: error("Enter a direct HTTPS audio-file URL.")
-        repeat(5) {
-            currentCoroutineContext().ensureActive()
-            val connection=uri.toURL().openConnection() as HttpURLConnection
-            try {
-                connection.instanceFollowRedirects=false
-                connection.connectTimeout=10000;connection.readTimeout=10000
-                connection.setRequestProperty("Accept","audio/*, application/octet-stream")
-                headers.forEach { (name,value)->if(name.isNotBlank() && value.isNotBlank())connection.setRequestProperty(name,value) }
-                val code=connection.responseCode
-                if(code in 300..399) {
-                    val location=connection.getHeaderField("Location") ?: error("Invalid download redirect.")
-                    uri=directAudioUri(uri.resolve(location).toString()) ?: error("Invalid download redirect.")
-                } else {
-                    if(code!=200)error("Download failed (HTTP $code).")
-                    if(!isAudioResponse(connection.contentType))error("This link does not return an audio file.")
-                    val total=connection.contentLengthLong.takeIf{it>=0}
-                    return connection.inputStream.use { input ->
-                        save(input,total,uri.path.substringAfterLast('/').substringBeforeLast('.').ifBlank{"Downloaded audio"},progress,title,artist)
+    suspend fun fetch(source:DownloadSource,audioId:String,resumeFrom:Long=0L,validator:String?=null,
+        progress:(Long,Long?)->Unit,onValidator:(String?,Long?)->Unit={_,_->}):SavedTransfer {
+        require(validSavedAudioId(audioId)){"Invalid download id."}
+        var uri=directAudioUri(source.url) ?: error("Enter a direct HTTPS audio-file URL.")
+        check(layout.ensureDirectory()){"Couldn't create download folder."}
+        val temporary=layout.part(audioId)
+        val plan=resumePlan(resumeFrom,null,validator)
+        if(!plan.resuming)temporary.delete()
+        try {
+            repeat(5) {
+                currentCoroutineContext().ensureActive()
+                val connection=uri.toURL().openConnection() as HttpURLConnection
+                try {
+                    connection.instanceFollowRedirects=false
+                    connection.connectTimeout=15000;connection.readTimeout=20000
+                    connection.setRequestProperty("Accept","audio/*, application/octet-stream")
+                    source.headers.forEach { (name,value)->if(name.isNotBlank() && value.isNotBlank())connection.setRequestProperty(name,value) }
+                    plan.range?.let{connection.setRequestProperty("Range",it)}
+                    plan.ifRange?.let{connection.setRequestProperty("If-Range",it)}
+                    val code=connection.responseCode
+                    if(code in 300..399) {
+                        val location=connection.getHeaderField("Location") ?: error("Invalid download redirect.")
+                        uri=directAudioUri(uri.resolve(location).toString()) ?: error("Invalid download redirect.")
+                        return@repeat
                     }
-                }
-            } finally {connection.disconnect()}
+                    val contentLength=connection.contentLengthLong.takeIf{it>0}
+                    val contentRange=connection.getHeaderField("Content-Range")
+                    val decision=resumeDecision(plan.offset,code,parseContentRangeStart(contentRange),contentLength)
+                    if(decision==ResumeDecision.FAIL)error("Download failed (HTTP $code).")
+                    if(!isAudioResponse(connection.contentType) && source.mimeType.isNullOrBlank())
+                        error("This link does not return an audio file.")
+                    val total=when {
+                        decision==ResumeDecision.APPEND && plan.resuming && contentRange!=null ->
+                            contentRange.substringAfterLast('/',"").trim().toLongOrNull()?.takeIf{it>0}
+                        else -> contentLength
+                    }
+                    if(total!=null && total>MAX_AUDIO_BYTES)error("Audio exceeds the 250 MB limit.")
+                    val append=decision==ResumeDecision.APPEND && plan.resuming && plan.offset>0
+                    val validatorValue=connection.getHeaderField("ETag").takeIf{it.isNotBlank()}
+                        ?: connection.getHeaderField("Last-Modified").takeIf{it.isNotBlank()}
+                    onValidator(validatorValue?.take(200),total)
+                    if(!append)temporary.delete()
+                    val startingAt=if(append)plan.offset else 0L
+                    val fallback=uri.path.substringAfterLast('/').substringBeforeLast('.').ifBlank{"Downloaded audio"}
+                    return connection.inputStream.use { input ->
+                        save(input,audioId,total,startingAt,fallback,source,progress)
+                    }
+                } finally {connection.disconnect()}
+            }
+        } catch(error:CancellationException) {
+            // Keep the partial file: pausing must resume from this exact byte.
+            throw error
         }
         error("Too many download redirects.")
     }
 
-    suspend fun copy(uri:Uri,title:String,progress:(Long,Long?)->Unit):SavedAudio {
+    /** Keep a user-selected device file as a private offline copy. */
+    suspend fun copy(uri:Uri,title:String,audioId:String,progress:(Long,Long?)->Unit):SavedTransfer {
         require(uri.scheme=="content" || uri.scheme=="file")
+        require(validSavedAudioId(audioId)){"Invalid download id."}
         val total=runCatching{context.contentResolver.openAssetFileDescriptor(uri,"r")?.use{it.length.takeIf{n->n>=0}}}.getOrNull()
-        return context.contentResolver.openInputStream(uri)?.use{save(it,total,title,progress)}
-            ?: error("Could not open audio file.")
+        check(layout.ensureDirectory()){"Couldn't create download folder."}
+        return context.contentResolver.openInputStream(uri)?.use { input ->
+            save(input,audioId,total,0L,title,DownloadSource(uri.toString(),title=title),progress)
+        } ?: error("Could not open audio file.")
     }
 
     /**
-     * Keep a permanent offline copy of the catalog/local artwork if the audio
-     * does not contain its own cover. Reuse the existing validated image loader.
-     * Artwork failures must not discard an otherwise successful audio download.
+     * Keep a permanent offline copy of the catalog/local artwork if the audio does not contain
+     * its own cover. Artwork failures must not discard an otherwise successful download.
      */
     suspend fun withOfflineCover(saved:SavedAudio,artUri:String?):SavedAudio {
         if(saved.cover!=null || artUri.isNullOrBlank())return saved
         val uri=Uri.parse(artUri)
         if(uri.scheme !in setOf("https","file","content"))return saved
-        val cover=File(directory,"${saved.id}.jpg")
-        val temp=File(directory,"${saved.id}.cover.part")
+        val cover=layout.cover(saved.id)
+        val temp=layout.coverPart(saved.id)
         var complete=false
         try {
             val stream=openCoverStream(context,uri) ?: return saved
@@ -101,7 +138,7 @@ internal class AudioDownloads(private val context:Context) {
                         if(count<0)break
                         if(count==0)continue
                         size+=count
-                        if(size>8L*1024*1024)return saved
+                        if(size>MAX_COVER_BYTES)return saved
                         output.write(buffer,0,count)
                     }
                 }
@@ -123,33 +160,67 @@ internal class AudioDownloads(private val context:Context) {
         }
     }
 
-    /** Removes a saved copy and its extracted or downloaded cover. */
+    /** Full integrity check: size, SHA-256 and a decodable audio stream. */
+    fun verify(id:String):IntegrityVerdict {
+        if(!validSavedAudioId(id))return IntegrityVerdict.MISSING
+        val audio=savedAudioFile(directory,id) ?: return IntegrityVerdict.MISSING
+        val meta=readIntegrity(layout.meta(id))
+        val sizeVerdict=integrityVerdict(meta,audio.length())
+        if(!sizeVerdict.healthy)return sizeVerdict
+        val digest=sha256(audio)
+        if(digest.isBlank())return IntegrityVerdict.UNREADABLE
+        val verdict=integrityVerdict(meta,audio.length(),digest)
+        if(verdict!=IntegrityVerdict.VERIFIED)return verdict
+        return runCatching {
+            val retriever=MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(audio.absolutePath)
+                val hasAudio=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)=="yes"
+                val duration=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                if(hasAudio && duration>0)IntegrityVerdict.VERIFIED else IntegrityVerdict.UNREADABLE
+            } finally { retriever.release() }
+        }.getOrDefault(IntegrityVerdict.UNREADABLE)
+    }
+
+    /** Cheap startup audit: flags missing or truncated files without re-reading every byte. */
+    fun audit(ids:Set<String>):Map<String,IntegrityVerdict> =
+        ids.mapNotNull { id ->
+            val verdict=runCatching {
+                val audio=savedAudioFile(directory,id) ?: return@runCatching IntegrityVerdict.MISSING
+                integrityVerdict(readIntegrity(layout.meta(id)),audio.length())
+            }.getOrDefault(IntegrityVerdict.MISSING)
+            if(verdict==IntegrityVerdict.VERIFIED) null else id to verdict
+        }.toMap()
+
+    fun storage(lyricsDirectory:File?=null)=measureStorage(directory,lyricsDirectory)
+
+    /** Removes a saved copy and its extracted or downloaded cover, meta and partial file. */
     fun delete(id:String):Boolean {
         if(!validSavedAudioId(id))return false
-        val audio=File(directory,"$id.audio").delete()
-        val partial=File(directory,"$id.part").delete()
-        File(directory,"$id.jpg").delete()
-        File(directory,"$id.cover.part").delete()
+        val audio=layout.audio(id).delete()
+        val partial=layout.part(id).delete()
+        layout.cover(id).delete()
+        layout.coverPart(id).delete()
+        layout.meta(id).delete()
         return audio || partial
     }
 
-    private suspend fun save(input:InputStream,total:Long?,fallbackTitle:String,progress:(Long,Long?)->Unit,
-                             forcedTitle:String?=null,forcedArtist:String?=null):SavedAudio {
+    fun partialBytes(id:String)=layout.partialBytes(id)
+
+    private suspend fun save(input:InputStream,id:String,total:Long?,startingAt:Long,
+        fallbackTitle:String,source:DownloadSource,progress:(Long,Long?)->Unit):SavedTransfer {
+        layout.ensureDirectory()
         if(total!=null && total>MAX_AUDIO_BYTES)error("Audio exceeds the 250 MB limit.")
-        check(directory.exists() || directory.mkdirs()){"Couldn't create download folder."}
-        // Remove abandoned partial transfers from a prior terminated process.
-        directory.listFiles()?.filter { it.name.endsWith(".part") && it.lastModified()<System.currentTimeMillis()-24*60*60*1000L }
-            ?.forEach { it.delete() }
-        val id="local-"+UUID.randomUUID()
-        val temporary=File(directory,"$id.part")
-        val audio=File(directory,"$id.audio")
-        val cover=File(directory,"$id.jpg")
+        val temporary=layout.part(id)
+        val audio=layout.audio(id)
+        val cover=layout.cover(id)
         var completed=false
+        var keepPartial=false
         try {
-            var count=0L
+            var count=startingAt
             var lastUpdate=0L
-            progress(0,total)
-            temporary.outputStream().buffered().use { output ->
+            progress(count,total)
+            FileOutputStream(temporary,startingAt>0L).buffered().use { output ->
                 val buffer=ByteArray(64*1024)
                 while(true) {
                     currentCoroutineContext().ensureActive()
@@ -160,48 +231,74 @@ internal class AudioDownloads(private val context:Context) {
                     if(count>MAX_AUDIO_BYTES)error("Audio exceeds the 250 MB limit.")
                     output.write(buffer,0,n)
                     val now=android.os.SystemClock.elapsedRealtime()
-                    if(now-lastUpdate>=150){progress(count,total);lastUpdate=now}
+                    if(now-lastUpdate>=150) {
+                        progress(count,total)
+                        lastUpdate=now
+                    }
                 }
             }
-            if(count==0L || total!=null && count!=total)error("Incomplete audio file.")
+            val written=temporary.length()
+            if(written==0L || total!=null && written!=total)error("Incomplete audio file.")
             currentCoroutineContext().ensureActive()
+            // Integrity is computed over the finished file, so it also covers a resumed transfer.
+            val digest=sha256(temporary)
+            if(digest.isBlank() || (total!=null && written!=total))error("Couldn't verify the audio file.")
             val retriever=MediaMetadataRetriever()
             val result=try {
                 retriever.setDataSource(temporary.absolutePath)
                 if(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)!="yes" ||
-                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO)=="yes")error("The file is not supported standalone audio.")
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO)=="yes")
+                    error("The file is not supported standalone audio.")
                 val duration=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
                 if(duration<=0)error("Couldn't read audio duration.")
-                val title=forcedTitle?.takeIf{it.isNotBlank()}
+                val title=source.title?.takeIf{it.isNotBlank()}
                     ?: retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.takeIf{it.isNotBlank()}
                     ?: fallbackTitle
-                val artist=forcedArtist?.takeIf{it.isNotBlank()}
+                val artist=source.artist?.takeIf{it.isNotBlank()}
                     ?: retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.takeIf{it.isNotBlank()}
                     ?: "Offline audio"
-                val picture=retriever.embeddedPicture?.takeIf{it.size<=4*1024*1024}
+                val bitrate=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toLongOrNull()
+                    ?.div(1000L)?.toInt()?.takeIf{it>0} ?: source.bitrateKbps
+                val mime=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE)?.takeIf{it.isNotBlank()}
+                    ?: source.mimeType
+                val picture=retriever.embeddedPicture?.takeIf{it.size<=MAX_COVER_BYTES}
                 if(picture!=null)cover.writeBytes(picture)
-                SavedAudio(id,audio,title.take(160),artist.take(160),(duration/1000L).coerceIn(1,Int.MAX_VALUE.toLong()).toInt(),
-                    cover.takeIf{it.exists()})
+                SavedAudio(id,audio,title.take(160),artist.take(160),
+                    (duration/1000L).coerceIn(1,Int.MAX_VALUE.toLong()).toInt(),cover.takeIf{it.exists()},
+                    written,digest,bitrate,mime)
             } finally { retriever.release() }
             currentCoroutineContext().ensureActive()
-            check(temporary.renameTo(audio)){"Couldn't save audio."}
+            if(!temporary.renameTo(audio)) {
+                // A finished transfer is worth keeping: the next attempt can still rename it.
+                keepPartial=true
+                error("Couldn't save audio.")
+            }
+            val integrity=DownloadIntegrity(id,digest,written,result.seconds,result.bitrateKbps,
+                result.mimeType,DownloadQuality.nearest(result.bitrateKbps),System.currentTimeMillis())
+            writeIntegrity(layout.meta(id),integrity)
             progress(count,total ?: count)
             completed=true
-            return result
+            return SavedTransfer(result,integrity,startingAt)
+        } catch(cancel:CancellationException) {
+            // A pause or a dropped connection leaves a valid resume point.
+            keepPartial=true
+            throw cancel
+        } catch(io:java.io.IOException) {
+            keepPartial=true
+            throw io
         } finally {
-            temporary.delete()
-            if(!completed){audio.delete();cover.delete()}
+            if(!completed && !keepPartial) {
+                temporary.delete()
+                audio.delete();cover.delete();layout.meta(id).delete()
+            }
         }
     }
 }
 
-internal fun validSavedAudioId(id:String)=id.matches(Regex("local-[a-fA-F0-9-]{36}"))
-
-/** Resolve only app-owned, registered copies, never arbitrary paths from catalog metadata. */
-internal fun savedAudioFile(directory:File,id:String?):File? {
-    if(id==null || !validSavedAudioId(id))return null
-    val file=File(directory,"$id.audio")
-    return runCatching{file.takeIf{it.isFile && it.length()>0 && it.canonicalFile.parentFile==directory.canonicalFile}}.getOrNull()
+/** Resolve a catalog song's saved copy by the video id used in its media item. */
+internal fun downloadedAudioFile(context:Context,videoId:String?):File? {
+    if(videoId==null || !videoId.matches(REMOTE_TRACK_ID))return null
+    return offlineFile(context,"yt-song-$videoId")
 }
 
 internal fun offlineFile(context:Context,sourceKey:String):File? {
@@ -209,4 +306,17 @@ internal fun offlineFile(context:Context,sourceKey:String):File? {
     val id=runCatching{org.json.JSONObject(prefs.getString("downloaded_sources","{}")!!).optString(sourceKey)}.getOrNull()
     if(id !in prefs.getStringSet("downloaded_audio",emptySet()).orEmpty())return null
     return savedAudioFile(File(context.noBackupFilesDir,"downloads"),id)
+}
+
+internal fun lyricsDirectory(context:Context)=File(context.noBackupFilesDir,"offline_lyrics")
+
+/**
+ * Offline-first playback: returns a saved copy only when its size still matches the recorded
+ * integrity metadata, so a truncated file falls back to streaming instead of failing.
+ */
+internal fun healthyOfflineFile(context:Context,sourceKey:String):File? {
+    val file=offlineFile(context,sourceKey) ?: return null
+    val id=file.name.removeSuffix(".audio")
+    if(!validSavedAudioId(id))return null
+    return file.takeIf{fileHealthy(DownloadLayout(file.parentFile),id)}
 }

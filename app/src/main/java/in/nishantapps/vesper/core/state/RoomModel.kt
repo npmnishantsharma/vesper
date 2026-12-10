@@ -1621,13 +1621,52 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         it in downloadedIds && savedAudioFile(File(app.noBackupFilesDir,"downloads"),it)!=null
     }.keys); private set
     internal val downloadedRecords get()=localRecords.filter { it.id in downloadedIds }
+
+    // ---- Download state ----------------------------------------------------
+    internal var downloadTasks by mutableStateOf<List<DownloadTask>>(emptyList()); private set
+    internal var downloadProgressById by mutableStateOf<Map<String,DownloadProgress>>(emptyMap()); private set
+    internal var downloadStorage by mutableStateOf(DownloadStorage.EMPTY); private set
+    internal var damagedDownloads by mutableStateOf<Set<String>>(emptySet()); private set
     internal var downloadProgress by mutableStateOf<DownloadProgress?>(null); private set
     internal var downloadError by mutableStateOf<String?>(null); private set
     internal var pendingDownloads by mutableStateOf<List<Record>>(emptyList());private set
     internal var failedDownloads by mutableStateOf<List<Record>>(emptyList());private set
+
+    internal val downloadActiveCount get()=downloadTasks.count{it.id==downloadProgress?.taskId}
+    internal val downloadQueuedCount get()=downloadTasks.count{it.error==null && it.id!=downloadProgress?.taskId && !it.paused && !it.wifiHold}
+    internal val downloadPausedCount get()=downloadTasks.count{it.error==null && (it.paused || it.wifiHold)}
+    internal val downloadFailedCount get()=downloadTasks.count{it.error!=null}
+    internal var downloadsPausedAll by mutableStateOf(DownloadQueue.pausedAll.value); private set
+    internal val hasActiveDownloads get()=downloadTasks.any{it.error==null}
+    internal val downloadStorageBytes get()=downloadStorage.audioBytes+downloadStorage.coverBytes+downloadStorage.lyricBytes
+
     internal var downloadQuality by mutableStateOf(runCatching{DownloadQuality.valueOf(prefs.getString("download_quality","HIGH")!!)}.getOrDefault(DownloadQuality.HIGH));private set
+    internal var downloadWifiOnly by mutableStateOf(prefs.getBoolean("download_wifi_only",true)); private set
+    internal var autoDownloadLiked by mutableStateOf(prefs.getBoolean("download_auto_liked",false)); private set
+    internal var smartDownloadsEnabled by mutableStateOf(prefs.getBoolean("download_smart",false)); private set
+    internal var smartDownloadLimit by mutableIntStateOf(prefs.getInt("download_smart_limit",10)); private set
+
     internal fun setDownloadQuality(q:DownloadQuality){downloadQuality=q;prefs.edit().putString("download_quality",q.name).apply()}
-    internal val downloadStorageBytes get()=downloadedIds.sumOf{savedAudioFile(File(app.noBackupFilesDir,"downloads"),it)?.length() ?: 0L}
+    internal fun setDownloadWifiOnly(value:Boolean) {
+        downloadWifiOnly=value
+        prefs.edit().putBoolean("download_wifi_only",value).apply()
+        if(!value)DownloadQueue.releaseWifiHold(app)
+    }
+    internal fun setAutoDownloadLiked(value:Boolean) {
+        autoDownloadLiked=value
+        prefs.edit().putBoolean("download_auto_liked",value).apply()
+        if(value)queueLikedSongs()
+    }
+    internal fun setSmartDownloadsEnabled(value:Boolean) {
+        smartDownloadsEnabled=value
+        prefs.edit().putBoolean("download_smart",value).apply()
+        if(value)runSmartDownloads()
+    }
+    internal fun setSmartDownloadLimit(value:Int) {
+        smartDownloadLimit=value.coerceIn(3,50)
+        prefs.edit().putInt("download_smart_limit",smartDownloadLimit).apply()
+    }
+
     private val downloadListener=android.content.SharedPreferences.OnSharedPreferenceChangeListener { _,key ->
         if(key=="downloaded_audio" || key=="downloaded_sources") {
             localRecords=readLocal()
@@ -1635,45 +1674,230 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
             val obj=JSONObject(prefs.getString("downloaded_sources","{}")!!)
             downloadSources=obj.keys().asSequence().associateWith{obj.getString(it)}
             downloadedSourceIds=downloadSources.filterValues{it in downloadedIds && savedAudioFile(File(app.noBackupFilesDir,"downloads"),it)!=null}.keys
+            DownloadQueue.refreshStorage(app)
         }
     }
     private fun observeDownloads() {
+        QualityCatalog.init(app)
         DownloadQueue.init(app)
         prefs.registerOnSharedPreferenceChangeListener(downloadListener)
         viewModelScope.launch { DownloadQueue.tasks.collect { tasks ->
-            pendingDownloads=tasks.filter{it.error==null && it.id!=DownloadQueue.progress.value?.sourceKey}.map{it.record()}
+            downloadTasks=tasks
+            pendingDownloads=tasks.filter{it.error==null}.map{it.record()}
             failedDownloads=tasks.filter{it.error!=null}.map{it.record()}
         } }
         viewModelScope.launch { DownloadQueue.progress.collect { p ->
             val tasks=DownloadQueue.tasks.value
-            val active=tasks.firstOrNull{it.id==p?.sourceKey}
-            downloadProgress=p?.copy(sourceKey=active?.source ?: active?.id)
-            pendingDownloads=tasks.filter{it.error==null && it.id!=p?.sourceKey}.map{it.record()}
+            val active=tasks.firstOrNull{it.id==p?.taskId}
+            downloadProgress=p?.copy(sourceKey=active?.source ?: active?.id ?: p?.sourceKey)
         } }
+        viewModelScope.launch { DownloadQueue.progressById.collect{downloadProgressById=it} }
+        viewModelScope.launch { DownloadQueue.storage.collect{downloadStorage=it} }
+        viewModelScope.launch { DownloadQueue.pausedAll.collect{downloadsPausedAll=it} }
         viewModelScope.launch { DownloadQueue.error.collect{downloadError=it} }
+        viewModelScope.launch { DownloadQueue.notice.collect{notice->if(notice!=null){message=notice;DownloadQueue.notice.value=null}} }
+        viewModelScope.launch {
+            val verdicts=withContext(Dispatchers.IO){AudioDownloads(app).audit(downloadedIds)}
+            damagedDownloads=verdicts.keys
+        }
+        DownloadQueue.refreshStorage(app)
         DownloadQueue.start(app)
     }
-    internal fun cancelQueuedDownload(id:String){DownloadQueue.tasks.value.firstOrNull{it.source==id || it.id==id}?.let{DownloadQueue.cancel(app,it.id)}}
-    internal fun retryFailedDownload(id:String){DownloadQueue.tasks.value.firstOrNull{(it.source==id || it.id==id) && it.error!=null}?.let{DownloadQueue.retry(app,it.id)}}
-    internal fun downloadCollection(record:Record){record.tracks.distinctBy{it.id}.forEach{saveOfflineCopy(SongMenuTarget(record,it).song)}}
-    internal fun downloadAudio(url:String){
+
+    // ---- Queue control -----------------------------------------------------
+    private fun taskFor(id:String)=downloadTasks.firstOrNull{it.id==id || it.source==id}
+    internal fun pauseDownload(id:String){taskFor(id)?.let{DownloadQueue.pause(app,it.id)}}
+    internal fun resumeDownload(id:String){taskFor(id)?.let{DownloadQueue.resume(app,it.id)}}
+    internal fun cancelQueuedDownload(id:String){taskFor(id)?.let{DownloadQueue.cancel(app,it.id)}}
+    internal fun retryFailedDownload(id:String){downloadTasks.firstOrNull{(it.id==id || it.source==id) && it.error!=null}?.let{DownloadQueue.retry(app,it.id)}}
+    internal fun pauseAllDownloads(){DownloadQueue.pauseAll(app)}
+    internal fun resumeAllDownloads(){DownloadQueue.resumeAll(app)}
+    internal fun retryAllDownloads(){DownloadQueue.retryAll(app);message="Retrying failed downloads"}
+    internal fun clearFailedDownloads(){DownloadQueue.clearFailed(app);message="Failed downloads cleared"}
+    internal fun clearDownloadQueue(){DownloadQueue.clearQueue(app);message="Download queue cleared"}
+    internal fun moveDownloadToFront(id:String){taskFor(id)?.let{DownloadQueue.moveToFront(app,it.id)}}
+    internal fun cancelDownload(){downloadProgress?.taskId?.let{DownloadQueue.cancel(app,it)}}
+
+    // ---- Starting downloads ------------------------------------------------
+    internal fun downloadAudio(url:String) {
         if(directAudioUri(url)==null){downloadError="Enter a direct HTTPS audio-file URL.";return}
-        DownloadQueue.enqueue(app,DownloadTask(UUID.randomUUID().toString(),"Downloading audio","",url,null,null,downloadQuality,null))
+        DownloadQueue.enqueue(app,DownloadTask(UUID.randomUUID().toString(),"Downloading audio","",url,
+            null,null,downloadQuality,null,trigger=DownloadTrigger.LINK))
     }
-    internal fun saveOfflineCopy(song:Record){
+    internal fun saveOfflineCopy(song:Record,trigger:DownloadTrigger=DownloadTrigger.MANUAL,collection:String?=null) {
         if(!FeatureFlags.DOWNLOADS)return
         val t=song.tracks.singleOrNull() ?: return
         if(song.id in downloadedIds || song.id in downloadedSourceIds){message="Already in Downloads";return}
-        DownloadQueue.enqueue(app,DownloadTask(UUID.randomUUID().toString(),song.title,song.artist,
+        if(!t.isRemoteTrack && !t.uri.startsWith("content://") && !t.uri.startsWith("file://")) {
+            message="This song is already on your device.";return
+        }
+        val task=DownloadTask(UUID.randomUUID().toString(),song.title,song.artist,
             if(t.isRemoteTrack)t.id else t.uri,song.id,t.artUri ?: song.artUri,downloadQuality,
-            if(t.isRemoteTrack)playbackScope(app) else null))
+            if(t.isRemoteTrack)playbackScope(app) else null,trigger=trigger,collection=collection,
+            trackId=t.id,seconds=t.seconds)
+        message=if(DownloadQueue.enqueue(app,task))"Download queued" else "Already in the download queue"
     }
-    internal fun cancelDownload(){DownloadQueue.progress.value?.sourceKey?.let{DownloadQueue.cancel(app,it)}}
+    private fun queueLikedSongs() {
+        val tasks=linkedSetOf<String>()
+        liked.forEach { id ->
+            val record=records.firstOrNull{it.id==id} ?: return@forEach
+            val track=record.tracks.singleOrNull() ?: return@forEach
+            if(!track.isRemoteTrack)return@forEach
+            val video=track.id.removePrefix("yt-track-")
+            if(!video.matches(REMOTE_TRACK_ID))return@forEach
+            if("yt-song-$video" in downloadedSourceIds)return@forEach
+            tasks+=video
+        }
+        if(tasks.isEmpty())return
+        val scope=playbackScope(app)
+        // Keep an accidental toggle from flooding the queue.
+        val queued=tasks.take(100).map { video ->
+            val record=records.firstOrNull{r->r.tracks.any{it.id=="yt-track-$video"}}
+            val track=record?.tracks?.firstOrNull{it.id=="yt-track-$video"}
+            DownloadTask(UUID.randomUUID().toString(),track?.title ?: "Liked song",track?.artist ?: record?.artist.orEmpty(),
+                "yt-track-$video","yt-song-$video",track?.artUri ?: record?.artUri,downloadQuality,scope,
+                trigger=DownloadTrigger.LIKED,trackId="yt-track-$video",seconds=track?.seconds ?: 0)
+        }
+        val added=DownloadQueue.enqueueAll(app,queued)
+        if(added>0)message="Downloading "+added+" liked songs"
+    }
+    internal fun downloadCollection(record:Record) {
+        if(!FeatureFlags.DOWNLOADS)return
+        val remote=record.tracks.filter{it.isRemoteTrack}
+        if(remote.isEmpty()){message="These songs are already on your device.";return}
+        val trigger=if(record.isNativePlaylist || record.remoteKind==YouTubeKind.PLAYLIST)
+            DownloadTrigger.PLAYLIST else DownloadTrigger.ALBUM
+        val scope=playbackScope(app)
+        val tasks=record.tracks.distinctBy{it.id}.filter{it.isRemoteTrack}.mapNotNull { t ->
+            val video=t.id.removePrefix("yt-track-")
+            if(!video.matches(REMOTE_TRACK_ID))return@mapNotNull null
+            if("yt-song-$video" in downloadedSourceIds)return@mapNotNull null
+            DownloadTask(UUID.randomUUID().toString(),t.title,t.artist ?: record.artist,t.id,"yt-song-$video",
+                t.artUri ?: record.artUri,downloadQuality,scope,trigger=trigger,collection=record.id,
+                collectionTitle=record.title,trackId=t.id,seconds=t.seconds)
+        }
+        if(tasks.isEmpty()){message="Everything here is already downloaded.";return}
+        val added=DownloadQueue.enqueueAll(app,tasks)
+        message=when {
+            added<=0 -> "Download queue is full."
+            added==tasks.size -> "Downloading "+added+" songs"
+            else -> "Downloading "+added+" of "+tasks.size+" songs"
+        }
+    }
+
+    // ---- Smart downloads ---------------------------------------------------
+    private fun smartStats():List<PlayStat> {
+        val grouped=linkedMapOf<String,PlayStat>()
+        listeningHistory.forEach { entry ->
+            val track=entry.record.tracks.singleOrNull() ?: return@forEach
+            if(!track.isRemoteTrack)return@forEach
+            val video=track.id.removePrefix("yt-track-")
+            if(!video.matches(REMOTE_TRACK_ID))return@forEach
+            val playedAt=entry.playedAt ?: 0L
+            val previous=grouped[video]
+            grouped[video]=if(previous==null) PlayStat(video,track.title,track.artist ?: entry.record.artist,
+                track.seconds.coerceIn(0,86_400),1,playedAt)
+            else previous.copy(plays=previous.plays+1,lastPlayed=maxOf(previous.lastPlayed,playedAt))
+        }
+        return grouped.values.toList()
+    }
+    private fun savedVideoIds():Set<String> =downloadSources.keys.mapNotNull{key->
+        key.removePrefix("yt-song-").takeIf{key.startsWith("yt-song-") && it.matches(REMOTE_TRACK_ID)}
+    }.toSet()
+    internal fun smartDownloadCandidates():List<SmartDownloadPick> =
+        smartDownloadPicks(smartStats(),savedVideoIds(),smartDownloadLimit,System.currentTimeMillis())
+    internal fun runSmartDownloads() {
+        if(!FeatureFlags.DOWNLOADS)return
+        val picks=smartDownloadCandidates()
+        if(picks.isEmpty()){message="Not enough listening history yet.";return}
+        val scope=playbackScope(app)
+        val tasks=picks.map { pick ->
+            DownloadTask(UUID.randomUUID().toString(),pick.title,pick.artist,"yt-track-"+pick.videoId,
+                "yt-song-"+pick.videoId,null,downloadQuality,scope,trigger=DownloadTrigger.SMART,
+                trackId="yt-track-"+pick.videoId,seconds=pick.seconds)
+        }
+        val added=DownloadQueue.enqueueAll(app,tasks)
+        message=if(added>0)"Smart downloads: "+added+" songs queued" else "Smart downloads are already queued"
+    }
+
+    // ---- Quality -----------------------------------------------------------
+    private fun downloadsDirectory()=File(app.noBackupFilesDir,"downloads")
+    /** Only reports a saved copy when the file is still on disk. */
+    private fun savedCopyIdFor(track:Track):String? {
+        val id=when {
+            track.isRemoteTrack -> downloadSources["yt-song-"+track.id.removePrefix("yt-track-")]
+            track.id in downloadedIds -> track.id
+            else -> null
+        } ?: return null
+        return id.takeIf{savedAudioFile(downloadsDirectory(),it)!=null}
+    }
+    private fun qualityKeyFor(track:Track):String?=when {
+        track.isRemoteTrack && REMOTE_TRACK_ID.matches(track.id.removePrefix("yt-track-")) ->
+            "yt:"+track.id.removePrefix("yt-track-")
+        validSavedAudioId(track.id) -> "local:"+track.id
+        else -> null
+    }
+    /** Real available qualities when they were observed, otherwise the provider ladder. */
+    private val localQualityFailures=mutableSetOf<String>()
+    private val estimatedProfile by lazy{estimatedQualityProfile()}
+    internal fun qualityProfileFor(track:Track):TrackQualityProfile? {
+        savedCopyIdFor(track)?.let{id->QualityCatalog.profile("local:"+id)?.let{return it}}
+        QualityCatalog.init(app)
+        QualityCatalog.profile(qualityKeyFor(track))?.let{return it}
+        if(track.isRemoteTrack)return estimatedProfile
+        if(track.id in localQualityFailures)return null
+        return runCatching {
+            val uri=Uri.parse(track.uri)
+            val retriever=MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(app,uri)
+                val bitrate=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)
+                    ?.toLongOrNull()?.div(1000L)?.toInt()?.takeIf{it>0}
+                val mime=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE)
+                bitrate?.let {
+                    QualityCatalog.recordSingle("local:"+track.id,it,mime)
+                    QualityCatalog.profile("local:"+track.id)
+                }
+            } finally { retriever.release() }
+        }.onFailure{localQualityFailures+=track.id}.getOrNull()
+    }
+    internal fun qualityBadgeFor(track:Track):String?=qualityProfileFor(track)?.badge()
+    internal fun downloadSizeBytes(id:String):Long=savedAudioFile(File(app.noBackupFilesDir,"downloads"),id)?.length() ?: 0L
+    internal fun isTrackDownloaded(track:Track):Boolean=savedCopyIdFor(track)!=null
+
+    // ---- Integrity ---------------------------------------------------------
+    internal fun verifyDownloads() {
+        val ids=downloadedIds
+        if(ids.isEmpty()){message="Nothing to verify.";return}
+        viewModelScope.launch {
+            val results=withContext(Dispatchers.IO){val store=AudioDownloads(app);ids.associateWith{store.verify(it)}}
+            val broken=results.filterValues{!it.healthy}
+            damagedDownloads=broken.keys
+            message=if(broken.isEmpty())"All "+ids.size+" downloads verified"
+                else broken.size.toString()+" downloads need attention"
+        }
+    }
+    internal fun removeDamagedDownloads() {
+        val broken=damagedDownloads
+        if(broken.isEmpty())return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO){broken.forEach{AudioDownloads(app).delete(it)}}
+            localRecords=localRecords.filterNot{it.id in broken}
+            if(selected?.id?.let{it in broken}==true)selected=null
+            downloadedIds=downloadedIds-broken
+            downloadSources=downloadSources.filterValues{it !in broken}
+            downloadedSourceIds=downloadSources.filterValues{it in downloadedIds && savedAudioFile(File(app.noBackupFilesDir,"downloads"),it)!=null}.keys
+            damagedDownloads=emptySet()
+            saveLocal()
+            DownloadQueue.refreshStorage(app)
+            message="Removed damaged downloads"
+        }
+    }
+    internal fun clearDownloadError(){downloadError=null;DownloadQueue.error.value=null}
     internal fun removeSongDownload(song:Record) {
         val id=downloadSources[song.id] ?: song.id
         removeDownload(id)
     }
-    internal fun clearDownloadError(){downloadError=null;DownloadQueue.error.value=null}
     internal fun removeDownload(id:String) {
         if(!FeatureFlags.DOWNLOADS)return
         if(id !in downloadedIds){message="This isn't a saved download.";return}
@@ -1681,13 +1905,25 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
             message="Remove this song from the playback queue before deleting its download.";return
         }
         viewModelScope.launch {
-            withContext(Dispatchers.IO){ AudioDownloads(app).delete(id) }
+            withContext(Dispatchers.IO){AudioDownloads(app).delete(id)}
+            val removed=localRecords.firstOrNull{it.id==id}
+            val sourceKey=downloadSources.entries.firstOrNull{it.value==id}?.key
+            val seconds=removed?.tracks?.firstOrNull()?.seconds ?: 0
+            DownloadLyrics.forget(app,playbackScope(app),removed?.tracks?.firstOrNull()?.id.orEmpty(),seconds)
+            if(sourceKey!=null && sourceKey.startsWith("yt-song-")) {
+                val video=sourceKey.removePrefix("yt-song-")
+                if(video.matches(REMOTE_TRACK_ID))
+                    DownloadLyrics.forget(app,playbackScope(app),"yt-track-"+video,seconds)
+            }
+            QualityCatalog.forget("local:"+id)
             localRecords=localRecords.filterNot { it.id==id }
             if(selected?.id==id)selected=null
             downloadedIds=downloadedIds-id
             downloadSources=downloadSources.filterValues { it!=id }
             downloadedSourceIds=downloadSources.filterValues{it in downloadedIds && savedAudioFile(File(app.noBackupFilesDir,"downloads"),it)!=null}.keys
+            damagedDownloads=damagedDownloads-id
             saveLocal()
+            DownloadQueue.refreshStorage(app)
             message="Download removed"
         }
     }
@@ -2217,7 +2453,16 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     fun toggleRepeat() {
         controller?.let { it.repeatMode=if(it.repeatMode==Player.REPEAT_MODE_OFF) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF };sync()
     }
-    fun toggleLike(record:Record) { if (record.remoteKind != null) rememberRemote(listOf(record)); liked=if(record.id in liked) liked-record.id else liked+record.id; prefs.edit().putStringSet("liked",liked).apply(); if (record.remoteKind != null) saveRemoteFavorites() }
+    fun toggleLike(record:Record) {
+        if (record.remoteKind != null) rememberRemote(listOf(record))
+        val liking=record.id !in liked
+        liked=if(!liking) liked-record.id else liked+record.id
+        prefs.edit().putStringSet("liked",liked).apply()
+        if (record.remoteKind != null) saveRemoteFavorites()
+        // Automatic downloads for songs the listener explicitly saves.
+        if(liking && autoDownloadLiked && FeatureFlags.DOWNLOADS && record.tracks.size==1 && record.remoteKind==YouTubeKind.SONG)
+            saveOfflineCopy(record,DownloadTrigger.LIKED)
+    }
 
     fun importAudio(uri: Uri, downloaded:Boolean=false) {
         if(downloaded) {
@@ -2238,6 +2483,10 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
                     val artist=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST) ?: "Local audio"
                     val seconds= max(1,(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L).div(1000).toInt())
                     val art=retriever.embeddedPicture?.let { data -> File(app.filesDir,"$id.jpg").apply { writeBytes(data) }.let { Uri.fromFile(it).toString() } }
+                    val bitrate=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)
+                        ?.toLongOrNull()?.div(1000L)?.toInt()?.takeIf{it>0}
+                    if(bitrate!=null)QualityCatalog.recordSingle("local:"+id,bitrate,
+                        retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE))
                     Record(id,title,artist,Source.LOCAL,"Local audio",artUri=art,tracks=listOf(Track(title,seconds,uri.toString(),id)),colors=palette(art))
                 } finally { retriever.release() }
             }.onFailure { ErrorReporter.report("library", "import_audio", it) }.getOrNull() }

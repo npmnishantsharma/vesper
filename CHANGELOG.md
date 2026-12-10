@@ -6,8 +6,14 @@ Notable user-facing changes to Vesper are recorded here. Versions follow the app
 
 ### Added
 - True crossfade between tracks with 3–12 s overlap settings, equal-power fades and a readiness-aware player handoff.
-- Offline downloads: save direct audio links, audio from the device, and catalog songs served as plain audio files; remove downloads from the song menu.
 - Sleep timer (15/30/60 minutes) in player options.
+- Downloading: individual songs, whole albums, whole playlists, liked songs and smart picks based on listening history.
+- Low, medium and high download quality that resolves to the exact available bitrates, shown per track in album, playlist, queue and search rows.
+- Persistent download queue with bulk progress, notification progress, pause/resume from the exact downloaded byte, cancel, retry, reorder, duplicate prevention and a 500-task cap.
+- Dedicated Downloads section: storage breakdown, queue control, quality, automation toggles, saved-copy list, integrity verification and damaged-file removal.
+- Downloads also save cover artwork and synchronized lyrics, so artwork and lyrics work with no network.
+- Integrity verification stores a SHA-256 and byte count per file; truncated or damaged copies are detected on launch and can be removed in one step.
+- Offline-first playback and adaptive crossfade for downloaded audio, with a Wi-Fi-only gate and account-aware authorization for catalog downloads.
 
 ### Changed
 - With crossfade off, playback uses native Media3 gapless transitions when the media and buffering permit.

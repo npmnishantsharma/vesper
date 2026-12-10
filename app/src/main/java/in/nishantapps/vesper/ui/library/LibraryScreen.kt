@@ -115,7 +115,7 @@ internal fun libraryGroups(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun LibraryScreen(m:RoomModel,scroll:LazyListState,openAddMenu:()->Unit,bottomClearance:Dp,topClearance:Dp,onLayout:(LibraryLayoutTarget)->Unit,importDownload:()->Unit,downloadAudio:()->Unit,clearHistory:()->Unit,refreshPlaylists:()->Unit,openMixes:()->Unit) {
+internal fun LibraryScreen(m:RoomModel,scroll:LazyListState,openAddMenu:()->Unit,bottomClearance:Dp,topClearance:Dp,onLayout:(LibraryLayoutTarget)->Unit,importDownload:()->Unit,downloadAudio:()->Unit,manageDownloads:()->Unit,clearHistory:()->Unit,refreshPlaylists:()->Unit,openMixes:()->Unit) {
     val filter=m.libraryFilter.takeUnless{!FeatureFlags.DOWNLOADS && it==LibraryFilter.DOWNLOADS} ?: LibraryFilter.ALL
     val layouts=m.libraryViews
     val saved=m.records.filter { it.id in m.liked }
@@ -258,12 +258,7 @@ internal fun LibraryScreen(m:RoomModel,scroll:LazyListState,openAddMenu:()->Unit
                         libraryPage(downloads,preview,page)),
                         layouts.layout(LibraryLayoutTarget.DOWNLOADS),m)
                     item("downloads-actions") {
-                        Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                            Text(String.format(java.util.Locale.ROOT,"%.1f MB downloaded",m.downloadStorageBytes/1048576.0),color=Muted,fontSize=13.sp)
-                            DownloadStatus(m)
-                            LibraryShortcut(RecordIcons.Download,"Download audio","Save a direct audio-file link.",downloadAudio)
-                            LibraryShortcut(RecordIcons.File,"Add audio from device","Keep a private offline copy.",importDownload)
-                        }
+                        DownloadsSection(m,manage=manageDownloads,onDownloadAudio=downloadAudio,onImport=importDownload)
                     }
                 }
                 // Keep the sync action available even with no playlists yet.
