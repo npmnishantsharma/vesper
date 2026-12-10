@@ -9,6 +9,7 @@ import `in`.nishantapps.vesper.playback.insights.*
 import `in`.nishantapps.vesper.ui.insights.*
 import `in`.nishantapps.vesper.playback.audio.EqPreset
 import `in`.nishantapps.vesper.ui.account.*
+import `in`.nishantapps.vesper.ui.adaptive.AdaptiveRoom
 import `in`.nishantapps.vesper.ui.album.*
 import `in`.nishantapps.vesper.ui.components.*
 import `in`.nishantapps.vesper.ui.home.*
@@ -134,7 +135,7 @@ fun RecordRoom(m:RoomModel) {
     MaterialTheme(colorScheme=darkColorScheme(background=Night,surface=Color(0xff251d27),onSurface=Ink,
         primary=accent,onPrimary=Night,primaryContainer=artworkTrackColor(accent),onPrimaryContainer=Ink,
         secondary=accent,tertiary=accent)) {
-        RecordRoomContent(m,themeRecord,prepared)
+        AdaptiveRoom(m) { RecordRoomContent(m,themeRecord,prepared) }
     }
 }
 

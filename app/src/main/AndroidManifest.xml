@@ -5,14 +5,20 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- The common APK is installable without touch input; watch/TV are optional. -->
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
+    <uses-feature android:name="android.software.leanback" android:required="false"/>
+    <uses-feature android:name="android.hardware.type.watch" android:required="false"/>
     <queries>
         <intent><action android:name="android.intent.action.SEND"/><data android:mimeType="text/plain"/></intent>
         <intent><action android:name="com.instagram.share.ADD_TO_STORY"/><data android:mimeType="video/mp4"/></intent>
         <intent><action android:name="android.intent.action.SEND"/><data android:mimeType="video/mp4"/></intent>
     </queries>
-    <application android:name=".VesperApplication" android:theme="@style/Theme.Vesper" android:label="@string/app_name" android:icon="@drawable/ic_vesper" android:allowBackup="true" android:fullBackupContent="@xml/account_backup_rules" android:dataExtractionRules="@xml/account_extraction_rules" android:supportsRtl="true">
+    <application android:name=".VesperApplication" android:theme="@style/Theme.Vesper" android:label="@string/app_name" android:icon="@drawable/ic_vesper" android:allowBackup="true" android:fullBackupContent="@xml/account_backup_rules" android:dataExtractionRules="@xml/account_extraction_rules" android:supportsRtl="true" android:resizeableActivity="true" android:banner="@drawable/vesper_tv_banner">
+        <meta-data android:name="com.google.android.wearable.standalone" android:value="true"/>
         <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop">
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+            <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LEANBACK_LAUNCHER"/></intent-filter>
         </activity>
         <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.clips" android:exported="false" android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/share_clip_paths"/>
