@@ -4,6 +4,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DownloadResumeTest {
+    /** A CDN media response may carry neither ETag nor Last-Modified; that must stay null, not throw. */
+    @Test fun validatorSelectionToleratesMissingHeaders() {
+        assertNull(resumeValidator(null,null))
+        assertNull(resumeValidator("   ",""))
+        assertNull(resumeValidator(null,"\t"))
+        assertEquals("\"v1\"",resumeValidator("\"v1\"",null))
+        assertEquals("Mon, 01 Jan 2026 00:00:00 GMT",resumeValidator(null,"Mon, 01 Jan 2026 00:00:00 GMT"))
+        assertEquals("\"v1\"",resumeValidator("\"v1\"","Mon, 01 Jan 2026 00:00:00 GMT"))
+    }
+
+    /** Without a validator the plan is still a plain range request, so resume keeps working. */
+    @Test fun resumeWithoutValidatorStillAsksForTheRemainingBytes() {
+        val plan=resumePlan(500L,2000L,null)
+        assertTrue(plan.resuming)
+        assertEquals("bytes=500-",plan.range)
+        assertNull(plan.ifRange)
+        assertEquals(ResumeDecision.APPEND,resumeDecision(500L,206,500L,2000L))
+        assertEquals(ResumeDecision.RESTART,resumeDecision(500L,200,500L,2000L))
+    }
+
     @Test fun freshDownloadAsksForTheWholeFile() {
         val plan=resumePlan(0L,1000L,"etag-1")
         assertFalse(plan.resuming)

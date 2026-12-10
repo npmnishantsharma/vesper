@@ -155,6 +155,10 @@ internal fun resumePlan(partialBytes:Long,totalBytes:Long?,validator:String?):Re
     return ResumePlan(offset,"bytes=$offset-",validator?.takeIf{it.isNotBlank()})
 }
 
+/** Both resume validators are optional response headers, so either may be absent. */
+internal fun resumeValidator(etag:String?,lastModified:String?):String? =
+    etag?.takeIf{it.isNotBlank()} ?: lastModified?.takeIf{it.isNotBlank()}
+
 internal enum class ResumeDecision { APPEND, RESTART, FAIL }
 
 internal fun parseContentRangeStart(value:String?):Long? {

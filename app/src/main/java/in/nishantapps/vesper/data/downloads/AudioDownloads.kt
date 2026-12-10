@@ -93,8 +93,10 @@ internal class AudioDownloads(private val context:Context) {
                     }
                     if(total!=null && total>MAX_AUDIO_BYTES)error("Audio exceeds the 250 MB limit.")
                     val append=decision==ResumeDecision.APPEND && plan.resuming && plan.offset>0
-                    val validatorValue=connection.getHeaderField("ETag").takeIf{it.isNotBlank()}
-                        ?: connection.getHeaderField("Last-Modified").takeIf{it.isNotBlank()}
+                    // getHeaderField is a platform type; both headers can be absent, which is
+                    // normal on CDN media URLs and must not be dereferenced directly.
+                    val validatorValue=resumeValidator(connection.getHeaderField("ETag"),
+                        connection.getHeaderField("Last-Modified"))
                     onValidator(validatorValue?.take(200),total)
                     if(!append)temporary.delete()
                     val startingAt=if(append)plan.offset else 0L
