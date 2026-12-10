@@ -89,6 +89,7 @@ class DownloadService:Service() {
     override fun onCreate() {
         super.onCreate()
         DownloadQueue.init(this)
+        DownloadLog.info("service_created","queued="+DownloadQueue.tasks.value.size)
         manager.createNotificationChannel(NotificationChannel(CHANNEL,"Downloads",NotificationManager.IMPORTANCE_LOW).apply {
             description="Progress of audio downloads"
             setShowBadge(false)
@@ -102,6 +103,7 @@ class DownloadService:Service() {
 
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int {
         DownloadQueue.init(this)
+        DownloadLog.info("service_command","action="+(intent?.action?.takeIf{it in setOf("pause","pause_active","cancel","retry","resume","pause_all","resume_all")} ?: "start"))
         when(intent?.action) {
             "pause" -> if(intent.getStringExtra("id")==active)transfer?.cancel()
             "pause_active" -> transfer?.cancel()
@@ -128,6 +130,7 @@ class DownloadService:Service() {
         if(!DownloadQueue.wifiOnly(this))return
         val waiting=DownloadQueue.tasks.value.any{it.wifiHold}
         if(waiting && unmetered()) {
+            DownloadLog.info("network_unmetered")
             DownloadQueue.releaseWifiHold(this)
             ensureRunner()
         }
@@ -167,6 +170,7 @@ class DownloadService:Service() {
         else startForeground(NOTIFICATION_ID,notification)
         true
     } catch(error:Exception) {
+        DownloadLog.failure("foreground_start_failed",error)
         false
     }
 
@@ -200,6 +204,7 @@ class DownloadService:Service() {
         DownloadQueue.progress.value=null
         val waiting=DownloadQueue.tasks.value.filter{it.wifiHold}
         val healthy=DownloadQueue.tasks.value.filter{it.ready}
+        DownloadLog.info("queue_run_finished","completed=$completedCount waiting="+waiting.size+" ready="+healthy.size)
         if(completedCount>0)postCompletion()
         if(waiting.isNotEmpty() && healthy.isEmpty() && !DownloadQueue.pausedAll.value) {
             showWaiting()
@@ -216,12 +221,16 @@ class DownloadService:Service() {
     private suspend fun execute(task:DownloadTask) {
         val store=AudioDownloads(this)
         val savedId=DownloadQueue.savedId(task.id)
+        val tag="task="+DownloadLog.task(task.id)
         try {
             if(task.source!=null && offlineFile(this,task.source)!=null) {
+                DownloadLog.info("already_saved",tag)
                 DownloadQueue.update(this,DownloadQueue.tasks.value.filterNot{it.id==task.id})
                 return
             }
             val resumeFrom=store.partialBytes(savedId)
+            DownloadLog.info("task_started","$tag quality="+task.quality.name+" trigger="+task.trigger.name+" resume_bytes=$resumeFrom attempts="+task.attempts)
+            var logAt=0L
             var lastBytes=resumeFrom
             var lastAt=SystemClock.elapsedRealtime()
             val report:(Long,Long?)->Unit={bytes,total->
@@ -233,6 +242,10 @@ class DownloadService:Service() {
                 val snapshot=DownloadProgress(task.progressTitle(),bytes,total,task.source ?: task.id,task.id,
                     DownloadState.ACTIVE,speed,if(expectedTotal>0)(expectedTotal-position).coerceAtLeast(0) else 0,
                     expectedTotal,resumeFrom)
+                if(now-logAt>=2000L || logAt==0L) {
+                    DownloadLog.info("progress","$tag bytes=$bytes total=${total ?: -1} speed_Bps=$speed")
+                    logAt=now
+                }
                 DownloadQueue.publish(snapshot)
                 updateNotification(snapshot)
                 if(now-lastPersist>=3000L) {
@@ -241,6 +254,7 @@ class DownloadService:Service() {
                 }
             }
             val onValidator:(String?,Long?)->Unit={validator,total->
+                DownloadLog.info("resume_metadata","$tag validator_present="+(validator!=null)+" total="+(total ?: -1))
                 DownloadQueue.updateTask(this,task.id){it.copy(validator=validator ?: it.validator,
                     bytesTotal=total ?: it.bytesTotal)}
             }
@@ -261,6 +275,7 @@ class DownloadService:Service() {
             DownloadQueue.register(this,task,result.saved,result.integrity)
             DownloadQueue.update(this,DownloadQueue.tasks.value.filterNot{it.id==task.id})
             completedCount++
+            DownloadLog.info("completed","$tag bytes="+result.integrity.bytes+" bitrate_kbps="+result.integrity.bitrateKbps+" quality="+result.integrity.quality.name+" resumed_bytes="+result.resumedFrom)
             DownloadQueue.notice.value="Saved "+result.saved.title
             if(result.resumedFrom>0L)
                 DownloadQueue.notice.value="Saved "+result.saved.title+" ("+formatBytes(result.resumedFrom)+" resumed)"
@@ -276,8 +291,10 @@ class DownloadService:Service() {
                 }
             }
         } catch(cancel:CancellationException) {
+            DownloadLog.info("transfer_interrupted","$tag partial_bytes="+store.partialBytes(savedId))
             throw cancel
         } catch(error:Exception) {
+            DownloadLog.failure("task_failed",error,"$tag partial_bytes="+store.partialBytes(savedId))
             val message=failureMessage(error)
             DownloadQueue.error.value=message
             DownloadQueue.updateTask(this,task.id){it.copy(error=message,attempts=(it.attempts+1).coerceAtMost(9),
@@ -301,18 +318,23 @@ class DownloadService:Service() {
         var last:Exception?=null
         var first=true
         for(tier in tiers) {
+            val tag="task="+DownloadLog.task(task.id)+" quality="+tier.name
+            DownloadLog.info("resolve_started",tag)
             val stream=try {
                 client.resolveAudio(video,tier)
             } catch(cancel:CancellationException) {
                 throw cancel
             } catch(error:Exception) {
+                DownloadLog.failure("resolve_failed",error,tag)
                 last=error
                 continue
             }
+            DownloadLog.info("stream_resolved","$tag transport="+stream.transport.name+" bitrate_kbps="+stream.bitrateKbps+" bytes="+(stream.contentLength ?: -1))
             if(stream.bitrateKbps>0)
                 QualityCatalog.recordSingle("yt:"+video,stream.bitrateKbps,stream.mimeType)
             try {
                 val attemptResume=if(first)resumeFrom else 0L
+                DownloadLog.info("transport_attempt","$tag transport="+stream.transport.name+" resume_bytes=$attemptResume")
                 return when {
                     // A plain audio file: byte-exact resume and full verification.
                     stream.canSaveOffline() -> store.fetch(DownloadSource(stream.url,stream.headers,
@@ -339,6 +361,7 @@ class DownloadService:Service() {
             } catch(error:SavedCopyException) {
                 throw error
             } catch(error:Exception) {
+                DownloadLog.failure("transport_failed_fallback",error,tag)
                 last=error
             } finally {
                 first=false
@@ -357,6 +380,7 @@ class DownloadService:Service() {
             store.fetch(DownloadSource(task.uri,title=task.title,artist=task.artist),savedId,resumeFrom,
                 task.validator,report,onValidator)
         } catch(error:HlsManifestDetected) {
+            DownloadLog.info("direct_to_hls","task="+DownloadLog.task(task.id))
             // The URL had no manifest suffix but served a playlist, so save it as one.
             store.fetchHls(error.url,savedId,emptyMap(),0,null,true,task.title,report)
         }
@@ -462,11 +486,13 @@ class DownloadService:Service() {
 
     override fun onDestroy() {
         runCatching{connectivity.unregisterNetworkCallback(networkCallback)}
+        DownloadLog.info("service_destroyed")
         scope.cancel()
         super.onDestroy()
     }
 
     override fun onTimeout(startId:Int, fgsType:Int) {
+        DownloadLog.warn("service_timeout","type=$fgsType")
         DownloadQueue.holdForWifi(this)
         scope.cancel()
         stopForeground(STOP_FOREGROUND_REMOVE)

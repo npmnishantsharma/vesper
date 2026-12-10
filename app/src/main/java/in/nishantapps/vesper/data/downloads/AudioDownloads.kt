@@ -70,6 +70,7 @@ internal class AudioDownloads(private val context:Context) {
                     plan.range?.let{connection.setRequestProperty("Range",it)}
                     plan.ifRange?.let{connection.setRequestProperty("If-Range",it)}
                     val code=connection.responseCode
+                    DownloadLog.info("http_response","task="+DownloadLog.task(audioId)+" status=$code requested_offset="+plan.offset)
                     if(code in 300..399) {
                         val location=connection.getHeaderField("Location") ?: error("Invalid download redirect.")
                         uri=directAudioUri(uri.resolve(location).toString()) ?: error("Invalid download redirect.")
@@ -78,6 +79,7 @@ internal class AudioDownloads(private val context:Context) {
                     val contentLength=connection.contentLengthLong.takeIf{it>0}
                     val contentRange=connection.getHeaderField("Content-Range")
                     val decision=resumeDecision(plan.offset,code,parseContentRangeStart(contentRange),contentLength)
+                    DownloadLog.info("resume_decision","task="+DownloadLog.task(audioId)+" decision="+decision.name+" offset="+plan.offset+" range_start="+(parseContentRangeStart(contentRange) ?: -1))
                     if(decision==ResumeDecision.FAIL)error("Download failed (HTTP $code).")
                     // A playlist is not a file: let the caller save it through the segment path.
                     if(isHlsResponseType(connection.contentType) || isHlsManifestUrl(uri.toString()))
@@ -155,6 +157,7 @@ internal class AudioDownloads(private val context:Context) {
                 startIndex=state.segmentCount
                 offset=state.bytes
             }
+            DownloadLog.info("hls_plan","task="+DownloadLog.task(audioId)+" segments="+segments.size+" resume_segment=$startIndex resume_bytes=$offset")
             if(startIndex==0) {
                 temporary.delete()
                 stateFile.delete()
@@ -217,6 +220,7 @@ internal class AudioDownloads(private val context:Context) {
             val assembler=SabrAssembler(temporary)
             try {
                 assembler.resumeFrom(cleanResume)
+                DownloadLog.info("sabr_resume","task="+DownloadLog.task(audioId)+" offset="+assembler.available)
                 var lastUpdate=0L
                 chunks.collect { chunk ->
                     currentCoroutineContext().ensureActive()
@@ -525,6 +529,7 @@ internal class AudioDownloads(private val context:Context) {
         var keepPartial=false
         try {
             val written=temporary.length()
+            DownloadLog.info("integrity_started","task="+DownloadLog.task(id)+" bytes=$written expected="+(total ?: -1))
             if(written==0L || total!=null && written!=total)error("Incomplete audio file.")
             currentCoroutineContext().ensureActive()
             // Integrity is computed over the finished file, so it also covers a resumed transfer.
@@ -557,7 +562,8 @@ internal class AudioDownloads(private val context:Context) {
                 }
                 val integrity=DownloadIntegrity(id,digest,written,result.seconds,result.bitrateKbps,
                     result.mimeType,DownloadQuality.nearest(result.bitrateKbps),System.currentTimeMillis())
-                writeIntegrity(layout.meta(id),integrity)
+                val metadataWritten=writeIntegrity(layout.meta(id),integrity)
+                DownloadLog.info("integrity_finished","task="+DownloadLog.task(id)+" bytes=$written metadata_written=$metadataWritten")
                 progress(written,written)
                 return SavedTransfer(result,integrity,startingAt)
             }

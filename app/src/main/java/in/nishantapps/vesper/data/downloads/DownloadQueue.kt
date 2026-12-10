@@ -53,6 +53,7 @@ internal object DownloadQueue {
         initialized=true
         tasks.value=DownloadTaskCodec.decode(runCatching{queueFile(c).readFully().toString(Charsets.UTF_8)}.getOrNull())
         pausedAll.value=settings(c).getBoolean("download_paused_all",false)
+        DownloadLog.info("queue_restored","count="+tasks.value.size+" paused_all="+pausedAll.value)
         DownloadLayout(File(c.noBackupFilesDir,"downloads")).cleanupStale()
     }
 
@@ -72,7 +73,7 @@ internal object DownloadQueue {
         init(c)
         if(tasks.value.none{it.ready})return
         runCatching{ContextCompat.startForegroundService(c,Intent(c,DownloadService::class.java))}
-            .onFailure{error.value="Open Vesper to resume downloads."}
+            .onFailure{DownloadLog.failure("service_start_failed",it);error.value="Open Vesper to resume downloads."}
     }
 
     fun enqueue(c:Context,t:DownloadTask):Boolean {
@@ -89,6 +90,7 @@ internal object DownloadQueue {
         error.value=null
         val stamped=t.copy(madeAt=t.madeAt.takeIf{it>0} ?: System.currentTimeMillis())
         update(c,tasks.value+stamped)
+        DownloadLog.info("enqueued","task="+DownloadLog.task(t.id)+" quality="+t.quality.name+" trigger="+t.trigger.name+" queue="+tasks.value.size)
         start(c)
         return true
     }
@@ -106,18 +108,21 @@ internal object DownloadQueue {
         if(accepted.isEmpty())return 0
         error.value=null
         update(c,tasks.value+accepted)
+        DownloadLog.info("bulk_enqueued","count="+accepted.size+" queue="+tasks.value.size)
         start(c)
         return accepted.size
     }
 
     fun pause(c:Context,id:String) {
         init(c)
+        DownloadLog.info("queue_pause","task="+DownloadLog.task(id))
         updateTask(c,id){it.copy(paused=true)}
         signal(c,"pause",id)
     }
 
     fun resume(c:Context,id:String) {
         init(c)
+        DownloadLog.info("queue_resume","task="+DownloadLog.task(id))
         pausedAll.value=false
         settings(c).edit().putBoolean("download_paused_all",false).apply()
         updateTask(c,id){it.copy(paused=false,wifiHold=false,error=null)}
@@ -126,6 +131,7 @@ internal object DownloadQueue {
 
     fun pauseAll(c:Context) {
         init(c)
+        DownloadLog.info("queue_pauseAll","count="+tasks.value.size)
         pausedAll.value=true
         settings(c).edit().putBoolean("download_paused_all",true).apply()
         update(c,tasks.value.map{it.copy(paused=true)})
@@ -134,6 +140,7 @@ internal object DownloadQueue {
 
     fun resumeAll(c:Context) {
         init(c)
+        DownloadLog.info("queue_resumeAll","count="+tasks.value.size)
         pausedAll.value=false
         settings(c).edit().putBoolean("download_paused_all",false).apply()
         // Failed tasks keep their message until the user retries them explicitly.
@@ -143,6 +150,7 @@ internal object DownloadQueue {
 
     fun cancel(c:Context,id:String) {
         init(c)
+        DownloadLog.info("queue_cancel","task="+DownloadLog.task(id))
         val task=tasks.value.firstOrNull{it.id==id}
         update(c,tasks.value.filterNot{it.id==id})
         if(activeId.value==id)DownloadService.cancelActive(c,id)
@@ -153,6 +161,7 @@ internal object DownloadQueue {
 
     fun retry(c:Context,id:String) {
         init(c)
+        DownloadLog.info("queue_retry","task="+DownloadLog.task(id))
         error.value=null
         updateTask(c,id){task->
             val remote=task.scope!=null
@@ -165,6 +174,7 @@ internal object DownloadQueue {
 
     fun retryAll(c:Context) {
         init(c)
+        DownloadLog.info("queue_retryAll","count="+tasks.value.size)
         error.value=null
         val scope=playbackScope(c)
         update(c,tasks.value.map{ if(it.error==null)it else it.copy(error=null,paused=false,wifiHold=false,
@@ -174,6 +184,7 @@ internal object DownloadQueue {
 
     fun clearFailed(c:Context) {
         init(c)
+        DownloadLog.info("queue_clearFailed","count="+tasks.value.size)
         val failed=tasks.value.filter{it.error!=null}
         if(failed.isEmpty())return
         update(c,tasks.value.filterNot{it.error!=null})
@@ -184,6 +195,7 @@ internal object DownloadQueue {
     /** Move a queued task to the front without touching the active transfer. */
     fun moveToFront(c:Context,id:String) {
         init(c)
+        DownloadLog.info("queue_moveToFront","task="+DownloadLog.task(id))
         val task=tasks.value.firstOrNull{it.id==id} ?: return
         if(activeId.value==id)return
         update(c,listOf(task)+tasks.value.filterNot{it.id==id})
@@ -191,6 +203,7 @@ internal object DownloadQueue {
 
     fun clearQueue(c:Context) {
         init(c)
+        DownloadLog.info("queue_clearQueue","count="+tasks.value.size)
         val active=activeId.value
         val removable=tasks.value.filter{it.id!=active}
         update(c,tasks.value.filter{it.id==active})
@@ -201,12 +214,12 @@ internal object DownloadQueue {
     /** Tasks held back until an unmetered connection is available. */
     @Synchronized fun holdForWifi(c:Context) {
         val next=tasks.value.map{ if(it.ready)it.copy(wifiHold=true) else it }
-        if(next!=tasks.value)update(c,next)
+        if(next!=tasks.value){update(c,next);DownloadLog.info("wifi_hold","count="+next.count{it.wifiHold})}
     }
 
     @Synchronized fun releaseWifiHold(c:Context) {
         val next=tasks.value.map{ if(it.wifiHold)it.copy(wifiHold=false) else it }
-        if(next!=tasks.value)update(c,next)
+        if(next!=tasks.value){update(c,next);DownloadLog.info("wifi_hold_released")}
         if(next.any{it.ready})start(c)
     }
 
