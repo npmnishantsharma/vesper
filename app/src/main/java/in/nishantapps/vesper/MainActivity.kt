@@ -452,7 +452,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                                 Screen.ALBUM -> {
                                     val r=m.selected
                                     if(r?.isNativePlaylist==true)NativePlaylistScreen(m,r,{sheet=it},if(miniRecord!=null)m.miniPlayerStyle.albumClearance.dp else 0.dp,playlistSort)
-                                    else AlbumScreen(m,chooseCover,{ sheet=it },if(miniRecord != null) m.miniPlayerStyle.albumClearance.dp else 0.dp)
+                                    else AlbumScreen(m,{ sheet=it },if(miniRecord != null) m.miniPlayerStyle.albumClearance.dp else 0.dp)
                                 }
                                 Screen.PLAYER -> {
                                     val visibility=this@AnimatedContent
@@ -793,7 +793,6 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                             if(name=="Album options" && r.remoteKind==`in`.nishantapps.vesper.data.catalog.YouTubeKind.PLAYLIST)
                                 GlassActionButton(enabled=!m.playlistSyncBusy,onClick={sheet=null;m.syncYoutubePlaylist(r)}) { Text("Sync to Vesper") }
                             if(!r.isGeneratedMix)GlassActionButton(onClick={m.toggleLike(r);sheet=null}){Text(if(r.id in m.liked)"Remove from your shelf" else "Save to your shelf")}
-                            if(r.source==Source.LOCAL && !r.isGeneratedMix)GlassActionButton(onClick={chooseCover(r);sheet=null}){Text("Change cover artwork")}
                         }
                     }
                 }

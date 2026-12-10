@@ -129,7 +129,7 @@ private fun Modifier.albumScrollFade(scroll: LazyListState): Modifier =
         }
 
 @Composable
-internal fun AlbumScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->Unit,bottomClearance:Dp) {
+internal fun AlbumScreen(m:RoomModel,more:(String)->Unit,bottomClearance:Dp) {
     val r=m.selected ?: return
     val scroll=key(r.id) { rememberLazyListState() }
     LaunchedEffect(r.id,r.tracks,m.youtubeAccountRevision,m.screen) {
@@ -215,7 +215,6 @@ internal fun AlbumScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->U
             }
             if(r.remoteKind!=null && r.tracks.isEmpty()) item { Text("No tracks available.",color=Muted,fontSize=13.sp) }
         }
-        if(r.source==Source.LOCAL)Primary("Change cover art",RecordIcons.Image,Modifier.fillMaxWidth()){chooseCover(r)}
         Spacer(Modifier.height(14.dp + if(r.source==Source.LOCAL) bottomClearance else 0.dp))
     }
 }

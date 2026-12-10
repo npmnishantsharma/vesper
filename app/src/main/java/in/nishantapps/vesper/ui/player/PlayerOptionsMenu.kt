@@ -103,7 +103,7 @@ internal fun PlayerOptionsMenu(m:RoomModel,record:Record?,onOpen:(String)->Unit,
                     PlayerOptionRow(RecordIcons.Radio,"Related music","Explore similar music"){onOpen("Related music")}
                 }
             }
-            if(record?.source==Source.LOCAL) {
+            if(record?.isNativePlaylist==true) {
                 PlayerOptionDivider()
                 PlayerOptionRow(RecordIcons.Image,"Change cover artwork","Choose an image"){onCover(record)}
             }
