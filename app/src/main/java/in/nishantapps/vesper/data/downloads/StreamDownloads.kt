@@ -244,15 +244,41 @@ internal fun hlsSegmentMarker(segment:HlsSegment):String=
     runCatching { URI(segment.uri).path.orEmpty() }.getOrDefault(segment.uri.substringBefore('?'))
         .take(300)
 
-/** HLS URLs must stay on the provider's https media hosts, with no embedded credentials. */
-internal fun hlsUrlAllowed(url:String):Boolean {
+/**
+ * HLS URLs must be https with no embedded credentials. Catalog streams additionally have to stay
+ * on the provider's media hosts; a link the user pasted themselves may live anywhere.
+ */
+internal fun hlsUrlAllowed(url:String,anyHost:Boolean=false):Boolean {
     val uri=runCatching { URI(url.trim()) }.getOrNull() ?: return false
     if(!uri.scheme.equals("https",true))return false
     if(!uri.userInfo.isNullOrBlank())return false
+    if(anyHost)return true
     val host=uri.host?.lowercase() ?: return false
     return host=="googlevideo.com" || host.endsWith(".googlevideo.com") || host=="youtube.com" ||
         host.endsWith(".youtube.com")
 }
+
+/** A manifest the user pasted, or one the provider rewrites without a `.m3u8` suffix. */
+internal fun isHlsManifestUrl(url:String):Boolean {
+    val uri=runCatching { URI(url.trim()) }.getOrNull() ?: return false
+    if(!uri.scheme.equals("https",true))return false
+    val path=uri.path.orEmpty().lowercase()
+    val host=uri.host?.lowercase().orEmpty()
+    return path.endsWith(".m3u8") || path.contains("/manifest/hls/") || host.startsWith("manifest.")
+}
+
+/** Response types that mean "this is a playlist, not a file". */
+internal fun isHlsResponseType(mime:String?):Boolean {
+    val type=mime?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+    return type in setOf("audio/mpegurl","audio/x-mpegurl","application/vnd.apple.mpegurl",
+        "application/x-mpegurl","application/mpegurl")
+}
+
+/** Raised when a plain link turns out to serve an HLS playlist. */
+internal class HlsManifestDetected(val url:String):Exception("This link is an HLS playlist.")
+
+/** Any transport that needs its own fetch path failed; the caller may try another one. */
+internal class StreamAttemptFailed(message:String,cause:Throwable?=null):Exception(message,cause)
 
 /** A contiguous byte range of the audio file produced by a streaming session (SABR). */
 internal data class StreamChunk(val start:Long, val endExclusive:Long, val data:ByteArray)
@@ -270,6 +296,11 @@ internal fun looksLikeAudioContainer(head:ByteArray):Boolean {
     if(head[0]==0x1A.toByte() && head[1]==0x45.toByte() && head[2]==0xDF.toByte() && head[3]==0xA3.toByte())return true
     if(head[0]=='O'.code.toByte() && head[1]=='g'.code.toByte() && head[2]=='g'.code.toByte() && head[3]=='S'.code.toByte())return true
     if(head[0]=='I'.code.toByte() && head[1]=='D'.code.toByte() && head[2]=='3'.code.toByte())return true
+    if(head.size>=4) {
+        val magic=String(head,0,4,Charsets.US_ASCII)
+        if(magic=="fLaC" || magic=="RIFF" || magic=="FORM" || magic=="#!AM" || magic=="caff")return true
+        if(head[0]==0x0B.toByte() && head[1]==0x77.toByte())return true   // AC-3 sync word
+    }
     // ADTS AAC frame sync: 12 set bits.
     if(head[0]==0xFF.toByte() && (head[1].toInt() and 0xF0)==0xF0)return true
     if(head.size>=8) {

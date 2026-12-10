@@ -16,6 +16,8 @@ Notable user-facing changes to Vesper are recorded here. Versions follow the app
 - Offline-first playback and adaptive crossfade for downloaded audio, with a Wi-Fi-only gate and account-aware authorization for catalog downloads.
 - HLS downloads: the audio playlist is parsed, AES-128 segments are decrypted and concatenated into one file, resuming at the last finished segment.
 - SABR downloads: the provider's streaming session is assembled byte range by byte range into a single verified file.
+- Downloads retry the other transports and quality tiers before failing, so a track is only refused when the provider serves it copy-protected.
+- User-supplied download links accept HLS playlists as well as plain audio files, on any https host.
 
 ### Changed
 - With crossfade off, playback uses native Media3 gapless transitions when the media and buffering permit.

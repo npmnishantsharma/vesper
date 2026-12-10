@@ -246,39 +246,10 @@ class DownloadService:Service() {
             }
             val result=withContext(Dispatchers.IO) {
                 val transferResult=when {
-                    task.scope!=null -> {
-                        if(task.scope!=playbackScope(this@DownloadService))
-                            throw SavedCopyException("Sign in with the account that started this download.")
-                        val video=task.uri.removePrefix("yt-track-")
-                        val client=InnerTubeClient(this@DownloadService)
-                        val stream=client.resolveAudio(video,task.quality)
-                        if(stream.bitrateKbps>0)
-                            QualityCatalog.recordSingle("yt:"+video,stream.bitrateKbps,stream.mimeType)
-                        when {
-                            // A plain audio file: byte-exact resume and full verification.
-                            stream.canSaveOffline() -> store.fetch(DownloadSource(stream.url,stream.headers,
-                                task.title,task.artist,stream.mimeType,stream.bitrateKbps),savedId,resumeFrom,
-                                task.validator,report,onValidator)
-                            // A playlist: segments are concatenated, resuming at a segment boundary.
-                            stream.transport==AudioTransport.HLS -> store.fetchHls(stream.url,savedId,
-                                stream.headers,stream.bitrateKbps,stream.mimeType,task.title,report)
-                            // A session: byte ranges are written at their offsets and verified after.
-                            stream.transport==AudioTransport.SABR -> {
-                                val provider=InnerTubeXAudioProvider(client)
-                                try {
-                                    store.fetchSabr(provider.sabrChunks(stream).map { chunk ->
-                                        StreamChunk(chunk.startRange,chunk.endRangeExclusive,chunk.data)
-                                    },savedId,stream.contentLength,resumeFrom,task.seconds,
-                                        stream.mimeType,task.title,report)
-                                } finally { provider.close() }
-                            }
-                            else -> throw SavedCopyException("This track only streams in a format that can't be saved.")
-                        }
-                    }
+                    task.scope!=null -> saveCatalog(store,task,savedId,resumeFrom,report,onValidator)
                     task.uri.startsWith("content://") || task.uri.startsWith("file://") ->
                         store.copy(Uri.parse(task.uri),task.title,savedId,report)
-                    else -> store.fetch(DownloadSource(task.uri,title=task.title,artist=task.artist),
-                        savedId,resumeFrom,task.validator,report,onValidator)
+                    else -> saveLink(store,task,savedId,resumeFrom,report,onValidator)
                 }
                 val withCover=store.withOfflineCover(transferResult.saved,task.art)
                 transferResult.copy(saved=withCover)
@@ -313,6 +284,81 @@ class DownloadService:Service() {
                 bytesDone=it.bytesDone)}
         } finally {
             DownloadQueue.clearProgress(task.id)
+        }
+    }
+
+    /**
+     * Saves a catalog track through whatever transport the provider offers. When the first
+     * transport fails the other transports and the other quality tiers are tried, so only a
+     * genuinely unsaveable stream (copy-protected DRM) ends the task.
+     */
+    private suspend fun saveCatalog(store:AudioDownloads,task:DownloadTask,savedId:String,resumeFrom:Long,
+        report:(Long,Long?)->Unit,onValidator:(String?,Long?)->Unit):SavedTransfer {
+        if(task.scope!=playbackScope(this))throw SavedCopyException("Sign in with the account that started this download.")
+        val video=task.uri.removePrefix("yt-track-")
+        val client=InnerTubeClient(this)
+        val tiers=linkedSetOf(task.quality).apply { DownloadQuality.entries.forEach{add(it)} }
+        var last:Exception?=null
+        var first=true
+        for(tier in tiers) {
+            val stream=try {
+                client.resolveAudio(video,tier)
+            } catch(cancel:CancellationException) {
+                throw cancel
+            } catch(error:Exception) {
+                last=error
+                continue
+            }
+            if(stream.bitrateKbps>0)
+                QualityCatalog.recordSingle("yt:"+video,stream.bitrateKbps,stream.mimeType)
+            try {
+                val attemptResume=if(first)resumeFrom else 0L
+                return when {
+                    // A plain audio file: byte-exact resume and full verification.
+                    stream.canSaveOffline() -> store.fetch(DownloadSource(stream.url,stream.headers,
+                        task.title,task.artist,stream.mimeType,stream.bitrateKbps),savedId,attemptResume,
+                        if(first)task.validator else null,report,onValidator)
+                    // A playlist: segments are fetched, decrypted and concatenated.
+                    stream.transport==AudioTransport.HLS -> store.fetchHls(stream.url,savedId,stream.headers,
+                        stream.bitrateKbps,stream.mimeType,false,task.title,report)
+                    // A session: byte ranges are assembled into one verified file.
+                    stream.transport==AudioTransport.SABR -> {
+                        val provider=InnerTubeXAudioProvider(client)
+                        try {
+                            store.fetchSabr(provider.sabrChunks(stream).map { chunk ->
+                                StreamChunk(chunk.startRange,chunk.endRangeExclusive,chunk.data)
+                            },savedId,stream.contentLength,attemptResume,task.seconds,stream.mimeType,
+                                task.title,report)
+                        } finally { provider.close() }
+                    }
+                    else -> throw StreamAttemptFailed(
+                        "This track only streams in a copy-protected format that can't be saved.")
+                }
+            } catch(cancel:CancellationException) {
+                throw cancel
+            } catch(error:SavedCopyException) {
+                throw error
+            } catch(error:Exception) {
+                last=error
+            } finally {
+                first=false
+            }
+        }
+        throw SavedCopyException(last?.message?.takeIf{it.isNotBlank()}
+            ?: "No supported downloadable audio file.")
+    }
+
+    /** Saves a URL the user supplied: a direct audio file, or a playlist when it turns out to be one. */
+    private suspend fun saveLink(store:AudioDownloads,task:DownloadTask,savedId:String,resumeFrom:Long,
+        report:(Long,Long?)->Unit,onValidator:(String?,Long?)->Unit):SavedTransfer {
+        if(isHlsManifestUrl(task.uri))
+            return store.fetchHls(task.uri,savedId,emptyMap(),0,null,true,task.title,report)
+        return try {
+            store.fetch(DownloadSource(task.uri,title=task.title,artist=task.artist),savedId,resumeFrom,
+                task.validator,report,onValidator)
+        } catch(error:HlsManifestDetected) {
+            // The URL had no manifest suffix but served a playlist, so save it as one.
+            store.fetchHls(error.url,savedId,emptyMap(),0,null,true,task.title,report)
         }
     }
 

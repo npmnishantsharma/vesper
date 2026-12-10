@@ -79,6 +79,9 @@ internal class AudioDownloads(private val context:Context) {
                     val contentRange=connection.getHeaderField("Content-Range")
                     val decision=resumeDecision(plan.offset,code,parseContentRangeStart(contentRange),contentLength)
                     if(decision==ResumeDecision.FAIL)error("Download failed (HTTP $code).")
+                    // A playlist is not a file: let the caller save it through the segment path.
+                    if(isHlsResponseType(connection.contentType) || isHlsManifestUrl(uri.toString()))
+                        throw HlsManifestDetected(uri.toString())
                     if(!isAudioResponse(connection.contentType) && source.mimeType.isNullOrBlank())
                         error("This link does not return an audio file.")
                     val total=when {
@@ -123,7 +126,7 @@ internal class AudioDownloads(private val context:Context) {
      * us; the init segment and every earlier segment are already inside the partial file.
      */
     suspend fun fetchHls(manifestUrl:String,audioId:String,headers:Map<String,String> = emptyMap(),
-        bitrateKbps:Int=0,mimeType:String?=null,fallbackTitle:String,
+        bitrateKbps:Int=0,mimeType:String?=null,anyHost:Boolean=false,fallbackTitle:String,
         progress:(Long,Long?)->Unit):SavedTransfer {
         require(validSavedAudioId(audioId)){"Invalid download id."}
         val stateFile=layout.hlsState(audioId)
@@ -132,11 +135,11 @@ internal class AudioDownloads(private val context:Context) {
         var playlistSeconds=0
         val result=assemble(audioId,null,0L,fallbackTitle,
             DownloadSource(manifestUrl,headers,mimeType=mimeType,bitrateKbps=bitrateKbps),progress) { temporary ->
-            val first=fetchHlsText(manifestUrl,headers)
+            val first=fetchHlsText(manifestUrl,headers,anyHost)
             val mediaUrl=if(isHlsMaster(first))hlsVariantUri(first,manifestUrl)
                 ?: error("This HLS master playlist has no audio variant.")
             else manifestUrl
-            val mediaText=if(mediaUrl==manifestUrl)first else fetchHlsText(mediaUrl,headers)
+            val mediaText=if(mediaUrl==manifestUrl)first else fetchHlsText(mediaUrl,headers,anyHost)
             val playlist=parseHlsMedia(mediaText,mediaUrl,bitrateKbps)
                 ?: error("This HLS playlist has no downloadable segments.")
             val key=playlist.key
@@ -171,7 +174,7 @@ internal class AudioDownloads(private val context:Context) {
                     }
                 }
                 fun append(segment:HlsSegment) {
-                    val appended=appendHlsSegment(file,segment,headers,key,keyBytes,keyUri)
+                    val appended=appendHlsSegment(file,segment,headers,key,keyBytes,keyUri,anyHost)
                     keyBytes=appended.key
                     keyUri=appended.keyUri
                     count+=appended.count
@@ -231,14 +234,14 @@ internal class AudioDownloads(private val context:Context) {
 
     /** Fetches one HLS segment (with its byte range and key) and appends it to the partial file. */
     private fun appendHlsSegment(file:RandomAccessFile,segment:HlsSegment,headers:Map<String,String>,
-        key:HlsKey?,knownKey:ByteArray?,knownKeyUri:String?):HlsAppended {
-        var data=fetchHlsBytes(segment.uri,headers,segment.range)
+        key:HlsKey?,knownKey:ByteArray?,knownKeyUri:String?,anyHost:Boolean):HlsAppended {
+        var data=fetchHlsBytes(segment.uri,headers,segment.range,anyHost)
         var keyBytes=knownKey
         var keyUri=knownKeyUri
         if(key!=null && key.encrypted) {
             val uri=key.uri ?: error("This HLS stream is missing its decryption key.")
             if(keyBytes==null || keyUri!=uri) {
-                keyBytes=fetchHlsKey(uri,headers)
+                keyBytes=fetchHlsKey(uri,headers,anyHost)
                 keyUri=uri
             }
             data=decryptHlsSegment(data,keyBytes,hlsIv(key,0L))
@@ -248,9 +251,9 @@ internal class AudioDownloads(private val context:Context) {
     }
 
     /** The playlist key is an opaque 16-byte AES key, not audio, so it bypasses the media checks. */
-    private fun fetchHlsKey(url:String,headers:Map<String,String>):ByteArray {
-        require(hlsUrlAllowed(url)){"Blocked unexpected HLS key host."}
-        val connection=openHls(url,headers,null)
+    private fun fetchHlsKey(url:String,headers:Map<String,String>,anyHost:Boolean):ByteArray {
+        require(hlsUrlAllowed(url,anyHost)){"Blocked unexpected HLS key host."}
+        val connection=openHls(url,headers,null,anyHost)
         return try {
             val code=connection.responseCode
             if(code!=200)error("HLS key request failed (HTTP "+code+").")
@@ -260,8 +263,8 @@ internal class AudioDownloads(private val context:Context) {
         } finally { connection.disconnect() }
     }
 
-    private suspend fun fetchHlsText(url:String,headers:Map<String,String>):String {
-        val connection=openHls(url,headers,null)
+    private suspend fun fetchHlsText(url:String,headers:Map<String,String>,anyHost:Boolean):String {
+        val connection=openHls(url,headers,null,anyHost)
         return try {
             val code=connection.responseCode
             if(code!=200)error("HLS playlist request failed (HTTP "+code+").")
@@ -281,9 +284,10 @@ internal class AudioDownloads(private val context:Context) {
         } finally { connection.disconnect() }
     }
 
-    private fun fetchHlsBytes(url:String,headers:Map<String,String>,range:HlsByteRange?):ByteArray {
-        require(hlsUrlAllowed(url)){"Blocked unexpected HLS segment host."}
-        val connection=openHls(url,headers,range)
+    private fun fetchHlsBytes(url:String,headers:Map<String,String>,range:HlsByteRange?,
+        anyHost:Boolean):ByteArray {
+        require(hlsUrlAllowed(url,anyHost)){"Blocked unexpected HLS segment host."}
+        val connection=openHls(url,headers,range,anyHost)
         return try {
             val code=connection.responseCode
             if(code!=200 && code!=206)error("HLS segment failed (HTTP "+code+").")
@@ -292,10 +296,11 @@ internal class AudioDownloads(private val context:Context) {
     }
 
     /** Opens an HLS resource, following redirects only to validated provider hosts. */
-    private fun openHls(url:String,headers:Map<String,String>,range:HlsByteRange?):HttpURLConnection {
+    private fun openHls(url:String,headers:Map<String,String>,range:HlsByteRange?,
+        anyHost:Boolean):HttpURLConnection {
         var current=url
         repeat(5) {
-            require(hlsUrlAllowed(current)){"Blocked unexpected HLS host."}
+            require(hlsUrlAllowed(current,anyHost)){"Blocked unexpected HLS host."}
             val connection=java.net.URL(current).openConnection() as HttpURLConnection
             connection.instanceFollowRedirects=false
             connection.connectTimeout=15000

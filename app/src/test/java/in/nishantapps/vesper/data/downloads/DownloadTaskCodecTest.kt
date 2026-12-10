@@ -18,6 +18,15 @@ class DownloadTaskCodecTest {
         assertEquals(4096L,restored.single().bytesDone)
         assertTrue(restored.single().paused)
     }
+    @Test fun linkTasksBetweenFilesAndPlaylistsBothSurviveARestart() {
+        val file=DownloadTask(UUID.randomUUID().toString(),"File","","https://example.com/a.mp3",
+            null,null,DownloadQuality.HIGH,null,trigger=DownloadTrigger.LINK)
+        val playlist=DownloadTask(UUID.randomUUID().toString(),"Playlist","",
+            "https://example.com/live/index.m3u8",null,null,DownloadQuality.HIGH,null,
+            trigger=DownloadTrigger.LINK)
+        val restored=DownloadTaskCodec.decode(DownloadTaskCodec.encode(listOf(file,playlist)))
+        assertEquals(listOf(file,playlist),restored)
+    }
     @Test fun legacyQueuesStillDecode() {
         val legacy="""[{"id":"${UUID.randomUUID()}","title":"Old","artist":"Artist","uri":"yt-track-abcdefghijk",
             "source":"yt-song-abcdefghijk","art":null,"quality":"HIGH","scope":"true:1","error":null}]"""

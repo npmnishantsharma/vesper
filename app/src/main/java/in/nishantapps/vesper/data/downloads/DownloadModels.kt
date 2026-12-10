@@ -85,7 +85,8 @@ internal object DownloadTaskCodec {
             val id=o.getString("id");require(id.matches(Regex("[a-f0-9-]{36}")))
             val uri=o.getString("uri");val scope=opt("scope")
             require(if(scope!=null)uri.matches(Regex("yt-track-[A-Za-z0-9_-]{11}")) else
-                uri.startsWith("content://") || uri.startsWith("file://") || directAudioUri(uri)!=null)
+                uri.startsWith("content://") || uri.startsWith("file://") ||
+                    directAudioUri(uri)!=null || isHlsManifestUrl(uri))
             DownloadTask(id,o.getString("title"),o.optString("artist"),uri,opt("source"),opt("art"),
                 DownloadQuality.of(o.optString("quality")),scope,opt("error"),
                 trigger=DownloadTrigger.of(o.optString("trigger")),

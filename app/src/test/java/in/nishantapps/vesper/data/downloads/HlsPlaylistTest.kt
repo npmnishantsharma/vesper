@@ -148,6 +148,30 @@ class HlsPlaylistTest {
         assertNull(HlsResumeCodec.decode("""{"v":1,"n":5,"t":99999999,"b":1}"""))
     }
 
+    @Test fun manifestsAreRecognisedFromSuffixPathAndHost() {
+        assertTrue(isHlsManifestUrl("https://example.com/audio/track.m3u8"))
+        assertTrue(isHlsManifestUrl("https://rr1---sn-abc.googlevideo.com/api/manifest/hls_variant/x/index.m3u8?expire=1"))
+        assertTrue(isHlsManifestUrl("https://manifest.googlevideo.com/api/manifest/hls_playlist/expire/1"))
+        assertFalse(isHlsManifestUrl("https://example.com/song.mp3"))
+        assertFalse(isHlsManifestUrl("http://example.com/track.m3u8"))
+        assertFalse(isHlsManifestUrl("file:///sdcard/track.m3u8"))
+    }
+
+    @Test fun responseTypesIdentifyPlaylists() {
+        assertTrue(isHlsResponseType("audio/x-mpegurl"))
+        assertTrue(isHlsResponseType("application/vnd.apple.mpegurl; charset=utf-8"))
+        assertFalse(isHlsResponseType("audio/mpeg"))
+        assertFalse(isHlsResponseType(null))
+    }
+
+    @Test fun userLinksMayUseAnyHostButNeverPlainHttp() {
+        assertTrue(hlsUrlAllowed("https://music.example.com/stream/index.m3u8",anyHost=true))
+        assertTrue(hlsUrlAllowed("https://rr1---sn-abc.googlevideo.com/x",anyHost=true))
+        assertFalse(hlsUrlAllowed("http://music.example.com/stream/index.m3u8",anyHost=true))
+        assertFalse(hlsUrlAllowed("https://u:p@music.example.com/x.m3u8",anyHost=true))
+        assertFalse(hlsUrlAllowed("https://music.example.com/stream/index.m3u8"))
+    }
+
     @Test fun onlyProviderMediaHostsAreAccepted() {
         assertTrue(hlsUrlAllowed("https://rr1---sn-abc.googlevideo.com/videoplayback/seg/1"))
         assertTrue(hlsUrlAllowed("https://manifest.googlevideo.com/api/manifest/hls_playlist"))

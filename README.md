@@ -41,7 +41,9 @@ Vesper is not affiliated with or endorsed by YouTube, Google, Apple or any music
 
 - Crossfade falls back to a normal transition when the next track has not finished loading in time, for example on a slow connection.
 - Saves resume at the finest checkpoint the transport allows: exact byte for plain files and SABR sessions, a segment boundary for HLS playlists.
-- HLS segments must be unencrypted or AES-128; SAMPLE-AES and copy-protected streams are refused with a clear message instead of a broken file.
+- Any audio container is kept as-is (M4A/AAC, Opus/WebM, MP3, FLAC, WAV, Ogg, TS, AMR). Muxed video files are saved whole, not re-muxed.
+- User-supplied links may point at a file or an `.m3u8` playlist; a link that turns out to serve a playlist is saved through the segment path automatically.
+- The one refusal left is copy protection: SAMPLE-AES/Widevine protected tracks cannot be decrypted by an app, so the task stops with a clear message instead of writing a broken file.
 - Download quality badges show the exact bitrates once a track has been resolved; before that, the three provider tiers are listed without invented numbers.
 - Lyrics are saved with a download only when a provider returns timed lyrics for that track.
 - Live glass refraction, blur and fluid effects depend on device capabilities. Older Android versions use simplified styling.

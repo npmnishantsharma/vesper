@@ -103,6 +103,16 @@ class AudioContainerTest {
         assertTrue(looksLikeAudioContainer(byteArrayOf(0,0,0,32)+"moof".toByteArray()))
     }
 
+    @Test fun losslessAndLegacyContainersAreRecognised() {
+        assertTrue(looksLikeAudioContainer(head(0x66,0x4C,0x61,0x43)))   // fLaC
+        assertTrue(looksLikeAudioContainer(head(0x52,0x49,0x46,0x46)))   // RIFF/WAV
+        assertTrue(looksLikeAudioContainer(head(0x46,0x4F,0x52,0x4D)))   // AIFF
+        assertTrue(looksLikeAudioContainer(head(0x23,0x21,0x41,0x4D)))   // AMR
+        assertTrue(looksLikeAudioContainer(head(0x63,0x61,0x66,0x66)))   // CAF
+        assertTrue(looksLikeAudioContainer(head(0x0B,0x77,0x00,0x00)))   // AC-3
+        assertTrue(looksLikeAudioContainer(head(0xFF,0xFB,0x90,0x00)))   // MP3 frame
+    }
+
     @Test fun otherPayloadsAreRejected() {
         assertFalse(looksLikeAudioContainer(ByteArray(0)))
         assertFalse(looksLikeAudioContainer(head(0x3C,0x21,0x44,0x4F)))                      // html

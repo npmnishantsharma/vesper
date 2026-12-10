@@ -1720,7 +1720,10 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
 
     // ---- Starting downloads ------------------------------------------------
     internal fun downloadAudio(url:String) {
-        if(directAudioUri(url)==null){downloadError="Enter a direct HTTPS audio-file URL.";return}
+        if(directAudioUri(url)==null && !isHlsManifestUrl(url)) {
+            downloadError="Enter a direct HTTPS audio file or HLS playlist URL."
+            return
+        }
         DownloadQueue.enqueue(app,DownloadTask(UUID.randomUUID().toString(),"Downloading audio","",url,
             null,null,downloadQuality,null,trigger=DownloadTrigger.LINK))
     }
