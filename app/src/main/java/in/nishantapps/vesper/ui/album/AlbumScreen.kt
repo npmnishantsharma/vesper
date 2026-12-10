@@ -139,24 +139,30 @@ internal fun AlbumScreen(m:RoomModel,chooseCover:(Record)->Unit,more:(String)->U
             Box(Modifier.weight(1f),contentAlignment=Alignment.Center) {
                 SourceBadge(r.source)
             }
-            Row(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
-                GlassIcon(RecordIcons.Heart,"Save record",selected=r.id in m.liked){m.toggleLike(r)}
-                GlassIcon(RecordIcons.Shuffle,"Shuffle album"){
-                    r.remoteShuffleEndpoint?.let { m.playRemoteEndpoint(it,r) }
-                        ?: m.play(r,if(r.tracks.size>1)r.tracks.indices.random() else 0,true)
-                }
-                GlassIcon(RecordIcons.More,"More options"){more("Album options")}
-            }
+            GlassIcon(RecordIcons.More,"More options"){more("Album options")}
         }
         Spacer(Modifier.height(100.dp))
         Column(verticalArrangement=Arrangement.spacedBy(5.dp)) {
             Headline(r.title,43)
             Text(r.artist,fontSize=18.sp,color=Muted)
         }
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(9.dp),verticalAlignment=Alignment.CenterVertically) {
-            GlassIcon(RecordIcons.Play,"Play album",size=54,selected=true){m.play(r)}
-            if(FeatureFlags.DOWNLOADS && r.tracks.isNotEmpty() && r.remoteKind!=YouTubeKind.ARTIST) {
-                GlassIcon(RecordIcons.Download,"Download collection",size=48){m.downloadCollection(r)}
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val actionCount=if(FeatureFlags.DOWNLOADS && r.tracks.isNotEmpty() && r.remoteKind!=YouTubeKind.ARTIST)4 else 3
+            val actionSize=((maxWidth.value-22f-(actionCount-2)*8f)/actionCount).toInt().coerceIn(40,54)
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                GlassIcon(RecordIcons.Play,"Play album",size=actionSize,selected=true){m.play(r)}
+                Spacer(Modifier.width(22.dp))
+                Spacer(Modifier.weight(1f))
+                Row(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
+                    if(FeatureFlags.DOWNLOADS && r.tracks.isNotEmpty() && r.remoteKind!=YouTubeKind.ARTIST) {
+                        GlassIcon(RecordIcons.Download,"Download collection",size=actionSize){m.downloadCollection(r)}
+                    }
+                    GlassIcon(RecordIcons.Heart,"Save record",size=actionSize,selected=r.id in m.liked){m.toggleLike(r)}
+                    GlassIcon(RecordIcons.Shuffle,"Shuffle album",size=actionSize){
+                        r.remoteShuffleEndpoint?.let { m.playRemoteEndpoint(it,r) }
+                            ?: m.play(r,if(r.tracks.size>1)r.tracks.indices.random() else 0,true)
+                    }
+                }
             }
         }
         // Only the track viewport scrolls and fades. Header and album controls stay pinned.

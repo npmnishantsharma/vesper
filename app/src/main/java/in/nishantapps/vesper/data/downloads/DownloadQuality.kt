@@ -130,3 +130,16 @@ internal fun TrackQualityProfile.isLowQualityOnly():Boolean {
 
 internal fun TrackQualityProfile.matches(other:TrackQualityProfile?):Boolean =
     other!=null && bitrates==other.bitrates && verified==other.verified
+
+
+/** Compact labels preserve the distinction between observed streams and estimates.
+ * A single observed bitrate is not evidence that all three quality tiers exist. */
+internal fun TrackQualityProfile.detailBadgeLabels():List<String> {
+    if(!verified)return DownloadQuality.ladder.map{q->q.short+" ~"+q.targetKbps+"k"}
+    val observed=bitrates.filter{it>0}.distinct()
+    if(observed.size<=1)return (observed.ifEmpty{listOfNotNull(highest?.kbps)}).map{"${it}k"}
+    return DownloadQuality.ladder.mapNotNull{q->tier(q)?.let{q.short+" "+it.kbps+"k"}}
+        .ifEmpty{observed.take(3).map{"${it}k"}}
+}
+internal fun estimatedAudioBytes(kbps:Int,seconds:Int):Long? =
+    if(kbps>0 && seconds>0)kbps.toLong()*1000L*seconds/8L else null

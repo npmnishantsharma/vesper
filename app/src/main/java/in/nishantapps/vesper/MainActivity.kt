@@ -214,8 +214,8 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
     LaunchedEffect(m.searchInput, m.searchTab, m.playlistSearchFilter, m.source) { searchScroll.scrollToItem(0) }
     LaunchedEffect(m.message) { m.message?.let { message=it; m.message=null } }
     LaunchedEffect(message) { if(message!=null) { delay(2800);message=null } }
-    BackHandler(m.screen!=Screen.HOME || sheet!=null || m.songMenu!=null || homeEditing || confirmHomeReset) {
-        if(m.songMenu!=null) m.closeSongMenu() else if(confirmHomeReset) confirmHomeReset=false else if(sheet!=null) sheet=null else if(homePicker) homePicker=false else if(homeEditing) homeEditing=false else m.back()
+    BackHandler(m.screen!=Screen.HOME || sheet!=null || m.songMenu!=null || m.qualityDetails!=null || homeEditing || confirmHomeReset) {
+        if(m.qualityDetails!=null)m.closeQualityDetails() else if(m.songMenu!=null) m.closeSongMenu() else if(confirmHomeReset) confirmHomeReset=false else if(sheet!=null) sheet=null else if(homePicker) homePicker=false else if(homeEditing) homeEditing=false else m.back()
     }
     val showChrome=m.screen in listOf(Screen.HOME,Screen.SEARCH,Screen.LIBRARY,Screen.BROWSE,Screen.SETTINGS)
     val bottomModalOpen = sheet!=null || m.songMenu!=null || showAccountLogin || confirmHomeReset || homePicker || homeMenu!=null
@@ -318,6 +318,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
     val activePopup=when {
         showAccountLogin -> "login"
         confirmHomeReset -> "reset"
+        m.qualityDetails!=null -> "quality-details"
         m.songMenu!=null -> "song-menu"
         sheet!=null -> "sheet:"+sheet
         editingHome && homePicker -> "widgets"
@@ -326,11 +327,13 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
     }
     var lastPopup by remember { mutableStateOf<String?>(null) }
     var lastSong by remember { mutableStateOf<SongMenuTarget?>(null) }
+    var lastQuality by remember { mutableStateOf(m.qualityDetails) }
     var lastMenu by remember { mutableStateOf<HomeMenuAnchor?>(null) }
     SideEffect {
         if(activePopup!=null) lastPopup=activePopup
         if(homeMenu!=null) lastMenu=homeMenu
         m.songMenu?.let { lastSong=it }
+        m.qualityDetails?.let{lastQuality=it}
     }
     val modalVisibility=remember { MutableTransitionState(false) }
     modalVisibility.targetState=activePopup!=null
@@ -350,6 +353,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
             "reset" -> confirmHomeReset=false
             "widgets" -> homePicker=false
             "layout" -> homeMenu=null
+            "quality-details" -> m.closeQualityDetails()
             "song-menu" -> m.closeSongMenu()
             "sheet:Equalizer preset" -> sheet=if(returnToParent)"Playback settings" else null
             "sheet:Personal mix" -> sheet=if(returnToParent)"Made for you" else null
@@ -576,6 +580,9 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                 "login" -> YouTubeLoginScreen(m) {
                     if (!m.youtubeAccountConnected) m.cancelYoutubeLogin()
                     showAccountLogin=false
+                }
+                "quality-details" -> (m.qualityDetails ?: lastQuality)?.let{(track,profile)->
+                    QualityDetailsContent(track,profile,m::closeQualityDetails)
                 }
                 "song-menu" -> (m.songMenu ?: lastSong)?.let { target ->
                     Box(Modifier.fillMaxWidth()) {

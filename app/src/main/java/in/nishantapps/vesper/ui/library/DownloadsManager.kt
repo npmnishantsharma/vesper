@@ -287,7 +287,7 @@ private fun DownloadSavedCopies(m:RoomModel) {
                     Text(record.title,color=Ink,fontSize=14.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
                     Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                         Text(record.artist,color=Muted,fontSize=11.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
-                        profile?.let{QualityBadges(it)}
+                        profile?.let{QualityBadges(it,onClick={m.openQualityDetails(track,it)})}
                     }
                 }
                 Text(formatBytes(m.downloadSizeBytes(record.id)),color=Muted,fontSize=11.sp)

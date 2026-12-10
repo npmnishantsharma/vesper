@@ -86,7 +86,7 @@ internal fun EditableQueue(m:RoomModel) {
         tracks.getOrNull(current)?.let { track ->
             Text("NOW PLAYING",Modifier.padding(start=16.dp,top=12.dp),fontSize=11.sp,color=Accent,fontWeight=FontWeight.SemiBold)
             QueueTrackLine(record,track,Modifier.fillMaxWidth(),selected=true,onClick={m.playQueueIndex(current)},
-                quality=m.qualityBadgeFor(track)) {
+                quality=m.qualityBadgeFor(track),onQualityClick={m.qualityProfileFor(track)?.let{m.openQualityDetails(track,it)}}) {
                 Icon(RecordIcons.Equalizer,"Now playing",tint=Accent,modifier=Modifier.padding(end=15.dp).size(22.dp))
             }
         }
@@ -206,7 +206,7 @@ internal fun ReorderableQueueList(m:RoomModel,record:Record,tracks:List<Track>,c
                 .graphicsLayer { alpha=if(dragging)0f else 1f }) {
                 QueueTrackLine(record,row.track,Modifier.fillMaxWidth(),onClick={if(dragKey==null)onPlay(row.index)},
                     onLongClick=if(playlist) {{ m.openSongMenu(record,row.track) }} else null,
-                    quality=m.qualityBadgeFor(row.track)) {
+                    quality=m.qualityBadgeFor(row.track),onQualityClick={m.qualityProfileFor(row.track)?.let{m.openQualityDetails(row.track,it)}}) {
                     if(allowReorder)Box(Modifier.size(48.dp).semantics {
                         contentDescription="Drag ${row.track.title} to reorder"
                         customActions=buildList {
@@ -265,7 +265,7 @@ private fun QueueDragGrip(color:androidx.compose.ui.graphics.Color) {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun QueueTrackLine(record:Record,track:Track,modifier:Modifier=Modifier,selected:Boolean=false,
-    onClick:()->Unit,onLongClick:(()->Unit)?=null,quality:String?=null,actions:@Composable RowScope.()->Unit) {
+    onClick:()->Unit,onLongClick:(()->Unit)?=null,quality:String?=null,onQualityClick:(()->Unit)?=null,actions:@Composable RowScope.()->Unit) {
     val song=SongMenuTarget(record,track).song
     Row(modifier.heightIn(min=64.dp),verticalAlignment=Alignment.CenterVertically) {
         Row(Modifier.weight(1f).then(if(onLongClick!=null)Modifier.combinedClickable(onClick=onClick,onLongClick=onLongClick) else Modifier.clickable(onClick=onClick)).padding(start=16.dp,top=9.dp,bottom=9.dp),
@@ -277,7 +277,7 @@ internal fun QueueTrackLine(record:Record,track:Track,modifier:Modifier=Modifier
                     if(record.isMixedQueue) ProviderIcon(song.source,Modifier.size(13.dp),Muted)
                     Text(song.artist,color=Muted,fontSize=12.sp,maxLines=1,overflow=TextOverflow.Ellipsis,
                         modifier=Modifier.weight(1f,fill=false))
-                    quality?.takeIf{it.isNotBlank()}?.let { QualityTag(it) }
+                    quality?.takeIf{it.isNotBlank()}?.let { QualityTag(it,modifier=if(onQualityClick!=null)Modifier.clickable(onClickLabel="Audio quality details",onClick=onQualityClick) else Modifier) }
                 }
             }
         }
@@ -333,7 +333,7 @@ internal fun QueueSongPicker(m:RoomModel,initialOnline:Boolean,onBack:()->Unit,
                     if(playlistId==null)m.enqueueSong(target,false) else m.addPlaylistSong(playlistId,target)
                     Unit
                 }
-                QueueTrackLine(song,track,onClick={if(!added)add()},quality=m.qualityBadgeFor(track)) {
+                QueueTrackLine(song,track,onClick={if(!added)add()},quality=m.qualityBadgeFor(track),onQualityClick={m.qualityProfileFor(track)?.let{m.openQualityDetails(track,it)}}) {
                     IconButton(onClick=add,enabled=!added) {
                         Icon(if(added)RecordIcons.Done else RecordIcons.Add,if(added)"Already added" else "Add "+song.title,
                             tint=if(added)Muted else Accent)

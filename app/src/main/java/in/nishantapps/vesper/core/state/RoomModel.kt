@@ -178,6 +178,12 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     var remoteBrowseLoading by mutableStateOf(false); private set
     var remoteBrowseError by mutableStateOf<String?>(null); private set
     internal var songMenu by mutableStateOf<SongMenuTarget?>(null); private set
+    internal var qualityDetails by mutableStateOf<Pair<Track,TrackQualityProfile>?>(null);private set
+    internal fun openQualityDetails(track:Track,profile:TrackQualityProfile) {
+        qualityDetails=track to profile
+    }
+    internal fun closeQualityDetails(){qualityDetails=null}
+
     internal fun openSongMenu(record:Record, track:Track? = record.tracks.firstOrNull()) {
         if(track!=null && !record.isDemo && record.source in setOf(Source.YOUTUBE,Source.LOCAL))
             songMenu=SongMenuTarget(record,track)
