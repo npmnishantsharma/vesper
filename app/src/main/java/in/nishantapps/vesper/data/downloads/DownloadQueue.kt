@@ -34,7 +34,7 @@ internal object DownloadQueue {
     val notice=MutableStateFlow<String?>(null)
     val storage=MutableStateFlow(DownloadStorage.EMPTY)
     val pausedAll=MutableStateFlow(false)
-    val activeId=MutableStateFlow<String?>(null)
+    val activeIds=MutableStateFlow<Set<String>>(emptySet())
     private var initialized=false
 
     fun settings(c:Context)=c.getSharedPreferences("record_room",Context.MODE_PRIVATE)
@@ -153,7 +153,7 @@ internal object DownloadQueue {
         DownloadLog.info("queue_cancel","task="+DownloadLog.task(id))
         val task=tasks.value.firstOrNull{it.id==id}
         update(c,tasks.value.filterNot{it.id==id})
-        if(activeId.value==id)DownloadService.cancelActive(c,id)
+        if(id in activeIds.value)DownloadService.cancelActive(c,id)
         task?.let{partialsOf(c,it.id).forEach{file->file.delete()}}
         clearProgress(id)
         refreshStorage(c)
@@ -197,16 +197,16 @@ internal object DownloadQueue {
         init(c)
         DownloadLog.info("queue_moveToFront","task="+DownloadLog.task(id))
         val task=tasks.value.firstOrNull{it.id==id} ?: return
-        if(activeId.value==id)return
+        if(id in activeIds.value)return
         update(c,listOf(task)+tasks.value.filterNot{it.id==id})
     }
 
     fun clearQueue(c:Context) {
         init(c)
         DownloadLog.info("queue_clearQueue","count="+tasks.value.size)
-        val active=activeId.value
-        val removable=tasks.value.filter{it.id!=active}
-        update(c,tasks.value.filter{it.id==active})
+        val active=activeIds.value
+        val removable=tasks.value.filterNot{it.id in active}
+        update(c,tasks.value.filter{it.id in active})
         removable.forEach{task->partialsOf(c,task.id).forEach{file->file.delete()}}
         refreshStorage(c)
     }

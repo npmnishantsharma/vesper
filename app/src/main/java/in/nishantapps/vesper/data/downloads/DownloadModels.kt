@@ -10,6 +10,8 @@ internal const val MAX_AUDIO_BYTES=250L*1024*1024
 /** Range size and connection count for a parallel transfer. CDN hosts throttle one connection. */
 internal const val PARALLEL_CHUNK_BYTES=1L*1024*1024
 internal const val PARALLEL_CONNECTIONS=4
+/** Tracks downloading at the same time. Each one already uses [PARALLEL_CONNECTIONS] ranges. */
+internal const val MAX_PARALLEL_DOWNLOADS=2
 internal const val MAX_COVER_BYTES=8L*1024*1024
 internal val REMOTE_TRACK_ID=Regex("[A-Za-z0-9_-]{11}")
 
@@ -48,13 +50,15 @@ internal data class DownloadTask(
     val remoteVideoId:String? get()=uri.takeIf{scope!=null}?.removePrefix("yt-track-")?.takeIf{REMOTE_TRACK_ID.matches(it)}
     val key:String get()=downloadKey(uri,scope)
     val ready:Boolean get()=error==null && !paused && !wifiHold
-    fun state(activeId:String?=null):DownloadState=when {
+    fun state(activeIds:Set<String>):DownloadState=when {
         error!=null -> DownloadState.FAILED
-        activeId==id -> DownloadState.ACTIVE
+        id in activeIds -> DownloadState.ACTIVE
         wifiHold -> DownloadState.WAITING
         paused -> DownloadState.PAUSED
         else -> DownloadState.QUEUED
     }
+    /** Call sites that only know the newest transfer keep working. */
+    fun state(activeId:String?):DownloadState=state(activeId?.let{setOf(it)} ?: emptySet())
     /** Stable identity of the audio behind a task: remote video, local file or direct link. */
     fun sameAudioAs(other:DownloadTask):Boolean=key==other.key
 }

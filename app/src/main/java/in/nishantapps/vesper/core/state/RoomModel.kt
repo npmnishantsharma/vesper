@@ -1632,8 +1632,10 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     internal var pendingDownloads by mutableStateOf<List<Record>>(emptyList());private set
     internal var failedDownloads by mutableStateOf<List<Record>>(emptyList());private set
 
-    internal val downloadActiveCount get()=downloadTasks.count{it.id==downloadProgress?.taskId}
-    internal val downloadQueuedCount get()=downloadTasks.count{it.error==null && it.id!=downloadProgress?.taskId && !it.paused && !it.wifiHold}
+    /** Every task with bytes moving right now; two downloads can run at once. */
+    internal val downloadActiveIds get()=downloadProgressById.keys
+    internal val downloadActiveCount get()=downloadTasks.count{it.id in downloadActiveIds}
+    internal val downloadQueuedCount get()=downloadTasks.count{it.error==null && it.id !in downloadActiveIds && !it.paused && !it.wifiHold}
     internal val downloadPausedCount get()=downloadTasks.count{it.error==null && (it.paused || it.wifiHold)}
     internal val downloadFailedCount get()=downloadTasks.count{it.error!=null}
     internal var downloadsPausedAll by mutableStateOf(DownloadQueue.pausedAll.value); private set

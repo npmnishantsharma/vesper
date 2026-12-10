@@ -30,20 +30,21 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
 /**
- * Foreground download worker. One transfer at a time keeps the progress notification and the
- * byte-exact resume point unambiguous; the queue itself lives in [DownloadQueue] so work
- * survives the service, the process and a reboot.
+ * Foreground download worker. Up to [MAX_PARALLEL_DOWNLOADS] tracks transfer at once; each track
+ * keeps its own partial file and resume point, so concurrency cannot mix two streams. The queue
+ * itself lives in [DownloadQueue] so work survives the service, the process and a reboot.
  */
 class DownloadService:Service() {
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
     private var runner:Job?=null
-    private var transfer:Job?=null
-    private var active:String?=null
+    /** Every in-flight transfer, by task id: the notification and the commands read this. */
+    private val running=java.util.concurrent.ConcurrentHashMap<String,Job>()
     private var completedCount=0
     private var lastPersist=0L
     private var lastSampleAt=0L
@@ -106,11 +107,11 @@ class DownloadService:Service() {
         DownloadQueue.init(this)
         DownloadLog.info("service_command","action="+(intent?.action?.takeIf{it in setOf("pause","pause_active","cancel","retry","resume","pause_all","resume_all")} ?: "start"))
         when(intent?.action) {
-            "pause" -> if(intent.getStringExtra("id")==active)transfer?.cancel()
-            "pause_active" -> transfer?.cancel()
+            "pause" -> intent.getStringExtra("id")?.let{ id -> running[id]?.cancel() }
+            "pause_active" -> running.values.forEach{it.cancel()}
             "cancel" -> {
                 val id=intent.getStringExtra("id")
-                if(id!=null && id==active)transfer?.cancel()
+                if(id!=null)running[id]?.cancel()
             }
             "retry" -> {
                 val id=intent.getStringExtra("id")
@@ -178,27 +179,47 @@ class DownloadService:Service() {
     private suspend fun runQueue() {
         while(true) {
             if(DownloadQueue.pausedAll.value)break
-            val ready=DownloadQueue.tasks.value.filter{it.ready}
-            if(ready.isEmpty())break
             if(DownloadQueue.wifiOnly(this) && !unmetered()) {
                 DownloadQueue.holdForWifi(this)
                 break
             }
-            val task=ready.first()
-            active=task.id
-            DownloadQueue.activeId.value=task.id
-            expectedTotal=ready.size
-            lastSampleAt=SystemClock.elapsedRealtime()
-            lastSampleBytes=0L
-            updateNotification(null)
-            val job=scope.launch { execute(task) }
-            transfer=job
-            job.join()
-            transfer=null;active=null
-            DownloadQueue.activeId.value=null
-            DownloadQueue.clearProgress(task.id)
+            val ready=DownloadQueue.tasks.value.filter{it.ready}
+            if(ready.isEmpty())break
+            // Fill the free slots with tasks that are not already moving.
+            val free=(MAX_PARALLEL_DOWNLOADS-running.size).coerceAtLeast(0)
+            if(free>0) {
+                val starts=ready.filterNot{running.containsKey(it.id)}.take(free)
+                if(starts.isEmpty())break
+                expectedTotal=DownloadQueue.tasks.value.count{it.ready}
+                lastSampleAt=SystemClock.elapsedRealtime()
+                lastSampleBytes=0L
+                starts.forEach(::startTask)
+                if(running.size>1)
+                    DownloadLog.info("parallel_started","active="+running.size+" slots="+MAX_PARALLEL_DOWNLOADS)
+            }
+            if(running.isEmpty())break
+            // Wake as soon as any single transfer ends, so a freed slot is refilled immediately.
+            val snapshot=running.values.toList()
+            select<Unit> { snapshot.forEach { job -> job.onJoin {} } }
         }
         finishRun()
+    }
+
+    /** Starts one transfer and removes it from [running] as soon as it stops. */
+    private fun startTask(task:DownloadTask) {
+        DownloadQueue.activeIds.value=DownloadQueue.activeIds.value+task.id
+        val job=scope.launch {
+            try {
+                execute(task)
+            } finally {
+                running.remove(task.id)
+                DownloadQueue.clearProgress(task.id)
+                DownloadQueue.activeIds.value=DownloadQueue.activeIds.value-task.id
+                updateNotification(null)
+            }
+        }
+        running[task.id]=job
+        updateNotification(null)
     }
 
     private fun finishRun() {
@@ -416,7 +437,8 @@ class DownloadService:Service() {
 
     // ---- Notifications -----------------------------------------------------
 
-    private fun currentTask():DownloadTask?=active?.let{id->DownloadQueue.tasks.value.firstOrNull{it.id==id}}
+    private fun currentTask():DownloadTask?=running.keys.firstOrNull()
+        ?.let{id->DownloadQueue.tasks.value.firstOrNull{it.id==id}}
 
     private fun updateNotification(progress:DownloadProgress?) {
         runCatching{manager.notify(NOTIFICATION_ID,buildNotification(progress ?: DownloadQueue.progress.value))}
@@ -452,6 +474,21 @@ class DownloadService:Service() {
         val builder=Notification.Builder(this,CHANNEL).setContentIntent(open)
             .setSmallIcon(android.R.drawable.stat_sys_download).setOnlyAlertOnce(true).setOngoing(true)
             .setShowWhen(false).setColor(0xff6d6574.toInt())
+        val inFlight=running.keys.mapNotNull{id->DownloadQueue.progressById.value[id]}
+        if(running.size>1) {
+            val bytes=inFlight.sumOf{it.bytes}
+            val total=inFlight.mapNotNull{it.total}.takeIf{it.size==inFlight.size}?.sumOf{it}
+            val percent=total?.takeIf{it>0}?.let{((bytes*100)/it).toInt()}
+            val speed=inFlight.sumOf{it.bytesPerSecond}
+            val parts=mutableListOf(running.size.toString()+" tracks")
+            if(speed>0)parts+=formatBytes(speed)+"/s"
+            if(bytes>0)parts+=formatBytes(bytes)+(total?.let{" / "+formatBytes(it)} ?: "")
+            builder.setContentTitle("Downloading "+running.size+" tracks")
+                .setContentText(parts.joinToString(" · "))
+                .setProgress(100,percent ?: 0,percent==null)
+            actions(task).forEach{builder.addAction(it)}
+            return builder.build()
+        }
         if(task==null) {
             builder.setContentTitle(if(queued>0)"Preparing downloads" else "Downloads paused")
                 .setContentText(if(queued>0)queued.toString()+" waiting" else "Open Vesper to resume")
@@ -477,7 +514,7 @@ class DownloadService:Service() {
 
     private fun currentPosition():Int {
         val ready=DownloadQueue.tasks.value.filter{it.ready}
-        val index=ready.indexOfFirst{it.id==active}
+        val index=ready.indexOfFirst{running.containsKey(it.id)}
         return if(index>=0)index+1 else 1
     }
 

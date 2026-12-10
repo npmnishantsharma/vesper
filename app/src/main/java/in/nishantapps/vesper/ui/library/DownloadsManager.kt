@@ -42,7 +42,7 @@ internal fun DownloadsManagerContent(m:RoomModel,onDownloadAudio:()->Unit,onImpo
                     Modifier.padding(start=12.dp),color=Muted,fontSize=13.sp)
             }
         } else {
-            val active=m.downloadProgress?.taskId
+            val active=m.downloadActiveIds
             val ordered=tasks.sortedWith(compareBy<DownloadTask>{it.state(active)!=DownloadState.ACTIVE}
                 .thenBy{it.state(active)!=DownloadState.PAUSED && it.state(active)!=DownloadState.WAITING}
                 .thenBy{it.state(active)!=DownloadState.FAILED}
@@ -70,7 +70,7 @@ internal fun DownloadsManagerContent(m:RoomModel,onDownloadAudio:()->Unit,onImpo
 internal fun DownloadsSection(m:RoomModel,manage:()->Unit,onDownloadAudio:()->Unit,onImport:()->Unit) {
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(8.dp)) {
         DownloadStorageCard(m)
-        val active=m.downloadProgress?.taskId
+        val active=m.downloadActiveIds
         val visible=m.downloadTasks.sortedWith(compareBy<DownloadTask>{it.state(active)!=DownloadState.ACTIVE}
             .thenBy{it.state(active)!=DownloadState.FAILED})
         visible.take(3).forEach { task -> DownloadTaskRow(m,task,m.downloadProgressById[task.id]) }
@@ -208,7 +208,7 @@ private fun DownloadToggle(title:String,subtitle:String,checked:Boolean,onChange
 
 @Composable
 internal fun DownloadTaskRow(m:RoomModel,task:DownloadTask,progress:DownloadProgress?) {
-    val state=task.state(m.downloadProgress?.taskId)
+    val state=task.state(m.downloadActiveIds)
     val fraction=progress?.fraction
     Column(Modifier.fillMaxWidth().glass(18).padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment=Alignment.CenterVertically) {
