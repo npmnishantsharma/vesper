@@ -30,6 +30,7 @@ internal class DownloadLayout(val directory:File) {
     fun part(id:String)=File(directory,"$id.part")
     fun meta(id:String)=File(directory,"$id.meta.json")
     fun coverPart(id:String)=File(directory,"$id.cover.part")
+    fun hlsState(id:String)=File(directory,"$id.hlsstate")
     fun partialBytes(id:String)=part(id).lengthOrNull()?.coerceAtLeast(0L) ?: 0L
     fun ensureDirectory():Boolean=directory.isDirectory || directory.mkdirs()
 
@@ -40,7 +41,7 @@ internal class DownloadLayout(val directory:File) {
             directory.listFiles()?.forEach { file ->
                 val stale=file.lastModified()<cutoff
                 val releasable=file.name.endsWith(".part") || file.name.endsWith(".cover.part") ||
-                    file.name.endsWith(".meta.json.tmp")
+                    file.name.endsWith(".hlsstate") || file.name.endsWith(".meta.json.tmp")
                 if(stale && releasable)file.delete()
             }
         }

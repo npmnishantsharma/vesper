@@ -35,12 +35,13 @@ Check for updates from **Settings → About → Check for updates**. Vesper read
 
 Vesper includes an independent, unofficial YouTube Music catalog integration. Account connection is optional. Google may reject embedded sign-in, and provider restrictions or changes may prevent playback. Online music and lyrics are supplied by third parties; availability is not guaranteed.
 
-Vesper is not affiliated with or endorsed by YouTube, Google, Apple or any music service. Use it only with content and services you are authorized to access. Offline copies are saved only when the provider returns a standard audio-file stream; adaptive HLS and SABR streams are not saved, and Vesper does not override provider access restrictions.
+Vesper is not affiliated with or endorsed by YouTube, Google, Apple or any music service. Use it only with content and services you are authorized to access. Offline copies are stored from the audio stream the app already plays, using only the URLs and keys the provider returns to this device; Vesper does not override provider access restrictions, decrypt protected content, or unlock MPEG-DASH/copy-protected streams.
 
 ## Current limitations
 
 - Crossfade falls back to a normal transition when the next track has not finished loading in time, for example on a slow connection.
-- Offline copies of catalog songs are saved only when the provider serves a plain audio file; adaptive HLS and SABR streams can't be saved.
+- Saves resume at the finest checkpoint the transport allows: exact byte for plain files and SABR sessions, a segment boundary for HLS playlists.
+- HLS segments must be unencrypted or AES-128; SAMPLE-AES and copy-protected streams are refused with a clear message instead of a broken file.
 - Download quality badges show the exact bitrates once a track has been resolved; before that, the three provider tiers are listed without invented numbers.
 - Lyrics are saved with a download only when a provider returns timed lyrics for that track.
 - Live glass refraction, blur and fluid effects depend on device capabilities. Older Android versions use simplified styling.

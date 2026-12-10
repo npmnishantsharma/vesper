@@ -99,7 +99,10 @@ internal fun isSupportedStream(stream: RemoteAudioStream): Boolean = when (strea
     AudioTransport.SABR -> stream.sabr?.let { isAllowedMediaUrl(it.serverAbrStreamingUrl) } == true
 }
 
-/** Offline copies need a plain audio-file stream. HLS manifests and SABR sessions can't be saved as one file. */
+/**
+ * The plain-file save path needs a single resumable resource. HLS playlists and SABR sessions are
+ * saved by their own handlers in `data/downloads` instead, so they are excluded here.
+ */
 internal fun RemoteAudioStream.canSaveOffline(): Boolean =
     (transport == AudioTransport.DIRECT || transport == AudioTransport.RANGED) && isAllowedMediaUrl(url)
 

@@ -14,6 +14,8 @@ Notable user-facing changes to Vesper are recorded here. Versions follow the app
 - Downloads also save cover artwork and synchronized lyrics, so artwork and lyrics work with no network.
 - Integrity verification stores a SHA-256 and byte count per file; truncated or damaged copies are detected on launch and can be removed in one step.
 - Offline-first playback and adaptive crossfade for downloaded audio, with a Wi-Fi-only gate and account-aware authorization for catalog downloads.
+- HLS downloads: the audio playlist is parsed, AES-128 segments are decrypted and concatenated into one file, resuming at the last finished segment.
+- SABR downloads: the provider's streaming session is assembled byte range by byte range into a single verified file.
 
 ### Changed
 - With crossfade off, playback uses native Media3 gapless transitions when the media and buffering permit.

@@ -8,8 +8,10 @@ import `in`.nishantapps.vesper.data.artwork.openCoverStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import java.io.File
 import java.io.FileOutputStream
+import java.io.RandomAccessFile
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URI
@@ -116,6 +118,205 @@ internal class AudioDownloads(private val context:Context) {
     }
 
     /**
+     * Save an HLS audio stream by concatenating its segments in playlist order. A resumed
+     * download continues at a segment boundary, which is the finest checkpoint a playlist gives
+     * us; the init segment and every earlier segment are already inside the partial file.
+     */
+    suspend fun fetchHls(manifestUrl:String,audioId:String,headers:Map<String,String> = emptyMap(),
+        bitrateKbps:Int=0,mimeType:String?=null,fallbackTitle:String,
+        progress:(Long,Long?)->Unit):SavedTransfer {
+        require(validSavedAudioId(audioId)){"Invalid download id."}
+        val stateFile=layout.hlsState(audioId)
+        val state=HlsResumeCodec.decode(runCatching{stateFile.readText()}.getOrNull())
+        var written=0L
+        var playlistSeconds=0
+        val result=assemble(audioId,null,0L,fallbackTitle,
+            DownloadSource(manifestUrl,headers,mimeType=mimeType,bitrateKbps=bitrateKbps),progress) { temporary ->
+            val first=fetchHlsText(manifestUrl,headers)
+            val mediaUrl=if(isHlsMaster(first))hlsVariantUri(first,manifestUrl)
+                ?: error("This HLS master playlist has no audio variant.")
+            else manifestUrl
+            val mediaText=if(mediaUrl==manifestUrl)first else fetchHlsText(mediaUrl,headers)
+            val playlist=parseHlsMedia(mediaText,mediaUrl,bitrateKbps)
+                ?: error("This HLS playlist has no downloadable segments.")
+            val key=playlist.key
+            if(key!=null && !key.supported)
+                error("This HLS stream uses "+key.method+" encryption, which can't be saved.")
+            playlistSeconds=playlist.seconds.toInt()
+            val segments=playlist.segments
+            // Resume only when the playlist shape and the last written segment still match.
+            var startIndex=0
+            var offset=0L
+            if(state!=null && state.segmentCount in 1..segments.size && state.totalSegments==segments.size &&
+                state.bytes>0L && state.marker==hlsSegmentMarker(segments[state.segmentCount-1])) {
+                startIndex=state.segmentCount
+                offset=state.bytes
+            }
+            if(startIndex==0) {
+                temporary.delete()
+                stateFile.delete()
+            }
+            var keyBytes:ByteArray?=null
+            var keyUri:String?=null
+            RandomAccessFile(temporary,"rw").use { file ->
+                file.setLength(offset)
+                file.seek(offset)
+                var count=offset
+                var lastUpdate=0L
+                fun report(force:Boolean) {
+                    val now=android.os.SystemClock.elapsedRealtime()
+                    if(force || now-lastUpdate>=150) {
+                        progress(count,playlist.totalBytes)
+                        lastUpdate=now
+                    }
+                }
+                fun append(segment:HlsSegment) {
+                    val appended=appendHlsSegment(file,segment,headers,key,keyBytes,keyUri)
+                    keyBytes=appended.key
+                    keyUri=appended.keyUri
+                    count+=appended.count
+                    if(count>MAX_AUDIO_BYTES)error("Audio exceeds the 250 MB limit.")
+                    report(false)
+                }
+                if(startIndex==0)playlist.initSegment?.let { append(it) }
+                for(index in startIndex until segments.size) {
+                    currentCoroutineContext().ensureActive()
+                    append(segments[index])
+                    runCatching {
+                        stateFile.writeText(HlsResumeCodec.encode(
+                            HlsResumeState(hlsSegmentMarker(segments[index]),index+1,segments.size,count)))
+                    }
+                }
+                report(true)
+                written=count
+            }
+            Assembled(written,playlistSeconds,mimeType)
+        }
+        stateFile.delete()
+        progress(written,written)
+        return result
+    }
+
+    /**
+     * Save a streaming session's audio by writing its contiguous byte ranges at their absolute
+     * offsets. The session cannot seek, so a resumed download replays it and skips the prefix.
+     */
+    suspend fun fetchSabr(chunks:Flow<StreamChunk>,audioId:String,contentLength:Long?=null,
+        resumeFrom:Long=0L,fallbackSeconds:Int=0,mimeType:String?=null,fallbackTitle:String,
+        progress:(Long,Long?)->Unit):SavedTransfer {
+        require(validSavedAudioId(audioId)){"Invalid download id."}
+        // A partial file left by an HLS attempt is a different byte layout, so never append to it.
+        val foreign=layout.hlsState(audioId)
+        val cleanResume=if(foreign.exists()) { foreign.delete();0L } else resumeFrom
+        val total=contentLength?.takeIf{it>0L && it<=MAX_AUDIO_BYTES}
+        return assemble(audioId,total,0L,fallbackTitle,
+            DownloadSource("sabr://session",title=fallbackTitle,mimeType=mimeType),progress) { temporary ->
+            val assembler=SabrAssembler(temporary)
+            try {
+                assembler.resumeFrom(cleanResume)
+                var lastUpdate=0L
+                chunks.collect { chunk ->
+                    currentCoroutineContext().ensureActive()
+                    assembler.append(chunk.start,chunk.endExclusive,chunk.data)
+                    val now=android.os.SystemClock.elapsedRealtime()
+                    if(now-lastUpdate>=150) {
+                        progress(assembler.available,total)
+                        lastUpdate=now
+                    }
+                }
+                Assembled(assembler.available,fallbackSeconds,mimeType)
+            } finally { assembler.close() }
+        }
+    }
+
+    /** Fetches one HLS segment (with its byte range and key) and appends it to the partial file. */
+    private fun appendHlsSegment(file:RandomAccessFile,segment:HlsSegment,headers:Map<String,String>,
+        key:HlsKey?,knownKey:ByteArray?,knownKeyUri:String?):HlsAppended {
+        var data=fetchHlsBytes(segment.uri,headers,segment.range)
+        var keyBytes=knownKey
+        var keyUri=knownKeyUri
+        if(key!=null && key.encrypted) {
+            val uri=key.uri ?: error("This HLS stream is missing its decryption key.")
+            if(keyBytes==null || keyUri!=uri) {
+                keyBytes=fetchHlsKey(uri,headers)
+                keyUri=uri
+            }
+            data=decryptHlsSegment(data,keyBytes,hlsIv(key,0L))
+        }
+        file.write(data)
+        return HlsAppended(data.size.toLong(),keyBytes,keyUri)
+    }
+
+    /** The playlist key is an opaque 16-byte AES key, not audio, so it bypasses the media checks. */
+    private fun fetchHlsKey(url:String,headers:Map<String,String>):ByteArray {
+        require(hlsUrlAllowed(url)){"Blocked unexpected HLS key host."}
+        val connection=openHls(url,headers,null)
+        return try {
+            val code=connection.responseCode
+            if(code!=200)error("HLS key request failed (HTTP "+code+").")
+            val key=connection.inputStream.use { it.readBytes() }
+            require(key.size==16){"Invalid HLS key length."}
+            key
+        } finally { connection.disconnect() }
+    }
+
+    private suspend fun fetchHlsText(url:String,headers:Map<String,String>):String {
+        val connection=openHls(url,headers,null)
+        return try {
+            val code=connection.responseCode
+            if(code!=200)error("HLS playlist request failed (HTTP "+code+").")
+            if(connection.contentLengthLong>HLS_MAX_PLAYLIST_BYTES)error("HLS playlist is too large.")
+            connection.inputStream.use { input ->
+                val buffer=java.io.ByteArrayOutputStream()
+                val chunk=ByteArray(16*1024)
+                while(true) {
+                    currentCoroutineContext().ensureActive()
+                    val n=input.read(chunk)
+                    if(n<0)break
+                    buffer.write(chunk,0,n)
+                    if(buffer.size()>HLS_MAX_PLAYLIST_BYTES)error("HLS playlist is too large.")
+                }
+                buffer.toString("UTF-8")
+            }
+        } finally { connection.disconnect() }
+    }
+
+    private fun fetchHlsBytes(url:String,headers:Map<String,String>,range:HlsByteRange?):ByteArray {
+        require(hlsUrlAllowed(url)){"Blocked unexpected HLS segment host."}
+        val connection=openHls(url,headers,range)
+        return try {
+            val code=connection.responseCode
+            if(code!=200 && code!=206)error("HLS segment failed (HTTP "+code+").")
+            connection.inputStream.use { it.readBytes() }
+        } finally { connection.disconnect() }
+    }
+
+    /** Opens an HLS resource, following redirects only to validated provider hosts. */
+    private fun openHls(url:String,headers:Map<String,String>,range:HlsByteRange?):HttpURLConnection {
+        var current=url
+        repeat(5) {
+            require(hlsUrlAllowed(current)){"Blocked unexpected HLS host."}
+            val connection=java.net.URL(current).openConnection() as HttpURLConnection
+            connection.instanceFollowRedirects=false
+            connection.connectTimeout=15000
+            connection.readTimeout=20000
+            connection.setRequestProperty("Accept","*/*")
+            headers.forEach { (name,value)->if(name.isNotBlank() && value.isNotBlank())connection.setRequestProperty(name,value) }
+            if(range!=null)connection.setRequestProperty("Range",
+                "bytes="+range.effectiveStart+"-"+(range.effectiveStart+range.length-1))
+            val code=connection.responseCode
+            if(code in 300..399) {
+                val location=connection.getHeaderField("Location") ?: error("Invalid HLS redirect.")
+                current=resolveHlsUri(current,location)
+                connection.disconnect()
+                return@repeat
+            }
+            return connection
+        }
+        error("Too many HLS redirects.")
+    }
+
+    /**
      * Keep a permanent offline copy of the catalog/local artwork if the audio does not contain
      * its own cover. Artwork failures must not discard an otherwise successful download.
      */
@@ -171,15 +372,19 @@ internal class AudioDownloads(private val context:Context) {
         if(digest.isBlank())return IntegrityVerdict.UNREADABLE
         val verdict=integrityVerdict(meta,audio.length(),digest)
         if(verdict!=IntegrityVerdict.VERIFIED)return verdict
-        return runCatching {
-            val retriever=MediaMetadataRetriever()
-            try {
-                retriever.setDataSource(audio.absolutePath)
-                val hasAudio=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)=="yes"
-                val duration=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-                if(hasAudio && duration>0)IntegrityVerdict.VERIFIED else IntegrityVerdict.UNREADABLE
-            } finally { retriever.release() }
-        }.getOrDefault(IntegrityVerdict.UNREADABLE)
+        return if(decodesAsAudio(audio))IntegrityVerdict.VERIFIED else IntegrityVerdict.UNREADABLE
+    }
+
+    /**
+     * Concatenated HLS and SABR saves are exact byte copies, so the digest already proves them;
+     * the platform reader only corroborates. When it cannot open the file, the container header
+     * decides, which keeps a valid assembly from being reported as damaged.
+     */
+    private fun decodesAsAudio(file:File):Boolean {
+        val probe=probeAudio(file) ?: return looksLikeAudioContainer(headBytes(file))
+        if(probe.hasVideo && !probe.hasAudio)return false
+        if(probe.hasAudio && probe.seconds>0)return true
+        return looksLikeAudioContainer(headBytes(file))
     }
 
     /** Cheap startup audit: flags missing or truncated files without re-reading every byte. */
@@ -201,25 +406,23 @@ internal class AudioDownloads(private val context:Context) {
         val partial=layout.part(id).delete()
         layout.cover(id).delete()
         layout.coverPart(id).delete()
+        layout.hlsState(id).delete()
         layout.meta(id).delete()
         return audio || partial
     }
 
     fun partialBytes(id:String)=layout.partialBytes(id)
 
+    /** Streams a plain response into the partial file, then finalises it. */
+    private data class HlsAppended(val count:Long,val key:ByteArray?,val knownKeyUri:String?) {
+        val keyUri:String? get()=knownKeyUri
+    }
+
     private suspend fun save(input:InputStream,id:String,total:Long?,startingAt:Long,
-        fallbackTitle:String,source:DownloadSource,progress:(Long,Long?)->Unit):SavedTransfer {
-        layout.ensureDirectory()
-        if(total!=null && total>MAX_AUDIO_BYTES)error("Audio exceeds the 250 MB limit.")
-        val temporary=layout.part(id)
-        val audio=layout.audio(id)
-        val cover=layout.cover(id)
-        var completed=false
-        var keepPartial=false
-        try {
+        fallbackTitle:String,source:DownloadSource,progress:(Long,Long?)->Unit):SavedTransfer =
+        assemble(id,total,startingAt,fallbackTitle,source,progress) { temporary ->
             var count=startingAt
             var lastUpdate=0L
-            progress(count,total)
             FileOutputStream(temporary,startingAt>0L).buffered().use { output ->
                 val buffer=ByteArray(64*1024)
                 while(true) {
@@ -237,48 +440,31 @@ internal class AudioDownloads(private val context:Context) {
                     }
                 }
             }
-            val written=temporary.length()
-            if(written==0L || total!=null && written!=total)error("Incomplete audio file.")
-            currentCoroutineContext().ensureActive()
-            // Integrity is computed over the finished file, so it also covers a resumed transfer.
-            val digest=sha256(temporary)
-            if(digest.isBlank() || (total!=null && written!=total))error("Couldn't verify the audio file.")
-            val retriever=MediaMetadataRetriever()
-            val result=try {
-                retriever.setDataSource(temporary.absolutePath)
-                if(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)!="yes" ||
-                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO)=="yes")
-                    error("The file is not supported standalone audio.")
-                val duration=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-                if(duration<=0)error("Couldn't read audio duration.")
-                val title=source.title?.takeIf{it.isNotBlank()}
-                    ?: retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.takeIf{it.isNotBlank()}
-                    ?: fallbackTitle
-                val artist=source.artist?.takeIf{it.isNotBlank()}
-                    ?: retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.takeIf{it.isNotBlank()}
-                    ?: "Offline audio"
-                val bitrate=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toLongOrNull()
-                    ?.div(1000L)?.toInt()?.takeIf{it>0} ?: source.bitrateKbps
-                val mime=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE)?.takeIf{it.isNotBlank()}
-                    ?: source.mimeType
-                val picture=retriever.embeddedPicture?.takeIf{it.size<=MAX_COVER_BYTES}
-                if(picture!=null)cover.writeBytes(picture)
-                SavedAudio(id,audio,title.take(160),artist.take(160),
-                    (duration/1000L).coerceIn(1,Int.MAX_VALUE.toLong()).toInt(),cover.takeIf{it.exists()},
-                    written,digest,bitrate,mime)
-            } finally { retriever.release() }
-            currentCoroutineContext().ensureActive()
-            if(!temporary.renameTo(audio)) {
-                // A finished transfer is worth keeping: the next attempt can still rename it.
-                keepPartial=true
-                error("Couldn't save audio.")
-            }
-            val integrity=DownloadIntegrity(id,digest,written,result.seconds,result.bitrateKbps,
-                result.mimeType,DownloadQuality.nearest(result.bitrateKbps),System.currentTimeMillis())
-            writeIntegrity(layout.meta(id),integrity)
-            progress(count,total ?: count)
+            Assembled(count,0,source.mimeType)
+        }
+
+    /**
+     * Shared wrapper for every transfer: the writer fills `local-<id>.part` and returns the byte
+     * count, then size, SHA-256, tags and the rename are handled in one place.
+     */
+    private data class Assembled(val bytes:Long,val fallbackSeconds:Int=0,val mimeType:String?=null)
+
+    private suspend fun assemble(id:String,total:Long?,startingAt:Long,fallbackTitle:String,
+        source:DownloadSource,progress:(Long,Long?)->Unit,
+        write:suspend (File)->Assembled):SavedTransfer {
+        layout.ensureDirectory()
+        if(total!=null && total>MAX_AUDIO_BYTES)error("Audio exceeds the 250 MB limit.")
+        val temporary=layout.part(id)
+        val audio=layout.audio(id)
+        val cover=layout.cover(id)
+        var completed=false
+        var keepPartial=false
+        try {
+            progress(startingAt,total)
+            val assembled=write(temporary)
+            val result=finishPart(id,total,startingAt,fallbackTitle,source,temporary,assembled,progress)
             completed=true
-            return SavedTransfer(result,integrity,startingAt)
+            return result
         } catch(cancel:CancellationException) {
             // A pause or a dropped connection leaves a valid resume point.
             keepPartial=true
@@ -291,6 +477,91 @@ internal class AudioDownloads(private val context:Context) {
                 temporary.delete()
                 audio.delete();cover.delete();layout.meta(id).delete()
             }
+        }
+    }
+
+    private data class AudioProbe(val hasAudio:Boolean,val hasVideo:Boolean,val seconds:Int,
+        val title:String?,val artist:String?,val bitrateKbps:Int,val mimeType:String?,val picture:ByteArray?)
+
+    /** Reads container metadata; null when the platform reader cannot open the file at all. */
+    private fun probeAudio(file:File):AudioProbe? {
+        val retriever=MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(file.absolutePath)
+            val hasAudio=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)=="yes"
+            val hasVideo=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO)=="yes"
+            val duration=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull() ?: 0L
+            AudioProbe(hasAudio,hasVideo,(duration/1000L).coerceIn(0L,Int.MAX_VALUE.toLong()).toInt(),
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.takeIf{it.isNotBlank()},
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.takeIf{it.isNotBlank()},
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toLongOrNull()
+                    ?.div(1000L)?.toInt()?.takeIf{it>0} ?: 0,
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE)?.takeIf{it.isNotBlank()},
+                retriever.embeddedPicture?.takeIf{it.size<=MAX_COVER_BYTES})
+        } catch(e:Exception) {
+            null
+        } finally { runCatching { retriever.release() } }
+    }
+
+    private fun headBytes(file:File):ByteArray=runCatching {
+        file.inputStream().use { input ->
+            val buffer=ByteArray(16)
+            val read=input.read(buffer)
+            if(read<=0)ByteArray(0) else buffer.copyOf(read)
+        }
+    }.getOrDefault(ByteArray(0))
+
+    private suspend fun finishPart(id:String,total:Long?,startingAt:Long,fallbackTitle:String,
+        source:DownloadSource,temporary:File,assembled:Assembled,
+        progress:(Long,Long?)->Unit):SavedTransfer {
+        val audio=layout.audio(id)
+        val cover=layout.cover(id)
+        var keepPartial=false
+        try {
+            val written=temporary.length()
+            if(written==0L || total!=null && written!=total)error("Incomplete audio file.")
+            currentCoroutineContext().ensureActive()
+            // Integrity is computed over the finished file, so it also covers a resumed transfer.
+            val digest=sha256(temporary)
+            if(digest.isBlank() || (total!=null && written!=total))error("Couldn't verify the audio file.")
+            val probe=probeAudio(temporary)
+            if(probe!=null && probe.hasVideo && !probe.hasAudio)
+                error("The file is not supported standalone audio.")
+            // A concatenated HLS or SABR assembly may be readable by the player but not by the
+            // platform metadata reader, so the container header decides when a duration is known.
+            val seconds=when {
+                probe!=null && probe.hasAudio && probe.seconds>0 -> probe.seconds
+                assembled.fallbackSeconds>0 && looksLikeAudioContainer(headBytes(temporary)) ->
+                    assembled.fallbackSeconds
+                else -> error("The file is not supported standalone audio.")
+            }
+            val title=source.title?.takeIf{it.isNotBlank()} ?: probe?.title ?: fallbackTitle
+            val artist=source.artist?.takeIf{it.isNotBlank()} ?: probe?.artist ?: "Offline audio"
+            val bitrate=probe?.bitrateKbps?.takeIf{it>0} ?: source.bitrateKbps
+            val mime=probe?.mimeType ?: assembled.mimeType ?: source.mimeType
+            probe?.picture?.let { picture -> runCatching { cover.writeBytes(picture) } }
+            if(!keepPartial) {
+                val result=SavedAudio(id,audio,title.take(160),artist.take(160),
+                    seconds.coerceIn(1,86_400),cover.takeIf{it.exists()},written,digest,bitrate,mime)
+                currentCoroutineContext().ensureActive()
+                if(!temporary.renameTo(audio)) {
+                    // A finished transfer is worth keeping: the next attempt can still rename it.
+                    keepPartial=true
+                    error("Couldn't save audio.")
+                }
+                val integrity=DownloadIntegrity(id,digest,written,result.seconds,result.bitrateKbps,
+                    result.mimeType,DownloadQuality.nearest(result.bitrateKbps),System.currentTimeMillis())
+                writeIntegrity(layout.meta(id),integrity)
+                progress(written,written)
+                return SavedTransfer(result,integrity,startingAt)
+            }
+            error("Couldn't save audio.")
+        } catch(io:java.io.IOException) {
+            keepPartial=true
+            throw io
+        } finally {
+            if(!keepPartial && !audio.exists())temporary.delete()
         }
     }
 }

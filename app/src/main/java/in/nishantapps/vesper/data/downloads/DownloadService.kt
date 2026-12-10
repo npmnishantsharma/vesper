@@ -16,6 +16,8 @@ import android.os.IBinder
 import android.os.SystemClock
 import `in`.nishantapps.vesper.MainActivity
 import `in`.nishantapps.vesper.data.catalog.InnerTubeClient
+import `in`.nishantapps.vesper.playback.AudioTransport
+import `in`.nishantapps.vesper.playback.InnerTubeXAudioProvider
 import `in`.nishantapps.vesper.playback.canSaveOffline
 import `in`.nishantapps.vesper.playback.playbackScope
 import kotlinx.coroutines.CancellationException
@@ -27,6 +29,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
@@ -247,11 +250,30 @@ class DownloadService:Service() {
                         if(task.scope!=playbackScope(this@DownloadService))
                             throw SavedCopyException("Sign in with the account that started this download.")
                         val video=task.uri.removePrefix("yt-track-")
-                        val stream=InnerTubeClient(this@DownloadService).resolveAudio(video,task.quality)
-                        if(!stream.canSaveOffline())throw SavedCopyException("No supported downloadable audio file.")
-                        if(stream.bitrateKbps>0)QualityCatalog.recordSingle("yt:"+video,stream.bitrateKbps,stream.mimeType)
-                        store.fetch(DownloadSource(stream.url,stream.headers,task.title,task.artist,
-                            stream.mimeType,stream.bitrateKbps),savedId,resumeFrom,task.validator,report,onValidator)
+                        val client=InnerTubeClient(this@DownloadService)
+                        val stream=client.resolveAudio(video,task.quality)
+                        if(stream.bitrateKbps>0)
+                            QualityCatalog.recordSingle("yt:"+video,stream.bitrateKbps,stream.mimeType)
+                        when {
+                            // A plain audio file: byte-exact resume and full verification.
+                            stream.canSaveOffline() -> store.fetch(DownloadSource(stream.url,stream.headers,
+                                task.title,task.artist,stream.mimeType,stream.bitrateKbps),savedId,resumeFrom,
+                                task.validator,report,onValidator)
+                            // A playlist: segments are concatenated, resuming at a segment boundary.
+                            stream.transport==AudioTransport.HLS -> store.fetchHls(stream.url,savedId,
+                                stream.headers,stream.bitrateKbps,stream.mimeType,task.title,report)
+                            // A session: byte ranges are written at their offsets and verified after.
+                            stream.transport==AudioTransport.SABR -> {
+                                val provider=InnerTubeXAudioProvider(client)
+                                try {
+                                    store.fetchSabr(provider.sabrChunks(stream).map { chunk ->
+                                        StreamChunk(chunk.startRange,chunk.endRangeExclusive,chunk.data)
+                                    },savedId,stream.contentLength,resumeFrom,task.seconds,
+                                        stream.mimeType,task.title,report)
+                                } finally { provider.close() }
+                            }
+                            else -> throw SavedCopyException("This track only streams in a format that can't be saved.")
+                        }
                     }
                     task.uri.startsWith("content://") || task.uri.startsWith("file://") ->
                         store.copy(Uri.parse(task.uri),task.title,savedId,report)

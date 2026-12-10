@@ -54,6 +54,7 @@ Android:
 | `DownloadQuality.kt` | Quality tiers, available-bitrate profiles and the format picker |
 | `DownloadModels.kt` | Task/progress models, persisted queue codec, resume plans, integrity verdicts, smart-download ranking, storage math |
 | `DownloadFiles.kt` | On-disk layout, saved-file validation, SHA-256, storage measurement |
+| `StreamDownloads.kt` | HLS playlist parsing, AES-128 decryption, segment resume state, SABR byte assembly, container sniffing |
 | `AudioDownloads.kt` | HTTP transfer with redirects, byte-exact resume, tag extraction, cover download, full verification |
 | `DownloadLyrics.kt` | Saves timed lyrics with the same keys the player reads |
 | `QualityCatalog.kt` | Bounded cache of the real audio formats seen per track |
@@ -75,6 +76,15 @@ Rules worth keeping:
   `LyricLineKey(playbackScope, trackId, seconds)` so offline playback finds them.
 - Quality badges never invent numbers: verified bitrates come from the formats
   the provider returned, and only unresolved catalog tracks show the tier ladder.
+- Transports are saved three ways: a plain file (`fetch`), an HLS playlist
+  (`fetchHls`) and a SABR session (`fetchSabr`). All three share one wrapper, so
+  size, SHA-256, tags, cover extraction and the integrity record are identical.
+- HLS resume is a segment boundary recorded in `<id>.hlsstate`; the state is
+  discarded when the playlist shape or the last segment changed, and a SABR
+  attempt never appends to an HLS partial file.
+- A concatenated assembly may be readable by ExoPlayer but not by
+  `MediaMetadataRetriever`. When the reader fails, the container header (fMP4,
+  MPEG-TS, WebM, Ogg, ADTS) decides, so a valid save is not reported as damaged.
 
 ## Local development error reporting
 

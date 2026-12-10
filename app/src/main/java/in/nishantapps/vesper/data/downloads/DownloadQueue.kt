@@ -41,6 +41,13 @@ internal object DownloadQueue {
     private fun queueFile(c:Context)=android.util.AtomicFile(File(c.noBackupFilesDir,"download_queue.json"))
     internal fun savedId(taskId:String)="local-$taskId"
 
+    /** Every partial artifact of a task: the byte file plus any transport-specific resume state. */
+    private fun partialsOf(c:Context,taskId:String):List<File> {
+        val layout=AudioDownloads(c).layout
+        val id=savedId(taskId)
+        return listOf(layout.part(id),layout.hlsState(id))
+    }
+
     fun init(c:Context) {
         if(initialized)return
         initialized=true
@@ -139,7 +146,7 @@ internal object DownloadQueue {
         val task=tasks.value.firstOrNull{it.id==id}
         update(c,tasks.value.filterNot{it.id==id})
         if(activeId.value==id)DownloadService.cancelActive(c,id)
-        task?.let{AudioDownloads(c).layout.part(savedId(it.id)).delete()}
+        task?.let{partialsOf(c,it.id).forEach{file->file.delete()}}
         clearProgress(id)
         refreshStorage(c)
     }
@@ -170,7 +177,7 @@ internal object DownloadQueue {
         val failed=tasks.value.filter{it.error!=null}
         if(failed.isEmpty())return
         update(c,tasks.value.filterNot{it.error!=null})
-        failed.forEach{AudioDownloads(c).layout.part(savedId(it.id)).delete()}
+        failed.forEach{task->partialsOf(c,task.id).forEach{file->file.delete()}}
         refreshStorage(c)
     }
 
@@ -187,7 +194,7 @@ internal object DownloadQueue {
         val active=activeId.value
         val removable=tasks.value.filter{it.id!=active}
         update(c,tasks.value.filter{it.id==active})
-        removable.forEach{AudioDownloads(c).layout.part(savedId(it.id)).delete()}
+        removable.forEach{task->partialsOf(c,task.id).forEach{file->file.delete()}}
         refreshStorage(c)
     }
 
