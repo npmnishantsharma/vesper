@@ -4,6 +4,8 @@ Notable user-facing changes to Vesper are recorded here. Versions follow the app
 
 ## [Unreleased]
 
+## [0.1.1] — 2026-12-10
+
 ### Added
 - True crossfade between tracks with 3–12 s overlap settings, equal-power fades and a readiness-aware player handoff.
 - Sleep timer (15/30/60 minutes) in player options.
@@ -16,10 +18,16 @@ Notable user-facing changes to Vesper are recorded here. Versions follow the app
 - Offline-first playback and adaptive crossfade for downloaded audio, with a Wi-Fi-only gate and account-aware authorization for catalog downloads.
 - HLS downloads: the audio playlist is parsed, AES-128 segments are decrypted and concatenated into one file, resuming at the last finished segment.
 - SABR downloads: the provider's streaming session is assembled byte range by byte range into a single verified file.
-- Downloads retry the other transports and quality tiers before failing, so a track is only refused when the provider serves it copy-protected.
+- Downloads can try supported transport and quality alternatives; provider access and offline availability still apply.
 - User-supplied download links accept HLS playlists as well as plain audio files, on any https host.
 
+- Up to two simultaneous downloads, with aggregate notification progress.
+- Actual reported audio format details, cached album-wide quality lookup, and compact quality details sheets.
+- Adaptive banner button contrast and simplified album header controls.
+- Per-device equalizer profiles and improved volume normalization.
+
 ### Changed
+- Removed cover-art editing from generated mixes and album screens; editable Vesper playlists retain it.
 - With crossfade off, playback uses native Media3 gapless transitions when the media and buffering permit.
 - Crossfade handles pause, buffering, focus loss, short tracks, late readiness, queue edits and seek discontinuities with safe fallbacks; setting changes apply to subsequent overlaps.
 - Audio-reactive visuals combine independent decoder observations using audible deck gains.
