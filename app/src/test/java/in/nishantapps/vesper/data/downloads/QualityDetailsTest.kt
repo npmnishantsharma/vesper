@@ -5,7 +5,7 @@ import org.junit.Test
 
 class QualityDetailsTest {
     @Test fun estimatedBadgesExplicitlyMarkEstimates(){
-        assertEquals(listOf("LQ ~64k","MQ ~160k","HQ ~256k"),estimatedQualityProfile().detailBadgeLabels())
+        assertEquals(listOf("Quality unknown"),estimatedQualityProfile().detailBadgeLabels())
     }
     @Test fun singleObservedFormatDoesNotInventOtherTiers(){
         val profile=TrackQualityProfile(listOf(QualityTier(DownloadQuality.MEDIUM,135,"Opus")),listOf(135),true)

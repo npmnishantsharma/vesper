@@ -432,7 +432,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                         boundsTransform={ _,_->tween(630,easing=FastOutSlowInEasing) }
                     )
                 } else Modifier
-                Box(Modifier.fillMaxSize()) {
+                AlbumBannerContrastScope(if(route==Screen.ALBUM)backdrop else null) {
                     // Album artwork stays visible, but fades into the shared fluid instead of
                     // replacing it with a separate opaque background.
                     if(route==Screen.ALBUM && backdrop != null) AlbumBackdrop(backdrop,artHandoff,transparentBody=true)
@@ -582,7 +582,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                     showAccountLogin=false
                 }
                 "quality-details" -> (m.qualityDetails ?: lastQuality)?.let{(track,profile)->
-                    QualityDetailsContent(track,profile,m::closeQualityDetails)
+                    QualityDetailsContent(track,profile,m::closeQualityDetails,m.qualityDetailsLoading,m.qualityDetailsError,m::refreshQualityDetails)
                 }
                 "song-menu" -> (m.songMenu ?: lastSong)?.let { target ->
                     Box(Modifier.fillMaxWidth()) {

@@ -44,6 +44,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -179,10 +184,91 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     var remoteBrowseError by mutableStateOf<String?>(null); private set
     internal var songMenu by mutableStateOf<SongMenuTarget?>(null); private set
     internal var qualityDetails by mutableStateOf<Pair<Track,TrackQualityProfile>?>(null);private set
-    internal fun openQualityDetails(track:Track,profile:TrackQualityProfile) {
-        qualityDetails=track to profile
+    internal var qualityDetailsLoading by mutableStateOf(false);private set
+    internal var qualityDetailsError by mutableStateOf<String?>(null);private set
+    private var qualityDetailsJob:Job?=null
+    private var qualityRevision by mutableLongStateOf(0L)
+    // Shared by the detail sheet and album prefetch. Keep one metadata request in flight.
+    private val qualityLookupMutex=Mutex()
+    private val qualityRetryAfter=LinkedHashMap<String,Long>()
+    private data class QualityLookup(val key:String,val localUri:Uri?,val videoId:String?)
+    private fun qualityLookupFor(track:Track):QualityLookup? {
+        val saved=savedCopyIdFor(track)
+        if(saved!=null) {
+            val file=savedAudioFile(downloadsDirectory(),saved) ?: return null
+            return QualityLookup("local:"+saved,Uri.fromFile(file),null)
+        }
+        if(track.isRemoteTrack) {
+            val key=qualityKeyFor(track) ?: return null
+            return QualityLookup(key,null,track.id.removePrefix("yt-track-"))
+        }
+        val uri=Uri.parse(track.uri)
+        if(uri.scheme !in setOf("content","file"))return null
+        return QualityLookup("local:"+track.id,uri,null)
     }
-    internal fun closeQualityDetails(){qualityDetails=null}
+    private suspend fun lookupTrackQuality(track:Track,revision:Long,force:Boolean=false):TrackQualityProfile? =
+        qualityLookupMutex.withLock {
+            currentCoroutineContext().ensureActive()
+            if(revision!=youtubeAccountRevision)return@withLock null
+            val target=qualityLookupFor(track) ?: return@withLock null
+            val cached=QualityCatalog.profile(target.key)
+            val now=System.currentTimeMillis()
+            if(!force && qualityCacheFresh(cached,target.videoId!=null,now))return@withLock cached
+            val retryKey=revision.toString()+":"+target.key
+            if(!force && (qualityRetryAfter[retryKey] ?: 0)>now)return@withLock null
+            val actual=try {
+                if(target.localUri!=null)withContext(Dispatchers.IO){readLocalQuality(target.localUri,track.seconds)}
+                else target.videoId?.let{youtube.audioQualityMetadata(it)}
+            } catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(e:Exception){null}
+            currentCoroutineContext().ensureActive()
+            if(revision!=youtubeAccountRevision)return@withLock null
+            if(actual!=null) {
+                if(target.localUri!=null)withContext(Dispatchers.IO){QualityCatalog.recordProfile(target.key,actual)}
+                qualityRetryAfter.remove(retryKey)
+            } else {
+                qualityRetryAfter[retryKey]=System.currentTimeMillis()+QUALITY_RETRY_COOLDOWN_MS
+                while(qualityRetryAfter.size>800)qualityRetryAfter.remove(qualityRetryAfter.keys.first())
+            }
+            actual
+        }
+
+    /** Called from the album composition, so leaving the page cancels remaining lookups.
+     * Fetch in track order, pause between tracks, and never block album navigation. */
+    internal suspend fun prefetchAlbumQualities(record:Record) {
+        if(record.isDemo || record.remoteKind==YouTubeKind.ARTIST)return
+        val revision=youtubeAccountRevision
+        val seen=mutableSetOf<String>()
+        for(track in record.tracks) {
+            currentCoroutineContext().ensureActive()
+            if(screen!=Screen.ALBUM || selected?.id!=record.id || revision!=youtubeAccountRevision)return
+            val target=qualityLookupFor(track) ?: continue
+            if(!seen.add(target.key))continue
+            if(qualityCacheFresh(QualityCatalog.profile(target.key),target.videoId!=null,System.currentTimeMillis()))continue
+            lookupTrackQuality(track,revision)
+            // Leave time for interactive requests and avoid bursts of player metadata calls.
+            delay(200)
+        }
+    }
+    internal fun openQualityDetails(track:Track,profile:TrackQualityProfile,force:Boolean=false) {
+        qualityDetailsJob?.cancel()
+        qualityDetails=track to profile
+        qualityDetailsError=null
+        val revision=youtubeAccountRevision
+        qualityDetailsLoading=true
+        qualityDetailsJob=viewModelScope.launch {
+            try {
+                val actual=lookupTrackQuality(track,revision,force)
+                if(qualityDetails?.first!=track || revision!=youtubeAccountRevision)return@launch
+                if(actual!=null)qualityDetails=track to actual
+                else qualityDetailsError="No confirmed format details were returned."
+            } catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(e:Exception){if(qualityDetails?.first==track)qualityDetailsError="Couldn't check audio quality."}
+            finally{if(qualityDetails?.first==track && currentCoroutineContext().isActive)qualityDetailsLoading=false}
+        }
+    }
+    internal fun refreshQualityDetails(){qualityDetails?.let{(track,profile)->openQualityDetails(track,profile,true)}}
+    internal fun closeQualityDetails(){qualityDetailsJob?.cancel();qualityDetails=null;qualityDetailsLoading=false;qualityDetailsError=null}
 
     internal fun openSongMenu(record:Record, track:Track? = record.tracks.firstOrNull()) {
         if(track!=null && !record.isDemo && record.source in setOf(Source.YOUTUBE,Source.LOCAL))
@@ -452,6 +538,8 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         remoteSearchError = null
         searchContinuation = null
         remoteKnown = remoteKnown.filter { it.id in liked }
+        closeQualityDetails()
+        qualityRetryAfter.clear()
         youtubeAccountRevision = youtubeSession.revision
         resetSmartShuffle()
         speedDialPins=SpeedDialCodec.decode(homePrefs.getString(speedDialPreferenceKey(),null))
@@ -1686,6 +1774,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     }
     private fun observeDownloads() {
         QualityCatalog.init(app)
+        viewModelScope.launch{QualityCatalog.revision.collect{qualityRevision=it}}
         DownloadQueue.init(app)
         prefs.registerOnSharedPreferenceChangeListener(downloadListener)
         viewModelScope.launch { DownloadQueue.tasks.collect { tasks ->
@@ -1847,29 +1936,30 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         validSavedAudioId(track.id) -> "local:"+track.id
         else -> null
     }
-    /** Real available qualities when they were observed, otherwise the provider ladder. */
-    private val localQualityFailures=mutableSetOf<String>()
-    private val estimatedProfile by lazy{estimatedQualityProfile()}
+    /** Cached observations only during list composition. Metadata inspection is on demand. */
+    private val unknownProfile=TrackQualityProfile()
     internal fun qualityProfileFor(track:Track):TrackQualityProfile? {
-        savedCopyIdFor(track)?.let{id->QualityCatalog.profile("local:"+id)?.let{return it}}
-        QualityCatalog.init(app)
+        @Suppress("UNUSED_VARIABLE") val observedRevision=qualityRevision
+        savedCopyIdFor(track)?.let{id->return QualityCatalog.profile("local:"+id) ?: unknownProfile}
         QualityCatalog.profile(qualityKeyFor(track))?.let{return it}
-        if(track.isRemoteTrack)return estimatedProfile
-        if(track.id in localQualityFailures)return null
-        return runCatching {
-            val uri=Uri.parse(track.uri)
-            val retriever=MediaMetadataRetriever()
-            try {
-                retriever.setDataSource(app,uri)
-                val bitrate=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)
-                    ?.toLongOrNull()?.div(1000L)?.toInt()?.takeIf{it>0}
-                val mime=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE)
-                bitrate?.let {
-                    QualityCatalog.recordSingle("local:"+track.id,it,mime)
-                    QualityCatalog.profile("local:"+track.id)
-                }
-            } finally { retriever.release() }
-        }.onFailure{localQualityFailures+=track.id}.getOrNull()
+        if(!track.isRemoteTrack)QualityCatalog.profile("local:"+track.id)?.let{return it}
+        return unknownProfile
+    }
+    private fun readLocalQuality(uri:Uri,seconds:Int):TrackQualityProfile? {
+        val extractor=android.media.MediaExtractor()
+        val retriever=MediaMetadataRetriever()
+        try {
+            extractor.setDataSource(app,uri,null)
+            val format=(0 until extractor.trackCount).map{extractor.getTrackFormat(it)}
+                .firstOrNull{it.getString(android.media.MediaFormat.KEY_MIME)?.startsWith("audio/")==true} ?: return null
+            val mime=format.getString(android.media.MediaFormat.KEY_MIME).orEmpty()
+            val bitrate=runCatching{format.getInteger(android.media.MediaFormat.KEY_BIT_RATE)/1000}.getOrNull()?.takeIf{it>0}
+                ?: runCatching{retriever.setDataSource(app,uri);retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toLongOrNull()?.div(1000L)?.toInt()}.getOrNull()
+                ?: return null
+            val sampleRate=runCatching{format.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE)}.getOrNull()?.takeIf{it>0}
+            val channels=runCatching{format.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT)}.getOrNull()?.takeIf{it>0}
+            return qualityProfile(listOf(AudioFormatInfo(bitrateKbps=bitrate,mimeType=mime,sampleRateHz=sampleRate,channelCount=channels)),System.currentTimeMillis())
+        } finally {extractor.release();retriever.release()}
     }
     internal fun qualityBadgeFor(track:Track):String?=qualityProfileFor(track)?.badge()
     internal fun downloadSizeBytes(id:String):Long=savedAudioFile(File(app.noBackupFilesDir,"downloads"),id)?.length() ?: 0L

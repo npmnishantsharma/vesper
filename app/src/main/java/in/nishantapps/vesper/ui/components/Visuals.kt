@@ -77,7 +77,7 @@ internal fun Modifier.frostedChrome(radius: Int, backdropBlurred: Boolean): Modi
 
 @Composable
 fun GlassIcon(icon: ImageVector, label:String, modifier:Modifier=Modifier, selected:Boolean=false,
-    size:Int=44, themed:Boolean=false, glyphSize:Int?=null, onClick:()->Unit) {
+    size:Int=44, themed:Boolean=false, glyphSize:Int?=null, foregroundOverride:Color?=null, backingOverride:Color?=null, onClick:()->Unit) {
     val interaction=remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(if(pressed).955f else 1f,spring(dampingRatio=.65f,stiffness=Spring.StiffnessMedium),label="glass press")
@@ -85,9 +85,11 @@ fun GlassIcon(icon: ImageVector, label:String, modifier:Modifier=Modifier, selec
     val tint=if(themed)Modifier.clip(CircleShape).background(Brush.verticalGradient(listOf(
         accent.copy(alpha=if(selected).26f else .11f),accent.copy(alpha=if(selected).11f else .035f))))
         else Modifier
-    Box(modifier.size(size.dp).graphicsLayer { scaleX=scale;scaleY=scale }.then(tint).glass(size/2,if(selected)1.35f else .82f)
+    val backing=if(backingOverride!=null)Modifier.clip(CircleShape).background(backingOverride) else Modifier
+    val selectedRim=if(selected && backingOverride!=null)Modifier.border(1.5.dp,accent.copy(alpha=.85f),CircleShape) else Modifier
+    Box(modifier.size(size.dp).graphicsLayer { scaleX=scale;scaleY=scale }.then(backing).then(tint).glass(size/2,if(selected)1.35f else .82f).then(selectedRim)
         .clickable(interactionSource=interaction,indication=null,role=Role.Button,onClick=onClick),contentAlignment=Alignment.Center) {
-        Icon(icon,label,tint=if(selected)Accent else Ink,modifier=Modifier.size((glyphSize ?: if(size>52)30 else 22).dp))
+        Icon(icon,label,tint=foregroundOverride ?: if(selected)Accent else Ink,modifier=Modifier.size((glyphSize ?: if(size>52)30 else 22).dp))
     }
 }
 

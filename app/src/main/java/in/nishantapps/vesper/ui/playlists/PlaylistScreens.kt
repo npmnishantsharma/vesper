@@ -4,6 +4,7 @@ import `in`.nishantapps.vesper.core.model.*
 import `in`.nishantapps.vesper.core.state.RoomModel
 import `in`.nishantapps.vesper.data.playlists.*
 import `in`.nishantapps.vesper.ui.components.*
+import `in`.nishantapps.vesper.ui.album.BannerGlassIcon
 import `in`.nishantapps.vesper.ui.player.ReorderableQueueList
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -38,11 +39,11 @@ internal fun NativePlaylistScreen(m:RoomModel,record:Record,more:(String)->Unit,
     }
     Column(Modifier.fillMaxSize().padding(horizontal=20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
         Row(Modifier.fillMaxWidth().height(53.dp),verticalAlignment=Alignment.CenterVertically) {
-            GlassIcon(RecordIcons.Down,"Back",onClick=m::back)
+            BannerGlassIcon(RecordIcons.Down,"Back",onClick=m::back)
             Spacer(Modifier.weight(1f))
             Eyebrow("PLAYLIST",Muted)
             Spacer(Modifier.weight(1f))
-            GlassIcon(RecordIcons.More,"Playlist options"){more("Playlist options")}
+            BannerGlassIcon(RecordIcons.More,"Playlist options"){more("Playlist options")}
         }
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(16.dp)) {
             Cover(record,Modifier.size(112.dp).clip(RoundedCornerShape(16.dp)))
@@ -53,15 +54,15 @@ internal fun NativePlaylistScreen(m:RoomModel,record:Record,more:(String)->Unit,
             }
         }
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(9.dp)) {
-            GlassIcon(RecordIcons.Play,"Play playlist",size=54,selected=true) {
+            BannerGlassIcon(RecordIcons.Play,"Play playlist",size=54,selected=true) {
                 if(visible.isNotEmpty())m.play(record.copy(tracks=visible))
                 else m.message="Add songs to this playlist first."
             }
-            GlassIcon(RecordIcons.Shuffle,"Shuffle playlist",size=46) {
+            BannerGlassIcon(RecordIcons.Shuffle,"Shuffle playlist",size=46) {
                 if(visible.isNotEmpty())m.play(record.copy(tracks=visible),visible.indices.random(),true)
             }
             if(FeatureFlags.DOWNLOADS && record.tracks.any{it.isRemoteTrack})
-                GlassIcon(RecordIcons.Download,"Download playlist",size=46){m.downloadCollection(record)}
+                BannerGlassIcon(RecordIcons.Download,"Download playlist",size=46){m.downloadCollection(record)}
             Spacer(Modifier.weight(1f))
             GlassActionButton(onClick={more("Playlist songs")}) { Icon(RecordIcons.Add,null);Spacer(Modifier.width(5.dp));Text("Add songs") }
         }

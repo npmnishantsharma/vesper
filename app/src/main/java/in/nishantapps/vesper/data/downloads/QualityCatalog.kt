@@ -3,9 +3,10 @@ package `in`.nishantapps.vesper.data.downloads
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlinx.coroutines.flow.MutableStateFlow
 
 internal object QualityCatalogCodec {
-    private fun tierJson(tier:QualityTier)=JSONObject().put("q",tier.quality.name).put("k",tier.kbps).put("c",tier.codec)
+    private fun tierJson(tier:QualityTier)=JSONObject().put("q",tier.quality.name).put("k",tier.kbps).put("c",tier.codec).put("sr",tier.sampleRateHz).put("ch",tier.channelCount).put("bytes",tier.contentBytes).put("mime",tier.mimeType)
 
     fun encode(entries:Map<String,TrackQualityProfile>):String=JSONObject().put("v",1).put("items",
         JSONArray().apply {
@@ -30,13 +31,17 @@ internal object QualityCatalogCodec {
                     val tier=array.optJSONObject(index) ?: return@mapNotNull null
                     val quality=DownloadQuality.entries.firstOrNull{it.name==tier.optString("q")} ?: return@mapNotNull null
                     val kbps=tier.optInt("k",0)
-                    if(kbps !in 8..1536)return@mapNotNull null
-                    QualityTier(quality,kbps,tier.optString("c"))
+                    if(kbps !in 8..MAX_QUALITY_KBPS)return@mapNotNull null
+                    QualityTier(quality,kbps,tier.optString("c").take(40),
+                        tier.optInt("sr").takeIf{it in 8000..768000},
+                        tier.optInt("ch").takeIf{it in 1..32},
+                        tier.optLong("bytes").takeIf{it>0},
+                        tier.optString("mime").take(80))
                 }
             }.orEmpty()
             if(tiers.isEmpty())return@forEach
             val bitrates=o.optJSONArray("b")?.let { array ->
-                (0 until minOf(array.length(),4)).mapNotNull{array.optInt(it,0).takeIf{k->k in 8..1536}}
+                (0 until minOf(array.length(),4)).mapNotNull{array.optInt(it,0).takeIf{k->k in 8..MAX_QUALITY_KBPS}}
             }.orEmpty().sorted()
             result[key]=TrackQualityProfile(tiers,bitrates,o.optBoolean("verified",true),
                 o.optLong("at",0).coerceAtLeast(0))
@@ -56,6 +61,7 @@ internal object QualityCatalog {
     private val entries=LinkedHashMap<String,TrackQualityProfile>()
     private var prefs:android.content.SharedPreferences?=null
     private var loaded=false
+    val revision=MutableStateFlow(0L)
 
     @Synchronized fun init(context:Context) {
         if(loaded)return
@@ -64,6 +70,7 @@ internal object QualityCatalog {
         val saved=QualityCatalogCodec.decode(runCatching{prefs?.getString("catalog",null)}.getOrNull())
         entries.clear()
         entries.putAll(saved)
+        revision.value++
     }
 
     @Synchronized fun profile(key:String?):TrackQualityProfile?=key?.let{entries[it]?.takeIf{p->p.tiers.isNotEmpty()}}
@@ -73,8 +80,11 @@ internal object QualityCatalog {
         put(key,profile)
     }
 
+    @Synchronized fun recordProfile(key:String,profile:TrackQualityProfile){if(profile.verified && profile.tiers.isNotEmpty())put(key,profile)}
+
     @Synchronized fun recordSingle(key:String?,kbps:Int,mimeType:String?,now:Long=System.currentTimeMillis()) {
-        if(kbps !in 8..1536)return
+        if(kbps !in 8..MAX_QUALITY_KBPS)return
+        if(key?.startsWith("yt:")==true && (entries[key]?.tiers?.size ?: 0)>1)return
         val codec=codecLabel(mimeType.orEmpty())
         val quality=DownloadQuality.nearest(kbps)
         put(key,TrackQualityProfile(listOf(QualityTier(quality,kbps,codec)),listOf(kbps),true,now))
@@ -82,7 +92,7 @@ internal object QualityCatalog {
 
     @Synchronized fun forget(key:String?) {
         if(key==null)return
-        if(entries.remove(key)!=null)persist()
+        if(entries.remove(key)!=null){persist();revision.value++}
     }
 
     fun snapshot():Map<String,TrackQualityProfile> = synchronized(this) { LinkedHashMap(entries) }
@@ -90,7 +100,8 @@ internal object QualityCatalog {
     private fun put(key:String?,profile:TrackQualityProfile) {
         val clean=key?.trim()?.takeIf{it.isNotBlank()}?.take(160) ?: return
         val previous=entries[clean]
-        if(previous!=null && previous.matches(profile))return
+        if(previous!=null && previous.matches(profile) &&
+            profile.updatedAt-previous.updatedAt in 0 until QUALITY_CACHE_TTL_MS)return
         entries.remove(clean)
         entries[clean]=profile
         while(entries.size>QualityCatalogCodec.MAX_ENTRIES) {
@@ -98,6 +109,7 @@ internal object QualityCatalog {
             entries.remove(oldest)
         }
         persist()
+        revision.value++
     }
 
     private fun persist() {

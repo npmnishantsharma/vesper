@@ -11,6 +11,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,7 +39,7 @@ internal fun QualityBadges(profile:TrackQualityProfile,modifier:Modifier=Modifie
     val labels=profile.detailBadgeLabels()
     Row(modifier.then(if(onClick!=null)Modifier.clickable(role=Role.Button,onClickLabel="Audio quality details",onClick=onClick) else Modifier)
         .semantics { contentDescription=if(profile.verified)"Observed audio quality: "+profile.bitrateLabel()
-            else "Estimated low, medium and high quality. Tap for details." },
+            else "Audio quality unknown. Tap for details." },
         horizontalArrangement=Arrangement.spacedBy(3.dp),verticalAlignment=Alignment.CenterVertically) {
         labels.forEachIndexed { index,label ->
             QualityPill(label,profile.verified && index==labels.lastIndex)
@@ -50,39 +51,46 @@ internal fun QualityBadges(profile:TrackQualityProfile,modifier:Modifier=Modifie
 }
 
 @Composable
-internal fun QualityDetailsContent(track:Track,profile:TrackQualityProfile,onClose:()->Unit) {
+internal fun QualityDetailsContent(track:Track,profile:TrackQualityProfile,onClose:()->Unit,loading:Boolean=false,error:String?=null,onRefresh:()->Unit={}) {
     val observed=profile.verified
     val single=observed && profile.bitrates.distinct().size<=1
+    val tiers=if(!observed)emptyList() else if(single)listOfNotNull(profile.highest)
+        else DownloadQuality.ladder.mapNotNull(profile::tier).distinctBy{it.kbps to it.codec}
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
-        .padding(horizontal=22.dp,vertical=16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-        Text("Audio quality",color=Ink,fontSize=23.sp,fontWeight=FontWeight.Medium)
-        Text(track.title,color=Ink,fontSize=16.sp,fontWeight=FontWeight.Medium)
-        track.artist?.takeIf{it.isNotBlank()}?.let{Text(it,color=Muted,fontSize=13.sp)}
-        Text(if(!observed)"Estimated quality tiers · not yet resolved"
-            else if(single)"Observed audio format · other tiers unconfirmed" else "Previously observed audio formats",
-            color=Accent,fontSize=12.sp,fontWeight=FontWeight.Medium)
-        val tiers=if(single)listOfNotNull(profile.highest) else DownloadQuality.ladder.mapNotNull(profile::tier)
-        tiers.forEach{tier->
-            Row(Modifier.fillMaxWidth().glass(18,.7f).padding(14.dp),verticalAlignment=Alignment.CenterVertically) {
-                Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
-                    Text(if(single)"Observed format" else tier.quality.label+" quality ("+tier.quality.short+")",
-                        color=Ink,fontSize=15.sp,fontWeight=FontWeight.Medium)
-                    Text(if(!observed)when(tier.quality) {
-                        DownloadQuality.LOW->"Smaller files and less data"
-                        DownloadQuality.MEDIUM->"Balance of audio quality and file size"
-                        DownloadQuality.HIGH->"Higher bitrate, more data"
-                    } else tier.codec.takeIf{it.isNotBlank()}?.let{"Reported format: "+it} ?: "Format not reported",
-                        color=Muted,fontSize=12.sp)
-                    estimatedAudioBytes(tier.kbps,track.seconds)?.let{Text("Approx. "+formatBytes(it),color=Muted,fontSize=12.sp)}
+        .padding(start=22.dp,end=22.dp,top=8.dp,bottom=20.dp)) {
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+            Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
+                Text("Audio quality",color=Ink,fontSize=21.sp,fontWeight=FontWeight.Medium)
+                Text(track.title,color=Muted,fontSize=13.sp,maxLines=2)
+            }
+            GlassIcon(RecordIcons.Close,"Close audio quality",size=36,onClick=onClose)
+        }
+        Spacer(Modifier.height(12.dp))
+        tiers.forEachIndexed{index,tier->
+            if(index>0)HorizontalDivider(color=Ink.copy(alpha=.08f))
+            Row(Modifier.fillMaxWidth().heightIn(min=48.dp).padding(vertical=7.dp),
+                verticalAlignment=Alignment.CenterVertically) {
+                Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(2.dp)) {
+                    Text(if(single)"Audio format" else tier.quality.label+" quality",
+                        color=Ink,fontSize=14.sp,fontWeight=FontWeight.Medium)
+                    val codec=tier.codec.takeIf{it.isNotBlank()}
+                    val encoding=encodingLabel(tier.codec)
+                    val details=listOfNotNull(codec,encoding.takeIf{it!="Unknown"}?.removeSuffix(" encoding"))
+                    if(details.isNotEmpty())Text(details.joinToString(" · "),color=Muted,fontSize=11.sp)
                 }
-                Text((if(observed)"" else "~")+tier.kbps+" kbps",color=Accent,fontSize=16.sp,fontWeight=FontWeight.Medium)
+                Text(tier.kbps.toString()+" kbps",color=Accent,fontSize=15.sp,fontWeight=FontWeight.Medium)
             }
         }
-        if(observed && profile.bitrates.isNotEmpty())Text("Observed bitrates: "+profile.bitrateLabel(),color=Muted,fontSize=12.sp)
-        Text(if(!observed)"These are target bitrates, not confirmed formats for this song. Actual formats can vary by source and account."
-            else "Bitrates reflect formats observed previously, not a guarantee of current availability. File sizes are estimates; codec, encoding and source also affect sound quality.",
-            color=Muted,fontSize=12.sp,lineHeight=18.sp)
-        GlassActionButton(onClick=onClose,modifier=Modifier.fillMaxWidth()){Text("Done")}
+        if(loading || tiers.isEmpty() || error!=null) {
+            Spacer(Modifier.height(8.dp))
+            Text(if(loading)"Checking quality…" else if(error!=null && tiers.isNotEmpty())"Showing saved quality details."
+                else error ?: "Quality unavailable.",color=Muted,fontSize=12.sp)
+        }
+        if(error!=null && !loading) {
+            Spacer(Modifier.height(6.dp))
+            Text("Retry",Modifier.clickable(role=Role.Button,onClick=onRefresh).padding(vertical=10.dp),
+                color=Accent,fontSize=13.sp,fontWeight=FontWeight.Medium)
+        }
     }
 }
 

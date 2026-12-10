@@ -5,6 +5,9 @@ import `in`.nishantapps.vesper.core.model.*
 import `in`.nishantapps.vesper.data.account.*
 import `in`.nishantapps.vesper.data.artwork.*
 import `in`.nishantapps.vesper.data.downloads.QualityCatalog
+import `in`.nishantapps.vesper.data.downloads.reportedAudioMetadata
+import `in`.nishantapps.vesper.data.downloads.qualityProfile
+import `in`.nishantapps.vesper.data.downloads.TrackQualityProfile
 import `in`.nishantapps.vesper.playback.*
 import `in`.nishantapps.vesper.playback.lyrics.*
 import `in`.nishantapps.vesper.ui.home.*
@@ -13,6 +16,8 @@ import android.content.Context
 import android.net.Uri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
 import org.json.JSONObject
 import org.brotli.dec.BrotliInputStream
@@ -521,6 +526,25 @@ class InnerTubeClient(context: Context) {
 
     suspend fun playerInfo(videoId: String): JSONObject = withContext(Dispatchers.IO) {
         playerDocument(videoId)
+    }
+
+    /** Read reported format properties only; never resolve or fetch audio for a quality badge. */
+    internal suspend fun audioQualityMetadata(videoId:String):TrackQualityProfile? {
+        val revision=session.revision
+        val connected=session.enabled
+        val response=playerInfo(videoId)
+        currentCoroutineContext().ensureActive()
+        if(revision!=session.revision || connected!=session.enabled)return null
+        val formats=reportedAudioMetadata(response)
+        val profile=qualityProfile(formats,System.currentTimeMillis()) ?: return null
+        withContext(Dispatchers.IO) {
+            currentCoroutineContext().ensureActive()
+            if(revision==session.revision && connected==session.enabled) {
+                QualityCatalog.init(appContext)
+                QualityCatalog.record("yt:"+videoId,formats)
+            }
+        }
+        return profile
     }
 
     /** Refresh cached public page configuration; retry only with the unchanged account. */

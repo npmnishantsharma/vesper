@@ -47,9 +47,9 @@ class DownloadQualityTest {
     @Test fun badgeAndDescriptionNeverInventBitrates() {
         val estimated=estimatedQualityProfile()
         assertFalse(estimated.verified)
-        assertEquals("LQ·MQ·HQ",estimated.badge())
+        assertEquals("Quality unknown",estimated.badge())
         assertTrue(estimated.bitrates.isEmpty())
-        assertTrue(estimated.contentDescription().contains("low, medium and high"))
+        assertTrue(estimated.contentDescription().contains("unknown"))
         val verified=qualityProfile(formats(64,128,256))!!
         assertEquals("64k·128k·256k",verified.badge())
         assertEquals("64 / 128 / 256 kbps",verified.bitrateLabel())
