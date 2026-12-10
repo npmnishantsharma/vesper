@@ -20,3 +20,4 @@ diagnostics/static/index.html
 keystore.properties
 signing.properties
 release-assets/
+*.patch

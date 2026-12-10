@@ -144,17 +144,6 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
     val audio=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){ it?.let { uri->m.importAudio(uri) } }
     val offlineAudio=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){ it?.let { uri->m.importAudio(uri,downloaded=true) } }
     val playlistImport=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(m::importPlaylistFile) }
-    // Download progress is useful only if notifications are allowed; ask once, when useful.
-    val notificationPermission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
-    val context=androidx.compose.ui.platform.LocalContext.current
-    val hasDownloads=m.hasActiveDownloads
-    if(hasDownloads && android.os.Build.VERSION.SDK_INT>=33) {
-        LaunchedEffect(Unit) {
-            val granted=context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)==
-                android.content.pm.PackageManager.PERMISSION_GRANTED
-            if(!granted)notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-        }
-    }
     var exportId by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     val exportJson=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         exportId?.let { id -> if(uri!=null)m.exportPlaylistFile(id,uri) }
@@ -192,6 +181,15 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
     LaunchedEffect(homeEditing) { if(!homeEditing) { homePicker=false;homeMenu=null } }
     val editingHome = m.screen==Screen.HOME && homeEditing
     val context=androidx.compose.ui.platform.LocalContext.current
+    // Download progress is only useful if notifications are allowed; ask once, when useful.
+    val notificationPermission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    if(m.hasActiveDownloads && android.os.Build.VERSION.SDK_INT>=33) {
+        LaunchedEffect(Unit) {
+            val granted=context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+            if(!granted)notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
     val tour=remember(context){TourController(context.applicationContext)}
     val tourRegistry=remember{TourRegistry()}
     val tourTarget=tour.step?.target?.let { tourRegistry.bounds[it] }?.takeIf{it.width>0 && it.height>0}
