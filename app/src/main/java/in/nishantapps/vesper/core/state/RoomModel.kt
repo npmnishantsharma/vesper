@@ -1638,7 +1638,6 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     internal val downloadFailedCount get()=downloadTasks.count{it.error!=null}
     internal var downloadsPausedAll by mutableStateOf(DownloadQueue.pausedAll.value); private set
     internal val hasActiveDownloads get()=downloadTasks.any{it.error==null}
-    internal val downloadStorageBytes get()=downloadStorage.audioBytes+downloadStorage.coverBytes+downloadStorage.lyricBytes
 
     internal var downloadQuality by mutableStateOf(runCatching{DownloadQuality.valueOf(prefs.getString("download_quality","HIGH")!!)}.getOrDefault(DownloadQuality.HIGH));private set
     internal var downloadWifiOnly by mutableStateOf(prefs.getBoolean("download_wifi_only",true)); private set
@@ -1866,7 +1865,6 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     }
     internal fun qualityBadgeFor(track:Track):String?=qualityProfileFor(track)?.badge()
     internal fun downloadSizeBytes(id:String):Long=savedAudioFile(File(app.noBackupFilesDir,"downloads"),id)?.length() ?: 0L
-    internal fun isTrackDownloaded(track:Track):Boolean=savedCopyIdFor(track)!=null
 
     // ---- Integrity ---------------------------------------------------------
     internal fun verifyDownloads() {

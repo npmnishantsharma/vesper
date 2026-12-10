@@ -20,6 +20,7 @@ import `in`.nishantapps.vesper.playback.AudioTransport
 import `in`.nishantapps.vesper.playback.InnerTubeXAudioProvider
 import `in`.nishantapps.vesper.playback.canSaveOffline
 import `in`.nishantapps.vesper.playback.playbackScope
+import com.metrolist.innertubex.extraction.AudioQuality
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -308,64 +309,88 @@ class DownloadService:Service() {
      * Saves a catalog track through whatever transport the provider offers. When the first
      * transport fails the other transports and the other quality tiers are tried, so only a
      * genuinely unsaveable stream (copy-protected DRM) ends the task.
+     *
+     * Resolution goes through the playback provider (`InnerTubeXAudioProvider`), not the catalog
+     * client: a connected account's player document usually carries only `serverAbrStreamingUrl`,
+     * and the catalog resolver refuses that while the provider builds the SABR bootstrap. The
+     * provider instance is reused for the SABR chunks so bootstrap and auth stay consistent; the
+     * catalog resolver stays as a second attempt per tier.
      */
+    /** Download quality mapped onto the playback extractor's tiers. */
+    private fun DownloadQuality.playbackQuality():AudioQuality=when(this) {
+        DownloadQuality.LOW -> AudioQuality.LOW
+        DownloadQuality.HIGH -> AudioQuality.HIGH
+        // Not every innertubex build exposes a middle tier; the highest one is the safe choice.
+        DownloadQuality.MEDIUM -> AudioQuality.values().firstOrNull{it.name=="MEDIUM"} ?: AudioQuality.HIGH
+    }
+
     private suspend fun saveCatalog(store:AudioDownloads,task:DownloadTask,savedId:String,resumeFrom:Long,
         report:(Long,Long?)->Unit,onValidator:(String?,Long?)->Unit):SavedTransfer {
         if(task.scope!=playbackScope(this))throw SavedCopyException("Sign in with the account that started this download.")
         val video=task.uri.removePrefix("yt-track-")
         val client=InnerTubeClient(this)
+        val provider=InnerTubeXAudioProvider(client)
         val tiers=linkedSetOf(task.quality).apply { DownloadQuality.entries.forEach{add(it)} }
         var last:Exception?=null
         var first=true
-        for(tier in tiers) {
-            val tag="task="+DownloadLog.task(task.id)+" quality="+tier.name
-            DownloadLog.info("resolve_started",tag)
-            val stream=try {
-                client.resolveAudio(video,tier)
-            } catch(cancel:CancellationException) {
-                throw cancel
-            } catch(error:Exception) {
-                DownloadLog.failure("resolve_failed",error,tag)
-                last=error
-                continue
-            }
-            DownloadLog.info("stream_resolved","$tag transport="+stream.transport.name+" bitrate_kbps="+stream.bitrateKbps+" bytes="+(stream.contentLength ?: -1))
-            if(stream.bitrateKbps>0)
-                QualityCatalog.recordSingle("yt:"+video,stream.bitrateKbps,stream.mimeType)
-            try {
-                val attemptResume=if(first)resumeFrom else 0L
-                DownloadLog.info("transport_attempt","$tag transport="+stream.transport.name+" resume_bytes=$attemptResume")
-                return when {
-                    // A plain audio file: byte-exact resume and full verification.
-                    stream.canSaveOffline() -> store.fetch(DownloadSource(stream.url,stream.headers,
-                        task.title,task.artist,stream.mimeType,stream.bitrateKbps),savedId,attemptResume,
-                        if(first)task.validator else null,report,onValidator)
-                    // A playlist: segments are fetched, decrypted and concatenated.
-                    stream.transport==AudioTransport.HLS -> store.fetchHls(stream.url,savedId,stream.headers,
-                        stream.bitrateKbps,stream.mimeType,false,task.title,report)
-                    // A session: byte ranges are assembled into one verified file.
-                    stream.transport==AudioTransport.SABR -> {
-                        val provider=InnerTubeXAudioProvider(client)
-                        try {
-                            store.fetchSabr(provider.sabrChunks(stream).map { chunk ->
+        try {
+            for(tier in tiers) {
+                val tag="task="+DownloadLog.task(task.id)+" quality="+tier.name
+                DownloadLog.info("resolve_started","$tag path=provider")
+                val stream=try {
+                    provider.resolveAudio(video,tier.playbackQuality())
+                } catch(cancel:CancellationException) {
+                    throw cancel
+                } catch(error:Exception) {
+                    DownloadLog.failure("resolve_provider_failed",error,tag)
+                    // Simpler second attempt: only plain URLs and HLS manifests, no SABR.
+                    try {
+                        DownloadLog.info("resolve_started","$tag path=catalog")
+                        client.resolveAudio(video,tier)
+                    } catch(cancel:CancellationException) {
+                        throw cancel
+                    } catch(fallback:Exception) {
+                        DownloadLog.failure("resolve_failed",fallback,tag)
+                        last=fallback
+                        continue
+                    }
+                }
+                DownloadLog.info("stream_resolved","$tag transport="+stream.transport.name+" bitrate_kbps="+stream.bitrateKbps+" bytes="+(stream.contentLength ?: -1))
+                if(stream.bitrateKbps>0)
+                    QualityCatalog.recordSingle("yt:"+video,stream.bitrateKbps,stream.mimeType)
+                try {
+                    val attemptResume=if(first)resumeFrom else 0L
+                    DownloadLog.info("transport_attempt","$tag transport="+stream.transport.name+" resume_bytes=$attemptResume")
+                    return when {
+                        // A plain audio file: byte-exact resume and full verification.
+                        stream.canSaveOffline() -> store.fetch(DownloadSource(stream.url,stream.headers,
+                            task.title,task.artist,stream.mimeType,stream.bitrateKbps),savedId,attemptResume,
+                            if(first)task.validator else null,report,onValidator)
+                        // A playlist: segments are fetched, decrypted and concatenated.
+                        stream.transport==AudioTransport.HLS -> store.fetchHls(stream.url,savedId,stream.headers,
+                            stream.bitrateKbps,stream.mimeType,false,task.title,report)
+                        // A session: byte ranges are assembled into one verified file.
+                        stream.transport==AudioTransport.SABR -> store.fetchSabr(
+                            provider.sabrChunks(stream).map { chunk ->
                                 StreamChunk(chunk.startRange,chunk.endRangeExclusive,chunk.data)
                             },savedId,stream.contentLength,attemptResume,task.seconds,stream.mimeType,
-                                task.title,report)
-                        } finally { provider.close() }
+                            task.title,report)
+                        else -> throw StreamAttemptFailed(
+                            "This track only streams in a copy-protected format that can't be saved.")
                     }
-                    else -> throw StreamAttemptFailed(
-                        "This track only streams in a copy-protected format that can't be saved.")
+                } catch(cancel:CancellationException) {
+                    throw cancel
+                } catch(error:SavedCopyException) {
+                    throw error
+                } catch(error:Exception) {
+                    DownloadLog.failure("transport_failed_fallback",error,tag)
+                    last=error
+                } finally {
+                    first=false
                 }
-            } catch(cancel:CancellationException) {
-                throw cancel
-            } catch(error:SavedCopyException) {
-                throw error
-            } catch(error:Exception) {
-                DownloadLog.failure("transport_failed_fallback",error,tag)
-                last=error
-            } finally {
-                first=false
             }
+        } finally {
+            runCatching { provider.close() }
         }
         throw SavedCopyException(last?.message?.takeIf{it.isNotBlank()}
             ?: "No supported downloadable audio file.")

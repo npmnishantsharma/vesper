@@ -26,7 +26,7 @@ internal fun DownloadsManagerContent(m:RoomModel,onDownloadAudio:()->Unit,onImpo
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Headline("Downloads",30)
-                Text("Offline copies, queue and storage",color=Muted,fontSize=12.sp)
+                Text(downloadHeadline(m),color=Muted,fontSize=12.sp)
             }
             if(onClose!=null)GlassIcon(RecordIcons.Close,"Close downloads",onClick=onClose)
         }
@@ -81,6 +81,17 @@ internal fun DownloadsSection(m:RoomModel,manage:()->Unit,onDownloadAudio:()->Un
         }
         GlassActionButton(onClick=onImport,modifier=Modifier.fillMaxWidth()){Text("Import audio from this device")}
     }
+}
+
+/** One line of queue state, so paused and failed work is visible without scrolling. */
+private fun downloadHeadline(m:RoomModel):String {
+    val parts=buildList {
+        if(m.downloadActiveCount>0)add(m.downloadActiveCount.toString()+" downloading")
+        if(m.downloadQueuedCount>0)add(m.downloadQueuedCount.toString()+" queued")
+        if(m.downloadPausedCount>0)add(m.downloadPausedCount.toString()+" paused")
+        if(m.downloadFailedCount>0)add(m.downloadFailedCount.toString()+" failed")
+    }
+    return if(parts.isEmpty())"Offline copies, queue and storage" else parts.joinToString(" · ")
 }
 
 @Composable
