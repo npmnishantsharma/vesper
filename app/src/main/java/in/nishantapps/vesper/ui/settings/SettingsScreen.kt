@@ -24,7 +24,7 @@ import androidx.compose.ui.unit.sp
 @Composable
 internal fun SettingsScreen(
     m:RoomModel, scroll:ScrollState, topClearance:Dp,bottomClearance:Dp,
-    account:()->Unit,customize:()->Unit,playback:()->Unit,resetHome:()->Unit,background:()->Unit,openInsights:()->Unit,playerAppearance:()->Unit,miniAppearance:()->Unit,lyricsAppearance:()->Unit,replayTour:()->Unit,checkUpdates:()->Unit,playerSettings:()->Unit,downloads:()->Unit
+    account:()->Unit,customize:()->Unit,playback:()->Unit,resetHome:()->Unit,background:()->Unit,openInsights:()->Unit,playerAppearance:()->Unit,miniAppearance:()->Unit,lyricsAppearance:()->Unit,replayTour:()->Unit,checkUpdates:()->Unit,changelog:()->Unit,playerSettings:()->Unit,downloads:()->Unit
 ) {
     val options=m.homePreferences
     Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal=20.dp)
@@ -138,6 +138,8 @@ internal fun SettingsScreen(
         }
         SettingsGroup("About") {
             SettingsLink("Check for updates","Find the latest stable Vesper release",checkUpdates)
+            SettingsDivider()
+            SettingsLink("Changelog",if(BuildConfig.DEBUG)"Preview the previous release" else "See what is new in Vesper",changelog)
             SettingsDivider()
             SettingsLink("Replay introduction","See the Vesper spotlight tour again",replayTour)
             SettingsDivider()

@@ -4,6 +4,7 @@ import `in`.nishantapps.vesper.core.diagnostics.*
 import `in`.nishantapps.vesper.core.model.*
 import `in`.nishantapps.vesper.core.state.*
 import `in`.nishantapps.vesper.data.home.*
+import `in`.nishantapps.vesper.data.updates.*
 import `in`.nishantapps.vesper.playback.*
 import `in`.nishantapps.vesper.playback.insights.*
 import `in`.nishantapps.vesper.ui.insights.*
@@ -90,6 +91,7 @@ import kotlin.math.*
 
 class MainActivity : ComponentActivity() {
     private val room by viewModels<RoomModel>()
+    private val updates by viewModels<UpdateController>()
     private var widgetOpen by mutableStateOf(false)
     private fun handleWidgetIntent(intent:Intent?) {
         widgetOpen=intent?.action==`in`.nishantapps.vesper.widget.WidgetActionReceiver.OPEN
@@ -104,11 +106,12 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         hideStatusBar()
         handleWidgetIntent(intent)
+        updates.start()
         setContent {
             LaunchedEffect(widgetOpen,room.currentRecord) {
                 if(widgetOpen){room.showPlayer();widgetOpen=false}
             }
-            RecordRoom(room)
+            RecordRoom(room,updates)
         }
     }
 
@@ -134,7 +137,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 @Composable
-fun RecordRoom(m:RoomModel) {
+internal fun RecordRoom(m:RoomModel,updates:UpdateController) {
     val playingRecord=m.currentRecord
     val playingTrack=playingRecord?.tracks?.getOrNull(m.trackIndex)
     val themeRecord=playingRecord?.let { r -> playingTrack?.let(r::forQueueTrack) ?: r }
@@ -145,13 +148,13 @@ fun RecordRoom(m:RoomModel) {
     MaterialTheme(colorScheme=darkColorScheme(background=Night,surface=Color(0xff251d27),onSurface=Ink,
         primary=accent,onPrimary=Night,primaryContainer=artworkTrackColor(accent),onPrimaryContainer=Ink,
         secondary=accent,tertiary=accent)) {
-        AdaptiveRoom(m) { RecordRoomContent(m,themeRecord,prepared) }
+        AdaptiveRoom(m) { RecordRoomContent(m,themeRecord,prepared,updates) }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalSharedTransitionApi::class)
 @Composable
-private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedFluid?) {
+private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedFluid?,updates:UpdateController) {
     val audio=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){ it?.let { uri->m.importAudio(uri) } }
     val offlineAudio=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){ it?.let { uri->m.importAudio(uri,downloaded=true) } }
     val playlistImport=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(m::importPlaylistFile) }
@@ -192,6 +195,18 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
     LaunchedEffect(homeEditing) { if(!homeEditing) { homePicker=false;homeMenu=null } }
     val editingHome = m.screen==Screen.HOME && homeEditing
     val context=androidx.compose.ui.platform.LocalContext.current
+    val releasePrefs=remember(context){context.getSharedPreferences("release_notes",0)}
+    val previousVersion=remember { releasePrefs.getString("seen_version",null) }
+    LaunchedEffect(Unit) {
+        val updated=runCatching {
+            @Suppress("DEPRECATION")
+            val info=context.packageManager.getPackageInfo(context.packageName,0)
+            info.lastUpdateTime>info.firstInstallTime
+        }.getOrDefault(false)
+        if(`in`.nishantapps.vesper.data.updates.shouldShowChangelog(previousVersion,BuildConfig.VERSION_NAME,updated,BuildConfig.DEBUG)) {
+            sheet="What's new"
+        } else releasePrefs.edit().putString("seen_version",BuildConfig.VERSION_NAME).apply()
+    }
     // Download progress is only useful if notifications are allowed; ask once, when useful.
     val notificationPermission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     if(m.hasActiveDownloads && android.os.Build.VERSION.SDK_INT>=33) {
@@ -337,6 +352,18 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
         editingHome && homePicker -> "widgets"
         editingHome && homeMenu!=null -> "layout"
         else -> null
+    }
+    // Collect progress inside the update sheet; only observe readiness here,
+    // to avoid recomposing the entire playback UI with every downloaded chunk.
+    val readyTag by produceState<String?>(null,updates) {
+        updates.state.collect { state -> value=(state as? AppUpdateState.Ready)?.update?.release?.tag }
+    }
+    LaunchedEffect(readyTag,activePopup,editingHome,storyTarget) {
+        val tag=readyTag ?: return@LaunchedEffect
+        if(activePopup=="sheet:Software update")updates.claimPrompt(tag)
+        else if(activePopup==null && !editingHome && storyTarget==null && updates.claimPrompt(tag)) {
+            sheet="Software update"
+        }
     }
     var lastPopup by remember { mutableStateOf<String?>(null) }
     var lastSong by remember { mutableStateOf<SongMenuTarget?>(null) }
@@ -490,7 +517,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                                     account={sheet="YouTube Music account"},
                                     customize={m.navigate(Screen.HOME);homeEditing=true},
                                     playback={sheet="Playback settings"},resetHome={confirmHomeReset=true},
-                                    background={sheet="Background"},openInsights={sheet="Insights"},playerAppearance={sheet="Player layout"},miniAppearance={sheet="Mini-player style"},lyricsAppearance={sheet="Lyrics appearance"},replayTour={tour.replay();m.navigate(Screen.HOME)},checkUpdates={sheet="Software update"},playerSettings={sheet="Player settings"},downloads={sheet="Downloads"})
+                                    background={sheet="Background"},openInsights={sheet="Insights"},playerAppearance={sheet="Player layout"},miniAppearance={sheet="Mini-player style"},lyricsAppearance={sheet="Lyrics appearance"},replayTour={tour.replay();m.navigate(Screen.HOME)},checkUpdates={sheet="Software update"},changelog={sheet="Changelog"},playerSettings={sheet="Player settings"},downloads={sheet="Downloads"})
                             }
                         }
                     }
@@ -728,7 +755,12 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                         PlaylistSort.entries.firstOrNull { it.label==label }?.let { playlistSort=it }
                         sheet=null
                     })
-                "sheet:Software update" -> UpdateOptions(active=sheet=="Software update"){sheet=null}
+                "sheet:Software update" -> UpdateOptions(updates,onChangelog={sheet="Changelog"}){sheet=null}
+                "sheet:Changelog" -> ChangelogContent {sheet=null}
+                "sheet:What's new" -> {
+                    LaunchedEffect(Unit) { releasePrefs.edit().putString("seen_version",BuildConfig.VERSION_NAME).apply() }
+                    ChangelogContent(previousVersion=previousVersion,automatic=true){sheet=null}
+                }
                 "sheet:Player layout" -> PlayerLayoutOptions(m) {sheet=null}
                 "sheet:Mini-player style" -> MiniPlayerStyleOptions(m) {sheet=null}
                 "sheet:Lyrics appearance" -> LyricsAppearanceOptions(m) {sheet=null}

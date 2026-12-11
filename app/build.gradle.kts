@@ -45,3 +45,25 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }
+
+
+// Share the canonical release notes between GitHub releases and the offline UI.
+abstract class BundleReleaseNotes : DefaultTask() {
+    @get:InputFile
+    abstract val changelog: RegularFileProperty
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+    @TaskAction
+    fun bundle() {
+        val dir=outputDir.get().asFile
+        dir.mkdirs()
+        changelog.get().asFile.copyTo(dir.resolve("CHANGELOG.md"),overwrite=true)
+    }
+}
+val bundleReleaseNotes=tasks.register<BundleReleaseNotes>("bundleReleaseNotes") {
+    changelog.set(rootProject.layout.projectDirectory.file("CHANGELOG.md"))
+    outputDir.set(layout.buildDirectory.dir("generated/releaseNotes/assets"))
+}
+androidComponents.onVariants { variant ->
+    variant.sources.assets?.addGeneratedSourceDirectory(bundleReleaseNotes,BundleReleaseNotes::outputDir)
+}

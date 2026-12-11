@@ -29,7 +29,7 @@ Current release candidate: **v0.1.0** · Android 8.0+ (API 26) · Kotlin / Jetpa
 
 The package name is `in.nishantapps.vesper`. Updates must be signed with the same release key. This package does not automatically migrate data from the previous application package.
 
-Check for updates from **Settings → About → Check for updates**. Vesper reads the latest stable release from [npmnishantsharma/vesper](https://github.com/npmnishantsharma/vesper/releases) and opens the release APK in your browser. Android manages installation.
+Vesper checks once at startup and downloads a newer stable release from [vespermusicapp/vesper](https://github.com/vespermusicapp/vesper/releases) into private app storage. It verifies the APK checksum, package, version and signing certificate before offering an Install update button. Android manages installation confirmation. Manual checks and release notes are available under **Settings → About**.
 
 ## Online music and lyrics
 

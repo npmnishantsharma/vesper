@@ -7,7 +7,7 @@ import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
-internal const val UPDATE_REPOSITORY="npmnishantsharma/vesper"
+internal const val UPDATE_REPOSITORY="vespermusicapp/vesper"
 internal const val UPDATE_RELEASES="https://github.com/$UPDATE_REPOSITORY/releases"
 private const val API="https://api.github.com/repos/$UPDATE_REPOSITORY/releases/latest"
 
@@ -109,4 +109,40 @@ internal suspend fun checkGitHubUpdate(installed:String):UpdateResult=withContex
         } finally { connection.disconnect() }
     } catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
     catch(_:Exception){UpdateResult.Failed("Couldn't connect to GitHub. Check your connection and try again.")}
+}
+
+/** Debug previews the newest published stable tag strictly older than this build.
+ * The app can still render bundled historical notes when the network is unavailable. */
+internal suspend fun previousPublishedRelease(installed:String):ReleaseNotes?=withContext(Dispatchers.IO) {
+    val version=AppVersion.parse(installed) ?: return@withContext null
+    try {
+        val connection=URL("https://api.github.com/repos/$UPDATE_REPOSITORY/releases?per_page=100").openConnection() as HttpURLConnection
+        try {
+            connection.instanceFollowRedirects=false
+            connection.connectTimeout=5000
+            connection.readTimeout=5000
+            connection.setRequestProperty("User-Agent","Vesper-Android")
+            connection.setRequestProperty("Accept","application/vnd.github+json")
+            if(connection.responseCode!=200)return@withContext null
+            val bytes=ByteArrayOutputStream()
+            connection.inputStream.use { input ->
+                val buffer=ByteArray(8192)
+                while(true) {
+                    val count=input.read(buffer)
+                    if(count<0)break
+                    if(bytes.size()+count>1024*1024)return@withContext null
+                    bytes.write(buffer,0,count)
+                }
+            }
+            val entries=org.json.JSONArray(bytes.toString("UTF-8"))
+            (0 until entries.length()).mapNotNull { index ->
+                val json=entries.optJSONObject(index) ?: return@mapNotNull null
+                val release=parseGitHubRelease(json) ?: return@mapNotNull null
+                val date=json.optString("published_at").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                if(release.version>=version)return@mapNotNull null
+                ReleaseNotes(release.tag,date.substringBefore('T'),noteSections(release.notes))
+            }.maxByOrNull { AppVersion.parse(it.tag)!! }
+        } finally { connection.disconnect() }
+    } catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
+    catch(_:Exception){null}
 }
