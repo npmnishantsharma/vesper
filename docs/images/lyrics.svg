@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="420" viewBox="0 0 400 420" role="img" aria-label="Every word matters">
+<title>Every word matters</title><defs>
+<linearGradient id="base" x2="1" y2="1"><stop stop-color="#17121e"/><stop offset="1" stop-color="#090a10"/></linearGradient>
+<radialGradient id="glow"><stop stop-color="#8f78ca" stop-opacity=".46"/><stop offset="1" stop-color="#8f78ca" stop-opacity="0"/></radialGradient>
+<linearGradient id="glass" x2="0" y2="1"><stop stop-color="#ffffff" stop-opacity=".17"/><stop offset="1" stop-color="#ffffff" stop-opacity=".025"/></linearGradient>
+<linearGradient id="art" x2="1" y2="1"><stop stop-color="#8f78ca"/><stop offset=".55" stop-color="#402440"/><stop offset="1" stop-color="#11101a"/></linearGradient>
+</defs><rect width="400" height="420" rx="24" fill="url(#base)"/>
+<ellipse cx="210" cy="154" rx="235" ry="194" fill="url(#glow)"/>
+<g>
+<rect x="47" y="36" width="306" height="270" rx="26" fill="url(#glass)" stroke="#dcd0ff" stroke-opacity=".36"/>
+<g fill="none" stroke-linecap="round">
+<path d="M75 87H235 M75 108H198" stroke="#d6c8ee" stroke-opacity=".25" stroke-width="8"/>
+<path d="M75 145H320 M75 165H281" stroke="#f5eaff" stroke-width="12"/>
+<path d="M75 197H247 M75 219H185" stroke="#d6c8ee" stroke-opacity=".45" stroke-width="8"/>
+<path d="M75 251H326" stroke="#ffffff" stroke-opacity=".14" stroke-width="4"/>
+<path d="M75 251H218" stroke="#c3aaff" stroke-width="4"/>
+</g><circle cx="218" cy="251" r="7" fill="#eee4ff"/>
+<g fill="#d2b9f5" opacity=".8">
+<rect x="79" y="272" width="4" height="13" rx="2"/><rect x="88" y="265" width="4" height="27" rx="2"/><rect x="97" y="269" width="4" height="19" rx="2"/><rect x="106" y="261" width="4" height="34" rx="2"/><rect x="115" y="270" width="4" height="17" rx="2"/>
+</g></g><g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+<text x="25" y="354" fill="#fff4f1" font-weight="650" font-size="25">Every word matters</text>
+<text x="25" y="382" fill="#c0b4c7" font-size="15">Synced lyrics · Personal style</text></g>
+<rect x=".5" y=".5" width="399" height="419" rx="24" fill="none" stroke="#fff" stroke-opacity=".13"/></svg>

@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="420" viewBox="0 0 400 420" role="img" aria-label="Your listening space">
+<title>Your listening space</title><defs>
+<linearGradient id="base" x2="1" y2="1"><stop stop-color="#17121e"/><stop offset="1" stop-color="#090a10"/></linearGradient>
+<radialGradient id="glow"><stop stop-color="#ce668b" stop-opacity=".46"/><stop offset="1" stop-color="#ce668b" stop-opacity="0"/></radialGradient>
+<linearGradient id="glass" x2="0" y2="1"><stop stop-color="#ffffff" stop-opacity=".17"/><stop offset="1" stop-color="#ffffff" stop-opacity=".025"/></linearGradient>
+<linearGradient id="art" x2="1" y2="1"><stop stop-color="#ce668b"/><stop offset=".55" stop-color="#402440"/><stop offset="1" stop-color="#11101a"/></linearGradient>
+</defs><rect width="400" height="420" rx="24" fill="url(#base)"/>
+<ellipse cx="210" cy="154" rx="235" ry="194" fill="url(#glow)"/>
+<g>
+<circle cx="220" cy="152" r="123" fill="#100e17" stroke="#e7a9bb" stroke-opacity=".5"/><circle cx="220" cy="152" r="50" fill="none" stroke="#dcc4dc" stroke-opacity=".16"/><circle cx="220" cy="152" r="59" fill="none" stroke="#dcc4dc" stroke-opacity=".16"/><circle cx="220" cy="152" r="68" fill="none" stroke="#dcc4dc" stroke-opacity=".16"/><circle cx="220" cy="152" r="77" fill="none" stroke="#dcc4dc" stroke-opacity=".16"/><circle cx="220" cy="152" r="86" fill="none" stroke="#dcc4dc" stroke-opacity=".16"/><circle cx="220" cy="152" r="95" fill="none" stroke="#dcc4dc" stroke-opacity=".16"/><circle cx="220" cy="152" r="104" fill="none" stroke="#dcc4dc" stroke-opacity=".16"/><circle cx="220" cy="152" r="113" fill="none" stroke="#dcc4dc" stroke-opacity=".16"/>
+<circle cx="220" cy="152" r="45" fill="url(#art)" stroke="#ecc0c8" stroke-opacity=".6"/>
+<circle cx="220" cy="152" r="5" fill="#f5ddd1"/>
+<rect x="42" y="63" width="150" height="150" rx="22" fill="url(#art)" stroke="#fbe0df" stroke-opacity=".5"/>
+<path d="M45 179 Q81 99 124 146 T192 107 V213 H45Z" fill="#ffbbab" opacity=".5"/>
+<path d="M45 197 Q89 144 130 177 T192 152 V213 H45Z" fill="#28192c" opacity=".85"/>
+<rect x="64" y="251" width="272" height="65" rx="32" fill="url(#glass)" stroke="#f8d8df" stroke-opacity=".4"/>
+<path d="M139 271 L119 283 L139 295Z M144 271V295" fill="#fae4e6" stroke="#fae4e6" stroke-width="2"/>
+<circle cx="200" cy="283" r="23" fill="#f7d8dd"/><path d="M194 271 L211 283 L194 295Z" fill="#221621"/>
+<path d="M261 271 L281 283 L261 295Z M256 271V295" fill="#fae4e6" stroke="#fae4e6" stroke-width="2"/>
+</g><g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+<text x="25" y="354" fill="#fff4f1" font-weight="650" font-size="25">Your listening space</text>
+<text x="25" y="382" fill="#c0b4c7" font-size="15">Liquid glass · Vinyl · Classic</text></g>
+<rect x=".5" y=".5" width="399" height="419" rx="24" fill="none" stroke="#fff" stroke-opacity=".13"/></svg>

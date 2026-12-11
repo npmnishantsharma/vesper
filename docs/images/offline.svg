@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="420" viewBox="0 0 400 420" role="img" aria-label="Take music with you">
+<title>Take music with you</title><defs>
+<linearGradient id="base" x2="1" y2="1"><stop stop-color="#17121e"/><stop offset="1" stop-color="#090a10"/></linearGradient>
+<radialGradient id="glow"><stop stop-color="#5a9e9d" stop-opacity=".46"/><stop offset="1" stop-color="#5a9e9d" stop-opacity="0"/></radialGradient>
+<linearGradient id="glass" x2="0" y2="1"><stop stop-color="#ffffff" stop-opacity=".17"/><stop offset="1" stop-color="#ffffff" stop-opacity=".025"/></linearGradient>
+<linearGradient id="art" x2="1" y2="1"><stop stop-color="#5a9e9d"/><stop offset=".55" stop-color="#402440"/><stop offset="1" stop-color="#11101a"/></linearGradient>
+</defs><rect width="400" height="420" rx="24" fill="url(#base)"/>
+<ellipse cx="210" cy="154" rx="235" ry="194" fill="url(#glow)"/>
+<g>
+<rect x="51" y="44" width="298" height="256" rx="26" fill="url(#glass)" stroke="#cef3eb" stroke-opacity=".35"/>
+<g font-family="system-ui, sans-serif" fill="#e8f8f4" font-size="13" font-weight="600">
+<text x="76" y="76">YOUR DOWNLOADS</text>
+</g>
+<g stroke="#fff" stroke-opacity=".16" fill="#b4e2d9" fill-opacity=".08">
+<rect x="72" y="93" width="256" height="53" rx="13"/><rect x="72" y="156" width="256" height="53" rx="13"/><rect x="72" y="219" width="256" height="53" rx="13"/>
+</g>
+<g fill="url(#art)"><rect x="83" y="103" width="33" height="33" rx="7"/><rect x="83" y="166" width="33" height="33" rx="7"/><rect x="83" y="229" width="33" height="33" rx="7"/></g>
+<g stroke="#e0f3ee" stroke-opacity=".7" stroke-width="5" stroke-linecap="round"><path d="M130 113H229 M130 176H211 M130 239H243"/></g>
+<g stroke="#acd5cc" stroke-opacity=".38" stroke-width="4" stroke-linecap="round"><path d="M130 126H192 M130 189H182 M130 252H203"/></g>
+<g fill="#b0e7d4"><circle cx="300" cy="119" r="13"/><circle cx="300" cy="182" r="13"/></g>
+<g stroke="#15382e" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M294 119l4 4 8-9 M294 182l4 4 8-9"/></g>
+<circle cx="300" cy="245" r="13" fill="none" stroke="#b0e7d4" stroke-opacity=".4" stroke-width="3"/><path d="M300 232 A13 13 0 0 1 312 250" fill="none" stroke="#b0e7d4" stroke-width="3" stroke-linecap="round"/>
+</g><g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+<text x="25" y="354" fill="#fff4f1" font-weight="650" font-size="25">Take music with you</text>
+<text x="25" y="382" fill="#c0b4c7" font-size="15">Offline saves · Quality controls</text></g>
+<rect x=".5" y=".5" width="399" height="419" rx="24" fill="none" stroke="#fff" stroke-opacity=".13"/></svg>
