@@ -17,18 +17,24 @@ import kotlinx.coroutines.sync.withPermit
 internal object CoverMemory {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val permits = Semaphore(3)
-    private val bitmaps = object : LruCache<String, ImageBitmap>(24 * 1024 * 1024) {
-        override fun sizeOf(key: String, value: ImageBitmap): Int =
+    private val bitmaps = object : LruCache<Key, ImageBitmap>(24 * 1024 * 1024) {
+        override fun sizeOf(key: Key, value: ImageBitmap): Int =
             (value.width.toLong() * value.height * 4).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     }
-    private val running = mutableMapOf<String, Deferred<ImageBitmap?>>()
+    private data class Key(val uri:String,val edge:Int)
+    private val running = mutableMapOf<Key, Deferred<ImageBitmap?>>()
     private val failures = LinkedHashMap<String, Long>()
 
-    fun peek(uri: String?): ImageBitmap? = uri?.let { bitmaps.get(it) }
+    fun peek(uri:String?,edge:Int=1024):ImageBitmap? {
+        if(uri==null)return null
+        return artworkSizeBuckets.asSequence().filter { it>=artworkSizeBucket(edge) }
+            .mapNotNull { bitmaps.get(Key(uri,it)) }.firstOrNull()
+    }
 
-    @Synchronized private fun request(context: Context, uri: String): Deferred<ImageBitmap?> {
-        peek(uri)?.let { return CompletableDeferred(it) }
-        running[uri]?.let { return it }
+    @Synchronized private fun request(context: Context, uri: String,edge:Int): Deferred<ImageBitmap?> {
+        val key=Key(uri,artworkSizeBucket(edge))
+        peek(uri,edge)?.let { return CompletableDeferred(it) }
+        running[key]?.let { return it }
         if (failures[uri]?.let { SystemClock.elapsedRealtime() - it < 30_000 } == true)
             return CompletableDeferred(null)
         val job = scope.async(start = CoroutineStart.LAZY) {
@@ -39,7 +45,7 @@ internal object CoverMemory {
                     openCoverStream(context, parsed)?.use { BitmapFactory.decodeStream(it, null, options) }
                     if (options.outWidth <= 0 || options.outHeight <= 0) null else {
                         var sample = 1
-                        while (maxOf(options.outWidth, options.outHeight) / sample > 1024) sample *= 2
+                        while (maxOf(options.outWidth, options.outHeight) / (sample*2) >= key.edge) sample *= 2
                         options.inJustDecodeBounds = false
                         options.inSampleSize = sample
                         openCoverStream(context, parsed)?.use { BitmapFactory.decodeStream(it, null, options)?.asImageBitmap() }
@@ -52,7 +58,7 @@ internal object CoverMemory {
                 }
             }
             synchronized(this@CoverMemory) {
-                if (result != null) { bitmaps.put(uri, result); failures.remove(uri) }
+                if (result != null) { bitmaps.put(key, result); failures.remove(uri) }
                 else {
                     logArtworkFailure("decode_or_fetch_failed", uri)
                     ErrorReporter.report("artwork", "decode_cover_failed")
@@ -62,12 +68,12 @@ internal object CoverMemory {
             }
             result
         }
-        running[uri] = job
-        job.invokeOnCompletion { synchronized(this) { if(running[uri] === job) running.remove(uri) } }
+        running[key] = job
+        job.invokeOnCompletion { synchronized(this) { if(running[key] === job) running.remove(key) } }
         job.start()
         return job
     }
 
-    suspend fun load(context: Context, uri: String?): ImageBitmap? =
-        if (uri == null) null else request(context.applicationContext, uri).await()
+    suspend fun load(context: Context, uri: String?,edge:Int=1024): ImageBitmap? =
+        if (uri == null) null else request(context.applicationContext, uri,edge).await()
 }

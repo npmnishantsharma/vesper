@@ -149,45 +149,57 @@ internal class DirectAudioCache(
 
     init { require(capacity > 0) }
 
-    @Synchronized
+    private val requestLocks=Array(16){Any()}
+    private var generation=0L
+
     fun resolve(videoId: String,quality:AudioQuality=AudioQuality.HIGH): RemoteAudioStream {
         if (!videoId.matches(Regex("[A-Za-z0-9_-]{11}"))) {
             throw RemoteAudioUnavailable("Invalid track ID.")
         }
-        val revision = provider.sessionRevision
-        if (revision != accountRevision) {
-            cache.clear()
-            accountRevision = revision
-        }
         val key=videoId to quality
-        cache[key]?.takeIf { it.deadline > nowMillis() }?.let { return it.stream }
-        cache.remove(key)
-        val result = provider.resolveAudio(videoId,quality)
-        if (revision != provider.sessionRevision) {
-            throw RemoteAudioUnavailable("Account changed. Retry playback.")
+        val lock=requestLocks[(key.hashCode() and Int.MAX_VALUE)%requestLocks.size]
+        return synchronized(lock) {
+            val revision=provider.sessionRevision
+            val epoch=synchronized(this) {
+                if(revision!=accountRevision) {
+                    cache.clear()
+                    accountRevision=revision
+                    generation++
+                }
+                cache[key]?.takeIf { it.deadline>nowMillis() }?.let { return it.stream }
+                cache.remove(key)
+                generation
+            }
+            val result=provider.resolveAudio(videoId,quality)
+            if(revision!=provider.sessionRevision)
+                throw RemoteAudioUnavailable("Account changed. Retry playback.")
+            if(!isSupportedStream(result))
+                throw RemoteAudioUnavailable("The audio URL did not pass the player's safety checks.")
+            val stream=result.copy(headers=safeMediaHeaders(result.headers))
+            val ttl=(stream.ttlSeconds.coerceIn(0L,1800L)-30L).coerceAtLeast(0L)
+            synchronized(this) {
+                if(revision!=provider.sessionRevision)
+                    throw RemoteAudioUnavailable("Account changed. Retry playback.")
+                if(ttl>0 && generation==epoch && accountRevision==revision) {
+                    cache[key]=Entry(stream,nowMillis()+ttl*1000L)
+                    while(cache.size>capacity)cache.remove(cache.keys.first())
+                }
+            }
+            stream
         }
-        if (!isSupportedStream(result)) {
-            throw RemoteAudioUnavailable("The audio URL did not pass the player's safety checks.")
-        }
-        val stream = result.copy(headers = safeMediaHeaders(result.headers))
-        val ttl = (stream.ttlSeconds.coerceIn(0L, 1800L) - 30L).coerceAtLeast(0L)
-        if (ttl > 0) {
-            cache[key] = Entry(stream, nowMillis() + ttl * 1000L)
-            while (cache.size > capacity) cache.remove(cache.keys.first())
-        }
-        return stream
     }
 
-    @Synchronized
-    fun invalidate() {
+    @Synchronized fun invalidate() {
+        generation++
         cache.clear()
-        accountRevision = provider.sessionRevision
+        accountRevision=provider.sessionRevision
     }
 
-    @Synchronized
-    fun invalidate(videoId: String) {
+    @Synchronized fun invalidate(videoId:String) {
+        generation++
         cache.keys.removeAll { it.first==videoId }
     }
+
 }
 
 private val trustedMediaOrigins = Regex("^https://(?:music|www)\\.youtube\\.com/?$")

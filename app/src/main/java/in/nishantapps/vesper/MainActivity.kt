@@ -382,6 +382,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
     val density = LocalDensity.current
     val dragInset = with(density) { HomeEditFrameInset.toPx() }
     val dragRect = dragOverlay?.bounds?.let { Rect(it.left+dragInset,it.top,it.right-dragInset,it.bottom) }
+    val fullRefraction=m.backgroundPreferences.fullRefraction
     val lensEffect = rememberGlassRefraction(
         navBounds?.takeIf { navLens }?.translate(-feedOrigin),
         miniBounds?.takeIf { miniLens }?.translate(-feedOrigin),
@@ -390,7 +391,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
         addWidgetBounds?.takeIf { editLens }?.translate(-feedOrigin),
         doneBounds?.takeIf { editLens }?.translate(-feedOrigin),
         modalBounds?.takeIf { modalLens }?.translate(-feedOrigin),
-        m.backgroundPreferences.fullRefraction && (headerLens || navLens || miniLens || editLens || modalLens || dragRect != null),
+        fullRefraction && (headerLens || navLens || miniLens || editLens || modalLens || dragRect != null),
         miniCornerRadius=effectiveMiniStyle.radius.dp
     )
     Box(Modifier.fillMaxSize()) {
@@ -406,7 +407,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
                         val pressed = event.changes.any { it.pressed }
-                        if (pressed != interacting || event.changes.any { it.position != it.previousPosition }) {
+                        if (pressed != interacting) {
                             interacting = pressed
                             activityTick++
                             navIdle = false
@@ -416,7 +417,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
             } finally { interacting = false }
         }) {
         SharedTransitionLayout(Modifier.fillMaxSize().then(if(modalLens) Modifier.clearAndSetSemantics {} else Modifier)
-            .onGloballyPositioned { feedOrigin = it.positionInRoot() }
+            .onGloballyPositioned { if(fullRefraction)feedOrigin = it.positionInRoot() }
             .then(if(lensEffect != null) Modifier.graphicsLayer { renderEffect = lensEffect } else Modifier)) {
             Box(Modifier.fillMaxSize()) {
             AppBackground(themeRecord,m.playing,m.youtubeAccountRevision,prepared,m.backgroundPreferences,

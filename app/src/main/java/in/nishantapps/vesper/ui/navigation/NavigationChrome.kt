@@ -169,7 +169,7 @@ internal fun MiniPlayer(m:RoomModel,r:Record,backdropBlurred:Boolean,artHandoff:
             }
         },onBounds) { motion,seekBounds ->
             MiniPlayerSurface(style,r.forQueueTrack(t),t.title,t.artist ?: t.queueOrigin(r).artist,
-                m.playing || m.buffering, (m.position.toFloat()/m.duration.coerceAtLeast(1L)).coerceIn(0f,1f),
+                m.playing || m.buffering, if(style==MiniPlayerStyle.ARTWORK) (m.position.toFloat()/m.duration.coerceAtLeast(1L)).coerceIn(0f,1f) else 0f,
                 modifier=motion.tourTarget(TourTarget.MINI),backdropBlurred=backdropBlurred,onOpen=m::showPlayer,
                 onToggle=m::toggle,onPrevious=m::previous,onNext=m::next,
                 trackId=t.id,onSeek=if(m.duration>0)m::seek else null,onSeekBounds=seekBounds,artHandoff=artHandoff,metadataHandoff=metadataHandoff)

@@ -113,6 +113,7 @@ private class RemoteMediaSource(
         val worker = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         scope = worker
         worker.launch {
+            val started=SystemClock.elapsedRealtime()
             val result = runCatching {
                 if(item.mediaMetadata.extras?.getString("vesper.scope") != playbackScope(context))
                     throw RemoteAudioUnavailable("The music account changed. Select the song again.")
@@ -120,6 +121,7 @@ private class RemoteMediaSource(
                     ?: throw RemoteAudioUnavailable("Invalid track ID.")
                 runInterruptible { cache.resolve(id,quality) }
             }
+            debugPlayback("transport_resolve_ms="+(SystemClock.elapsedRealtime()-started))
             handler.post {
                 if (token != generation) return@post
                 try {

@@ -40,6 +40,7 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
@@ -119,15 +120,21 @@ fun Cover(record:Record,modifier:Modifier=Modifier, description:String?=null, sc
     }
     val context=LocalContext.current
     val uri=record.artUri?.takeIf { it.isNotBlank() }
-    key(uri) {
-        val cached = remember(uri) { CoverMemory.peek(uri) }
-        val display by produceState(CoverDisplay(cached, uri != null && cached == null), uri) {
+    BoxWithConstraints(modifier,contentAlignment=Alignment.Center) {
+        val edge=with(LocalDensity.current) {
+            artworkSizeBucket(maxOf(maxWidth.value,maxHeight.value).let {
+                if(it.isFinite()) (it*density).toInt() else 512
+            })
+        }
+        key(uri,edge) {
+        val cached = remember(uri,edge) { CoverMemory.peek(uri,edge) }
+        val display by produceState(CoverDisplay(cached, uri != null && cached == null), uri,edge) {
             if (cached == null && uri != null) {
-                value = CoverDisplay(CoverMemory.load(context, uri), false)
+                value = CoverDisplay(CoverMemory.load(context, uri,edge), false)
             }
         }
         // Cached artwork is immediate. Only pending requests animate.
-        Box(modifier, contentAlignment=Alignment.Center) {
+        Box(Modifier.matchParentSize(), contentAlignment=Alignment.Center) {
             Crossfade(targetState=display, modifier=Modifier.matchParentSize(),
                 animationSpec=tween(260), label="artwork reveal") { state ->
                 if (state.image != null) {
@@ -141,6 +148,7 @@ fun Cover(record:Record,modifier:Modifier=Modifier, description:String?=null, sc
                     }
                 }
             }
+        }
         }
     }
 }

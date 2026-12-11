@@ -89,4 +89,32 @@ class DirectAudioCacheTest {
         cache.resolve(id)
         assertEquals(4,provider.calls)
     }
+
+    @Test fun cachedTrackDoesNotWaitForUnrelatedNetworkRequest() {
+        val entered=java.util.concurrent.CountDownLatch(1)
+        val release=java.util.concurrent.CountDownLatch(1)
+        val pool=java.util.concurrent.Executors.newFixedThreadPool(2)
+        val quality=com.metrolist.innertubex.extraction.AudioQuality.HIGH
+        val other=(0..9).map{"lmnopqrst"+it+"v"}.first {
+            ((it to quality).hashCode() and Int.MAX_VALUE)%16 !=
+                ((id to quality).hashCode() and Int.MAX_VALUE)%16
+        }
+        val provider=object:DirectAudioProvider {
+            override val sessionRevision=1L
+            override fun resolveAudio(videoId:String):RemoteAudioStream {
+                if(videoId==other){entered.countDown();check(release.await(5,java.util.concurrent.TimeUnit.SECONDS))}
+                return RemoteAudioStream(url,120L)
+            }
+        }
+        val cache=DirectAudioCache(provider,{0L})
+        cache.resolve(id)
+        try {
+            val pending=pool.submit<RemoteAudioStream>{cache.resolve(other)}
+            assertTrue(entered.await(3,java.util.concurrent.TimeUnit.SECONDS))
+            val hit=pool.submit<RemoteAudioStream>{cache.resolve(id)}
+            assertEquals(url,hit.get(2,java.util.concurrent.TimeUnit.SECONDS).url)
+            release.countDown()
+            assertEquals(url,pending.get(3,java.util.concurrent.TimeUnit.SECONDS).url)
+        } finally {release.countDown();pool.shutdownNow()}
+    }
 }

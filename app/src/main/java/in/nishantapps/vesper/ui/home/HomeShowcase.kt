@@ -187,11 +187,12 @@ internal fun HomeScreen(m: RoomModel, state: LazyListState, about: () -> Unit, b
         HomeLoadingSkeleton(topClearance,bottomClearance,options.compact)
         return
     }
-    val sections = homeSections(m)
-    val byKey = sections.associateBy { it.homeKey() }
-    val keys = sections.map { it.homeKey() }
-    val ordered = options.ordered(keys)
-    val visible = ordered.filterNot { it in options.hidden }.mapNotNull(byKey::get)
+    val sections by remember(m) { derivedStateOf { homeSections(m) } }
+    val byKey=remember(sections){sections.associateBy { it.homeKey() }}
+    val keys=remember(sections){sections.map { it.homeKey() }}
+    val visible=remember(sections,options) {
+        options.ordered(keys).filterNot { it in options.hidden }.mapNotNull(byKey::get)
+    }
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     var restored by remember(viewport) { mutableStateOf(false) }
     LaunchedEffect(viewport, m.homeSnapshotReady, visible.isNotEmpty()) {
