@@ -5,7 +5,7 @@
 **Your music. Your atmosphere. Your way.**
 
 [![Download Vesper](https://img.shields.io/badge/Download-Android_APK-D98DA5?style=for-the-badge&logo=android&logoColor=white)](https://github.com/vespermusicapp/vesper/releases/latest)
-[![Latest release](https://img.shields.io/github/v/release/vespermusicapp/vesper?style=for-the-badge&color=8C73B1&label=Release)](https://github.com/vespermusicapp/vesper/releases)
+[![Latest release](https://img.shields.io/github/v/release/vespermusicapp/vesper?style=for-the-badge&color=8C73B1)](https://github.com/vespermusicapp/vesper/releases)
 [![License](https://img.shields.io/badge/License-GPL--3.0-755A91?style=for-the-badge)](LICENSE)
 
 [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white)](https://github.com/vespermusicapp/vesper/releases)
