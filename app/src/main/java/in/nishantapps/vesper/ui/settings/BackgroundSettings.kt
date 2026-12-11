@@ -56,6 +56,13 @@ internal fun BackgroundSettings(initial:BackgroundPreferences,pigment:FluidPigme
                 Icon(RecordIcons.Settings,null,tint=Accent,modifier=Modifier.size(18.dp))
             }
         }
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Full glass refraction",color=Ink,fontSize=15.sp)
+                Text("Original live backdrop blur and lens. Higher GPU usage.",color=Muted,fontSize=12.sp)
+            }
+            Switch(draft.fullRefraction,{draft=draft.copy(fullRefraction=it)})
+        }
         Text("Color preview",color=Muted,fontSize=11.sp)
         Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
             BackgroundMode.entries.forEach { mode ->

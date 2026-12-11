@@ -20,6 +20,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.Dispatchers
@@ -45,27 +49,16 @@ private fun albumTones(record: Record, bottom: Color? = null): AlbumTones {
 }
 
 /** Sample the lower part of the actual square cover crop, including imported artwork. */
-private fun sampleCoverBottom(context: Context, record: Record): Color? = runCatching {
-    fun decode(options: BitmapFactory.Options) = when {
-        record.art != 0 -> BitmapFactory.decodeResource(context.resources, record.art, options)
-        record.artUri != null -> openCoverStream(context, Uri.parse(record.artUri))?.use {
-            BitmapFactory.decodeStream(it, null, options)
-        }
-        else -> null
-    }
-    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    decode(options)
-    if (options.outWidth <= 0 || options.outHeight <= 0) return@runCatching null
-    var sample = 1
-    while (maxOf(options.outWidth, options.outHeight) / sample > 192) sample *= 2
-    options.inJustDecodeBounds = false
-    options.inSampleSize = sample
-    val bitmap = decode(options) ?: return@runCatching null
-    try {
+private suspend fun sampleCoverBottom(context: Context, record: Record): Color? = runCatching {
+    val image=if(record.art!=0) BitmapFactory.decodeResource(context.resources,record.art)?.asImageBitmap()
+        else CoverMemory.load(context,record.artUri)
+    val bitmap=image ?: return@runCatching null
+    run {
         val side = minOf(bitmap.width, bitmap.height)
         val left = (bitmap.width - side) / 2
         val top = (bitmap.height - side) / 2
         val yStart = top + (side * .78f).toInt()
+        val pixels=bitmap.toPixelMap(startX=left,startY=yStart,width=side,height=top+side-yStart)
         val stride = (side / 64).coerceAtLeast(1)
         var red = 0L
         var green = 0L
@@ -73,7 +66,7 @@ private fun sampleCoverBottom(context: Context, record: Record): Color? = runCat
         var count = 0L
         for (y in yStart until top + side step stride) {
             for (x in left until left + side step stride) {
-                val pixel = bitmap.getPixel(x, y)
+                val pixel = pixels[x-left,y-yStart].toArgb()
                 if ((pixel ushr 24) < 128) continue
                 red += (pixel shr 16) and 255
                 green += (pixel shr 8) and 255
@@ -86,10 +79,8 @@ private fun sampleCoverBottom(context: Context, record: Record): Color? = runCat
             green = green.toFloat() / count / 255f,
             blue = blue.toFloat() / count / 255f
         )
-    } finally {
-        bitmap.recycle()
     }
-}.getOrNull()
+}.onFailure { if(it is kotlinx.coroutines.CancellationException)throw it }.getOrNull()
 
 @Composable
 fun AlbumBackdrop(record: Record, sharedArtwork: Modifier = Modifier, transparentBody: Boolean = false) {

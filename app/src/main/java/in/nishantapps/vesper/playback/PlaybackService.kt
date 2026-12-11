@@ -311,6 +311,12 @@ class PlaybackService : MediaSessionService() {
                     else -> "unknown"
                 })
             }
+            override fun onPlayWhenReadyChanged(playWhenReady:Boolean,reason:Int) {
+                debugPlayback("play_when_ready_${playWhenReady}_reason_$reason")
+            }
+            override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason:Int) {
+                debugPlayback("playback_suppression_$playbackSuppressionReason")
+            }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 debugPlayback("is_playing_" + isPlaying)
             }

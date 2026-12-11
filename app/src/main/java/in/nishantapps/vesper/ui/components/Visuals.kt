@@ -17,6 +17,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -58,14 +59,14 @@ fun Modifier.glass(radius: Int = 26, strength: Float = 1f): Modifier {
     val shape = RoundedCornerShape(radius.dp)
     return this.clip(shape)
         .background(Brush.linearGradient(listOf(Color.White.copy(alpha=.09f*strength),Color.White.copy(alpha=.025f*strength),Color.White.copy(alpha=.06f*strength))))
-        .drawWithContent {
-            drawContent()
+        .drawWithCache {
             val corner=radius.dp.toPx()
-            // Thin, directional curved highlights keep the glyph on a separate sharp layer.
-            drawRoundRect(
-                Brush.verticalGradient(listOf(Color.White.copy(alpha=.22f*strength),Color.Transparent,Color.White.copy(alpha=.11f*strength))),
-                cornerRadius=CornerRadius(corner,corner),style=Stroke(.75.dp.toPx())
-            )
+            val rim=Brush.verticalGradient(listOf(Color.White.copy(alpha=.22f*strength),Color.Transparent,Color.White.copy(alpha=.11f*strength)))
+            val stroke=Stroke(.75.dp.toPx())
+            onDrawWithContent {
+                drawContent()
+                drawRoundRect(rim,cornerRadius=CornerRadius(corner,corner),style=stroke)
+            }
         }
         .border(1.dp,Brush.verticalGradient(listOf(Color.White.copy(alpha=.20f*strength),Color.White.copy(alpha=.045f*strength),Color.White.copy(alpha=.095f*strength))),shape)
 }
@@ -73,7 +74,7 @@ fun Modifier.glass(radius: Int = 26, strength: Float = 1f): Modifier {
 /** Same neutral glass rim as album controls, over a readability scrim. */
 internal fun Modifier.frostedChrome(radius: Int, backdropBlurred: Boolean): Modifier =
     this.clip(RoundedCornerShape(radius.dp))
-        .background(Night.copy(alpha = if (backdropBlurred) .40f else .84f))
+        .background(Night.copy(alpha = if (backdropBlurred) .40f else .72f))
         .glass(radius, .82f)
 
 @Composable

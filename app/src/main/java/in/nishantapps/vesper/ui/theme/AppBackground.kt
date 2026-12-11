@@ -24,7 +24,7 @@ internal data class StaticBackground(val colors:List<Color>,val angle:Int)
 
 @Composable
 internal fun AppBackground(record:Record?,active:Boolean,revision:Long,prepared:PreparedFluid?,
-    preferences:BackgroundPreferences,motionEnabled:Boolean,modifier:Modifier=Modifier) {
+    preferences:BackgroundPreferences,motionEnabled:Boolean,modifier:Modifier=Modifier,busy:Boolean=false) {
     val static=!preferences.mode.fluid
     val visibility=remember { MutableTransitionState(static) }
     visibility.targetState=static
@@ -35,7 +35,7 @@ internal fun AppBackground(record:Record?,active:Boolean,revision:Long,prepared:
     SideEffect { if(static)lastStatic=target }
     Box(modifier) {
         InkFluidBackground(record,active,revision,Modifier.fillMaxSize(),motionEnabled,prepared,
-            darkAmount=dark,renderingEnabled=!visibility.currentState || !visibility.targetState)
+            darkAmount=dark,renderingEnabled=!visibility.currentState || !visibility.targetState,busy=busy)
         AnimatedVisibility(visibility,Modifier.fillMaxSize(),enter=fadeIn(tween(650)),exit=fadeOut(tween(650))) {
             Crossfade(target,animationSpec=tween(1200),label="background palette") { value ->
                 BackgroundPalette(value.colors,value.angle,Modifier.fillMaxSize())

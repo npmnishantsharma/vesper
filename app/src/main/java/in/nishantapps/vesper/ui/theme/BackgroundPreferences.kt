@@ -22,10 +22,11 @@ internal data class BackgroundPreferences(
     val mode:BackgroundMode=BackgroundMode.LIQUID,
     val solid:Int=0xff252333.toInt(),
     val gradient:List<Int> = listOf(0xff34435b.toInt(),0xff241c35.toInt(),0xff101016.toInt()),
-    val angle:Int=135
+    val angle:Int=135,
+    val fullRefraction:Boolean=false
 ) {
     fun encode():String=JSONObject().put("mode",mode.name).put("solid",solid)
-        .put("gradient",JSONArray(gradient)).put("angle",angle).toString()
+        .put("gradient",JSONArray(gradient)).put("angle",angle).put("full_refraction",fullRefraction).toString()
     companion object {
         fun decode(raw:String?):BackgroundPreferences {
             val defaults=BackgroundPreferences()
@@ -38,7 +39,7 @@ internal data class BackgroundPreferences(
                     (array.opt(it) as? Number)?.toInt()?.or(0xff000000.toInt())
                 }
                 BackgroundPreferences(mode,doc.optInt("solid",defaults.solid) or 0xff000000.toInt(),
-                    gradient.takeIf { it.size>=2 } ?: defaults.gradient,doc.optInt("angle",defaults.angle).coerceIn(0,360))
+                    gradient.takeIf { it.size>=2 } ?: defaults.gradient,doc.optInt("angle",defaults.angle).coerceIn(0,360),doc.optBoolean("full_refraction",false))
             }.getOrDefault(defaults)
         }
     }

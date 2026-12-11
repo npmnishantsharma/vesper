@@ -112,6 +112,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        room.setUiVisible(true)
+    }
+    override fun onStop() {
+        room.setUiVisible(false)
+        super.onStop()
+    }
+
     private fun hideStatusBar() {
         WindowCompat.getInsetsController(window, window.decorView).apply {
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -381,7 +390,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
         addWidgetBounds?.takeIf { editLens }?.translate(-feedOrigin),
         doneBounds?.takeIf { editLens }?.translate(-feedOrigin),
         modalBounds?.takeIf { modalLens }?.translate(-feedOrigin),
-        headerLens || navLens || miniLens || editLens || modalLens || dragRect != null,
+        m.backgroundPreferences.fullRefraction && (headerLens || navLens || miniLens || editLens || modalLens || dragRect != null),
         miniCornerRadius=effectiveMiniStyle.radius.dp
     )
     Box(Modifier.fillMaxSize()) {
@@ -411,7 +420,7 @@ private fun RecordRoomContent(m:RoomModel,themeRecord:Record?,prepared:PreparedF
             .then(if(lensEffect != null) Modifier.graphicsLayer { renderEffect = lensEffect } else Modifier)) {
             Box(Modifier.fillMaxSize()) {
             AppBackground(themeRecord,m.playing,m.youtubeAccountRevision,prepared,m.backgroundPreferences,
-                motionEnabled=m.motionBackground,modifier=Modifier.fillMaxSize())
+                motionEnabled=m.motionBackground,busy=scrolling || interacting,modifier=Modifier.fillMaxSize())
             AnimatedContent(targetState=m.screen,modifier=Modifier.fillMaxSize(),transitionSpec={
                 if (initialState==Screen.LOADING && targetState==Screen.ALBUM) {
                     fadeIn(tween(630)) togetherWith fadeOut(tween(420,delayMillis=80))

@@ -47,6 +47,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
@@ -1671,6 +1672,11 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         hideIdleNavigation=value
         prefs.edit().putBoolean("hide_idle_navigation",value).apply()
     }
+    private var uiVisible by mutableStateOf(false)
+    internal fun setUiVisible(visible:Boolean) {
+        uiVisible=visible
+        if(visible)sync()
+    }
     var screen by mutableStateOf(Screen.HOME); private set
     var selected by mutableStateOf<Record?>(null); private set
     private val historyStore=ListeningHistory(app)
@@ -2217,8 +2223,13 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         },app.mainExecutor)
         viewModelScope.launch {
             while(true) {
+                // Controller events handle paused state, queue and errors.
+                // Park the clock entirely when there is no visible moving player.
+                snapshotFlow { uiVisible && (playing || buffering) }.first { it }
                 delay(180)
-                sync()
+                if(uiVisible && (playing || buffering)) {
+                    controller?.let { position=it.currentPosition.coerceAtLeast(0) }
+                }
             }
         }
     }
@@ -2229,7 +2240,9 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
             if(id!=null)return
             dismissingPlayback=false
         }
-        if(id != null) (currentRecord?.takeIf { r -> r.tracks.any { it.id == id } }
+        if(id != null) (currentRecord?.takeIf { r ->
+            r.tracks.getOrNull(c.currentMediaItemIndex)?.id==id || r.tracks.getOrNull(trackIndex)?.id==id || r.tracks.any { it.id == id }
+        }
             ?: records.firstOrNull { r -> r.tracks.any { it.id == id } }
             ?: lastPlayback.read()?.record?.takeIf { r -> r.tracks.any { it.id == id } })?.let { r ->
             if (currentRecord?.id != r.id) currentRecord = r
