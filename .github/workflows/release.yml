@@ -40,9 +40,16 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - name: Set up Android SDK command-line tools
+        uses: android-actions/setup-android@v3
+
       - name: Install required Android SDK packages
         run: |
-          sdkmanager "platforms;android-37" "build-tools;36.0.0"
+          set -euo pipefail
+          sdkmanager --version
+          sdkmanager "platforms;android-37.0" "build-tools;36.0.0"
+          test -f "$ANDROID_HOME/platforms/android-37.0/android.jar"
+          test -x "$ANDROID_HOME/build-tools/36.0.0/apksigner"
 
       - name: Run unit tests and assemble release
         run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease
