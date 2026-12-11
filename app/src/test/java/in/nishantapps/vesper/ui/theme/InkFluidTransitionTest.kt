@@ -15,6 +15,7 @@ class InkFluidTransitionTest {
     @Test fun songChangePreservesVisibleFrameAndMixesWithoutBlackout() {
         val fluid = InkFluid(24,40)
         fluid.change(warm)
+        fluid.finishTransition()
         repeat(20) { fluid.advance(.04f,.3f) }
         val before = fluid.pixels()
         fluid.change(cool)
@@ -32,6 +33,7 @@ class InkFluidTransitionTest {
     @Test fun rapidSongChangesContinueFromCurrentMixedFluid() {
         val fluid = InkFluid(24,40)
         fluid.change(warm)
+        fluid.finishTransition()
         fluid.change(cool)
         repeat(22) { fluid.advance(.04f,.5f) }
         val mixed = fluid.pixels()
@@ -47,6 +49,7 @@ class InkFluidTransitionTest {
         val control = InkFluid(24,40)
         val switching = InkFluid(24,40)
         control.change(warm); switching.change(warm)
+        control.finishTransition(); switching.finishTransition()
         repeat(30) { control.advance(.04f,.4f); switching.advance(.04f,.4f) }
         switching.change(cool)
         repeat(100) {
@@ -72,6 +75,7 @@ class InkFluidTransitionTest {
     @Test fun reducedMotionFinishesDirectlyAndExplicitClearStillWorks() {
         val fluid = InkFluid(24,40)
         fluid.change(warm)
+        fluid.finishTransition()
         fluid.change(cool)
         fluid.finishTransition()
         assertFalse(fluid.transitioning)
@@ -79,5 +83,56 @@ class InkFluidTransitionTest {
         fluid.change(null)
         fluid.finishTransition()
         assertTrue(fluid.pixels().all { it == 0xff000000.toInt() })
+    }
+
+    @Test fun firstSongMixesOutOfBlackInsteadOfAppearing() {
+        val fluid=InkFluid(24,40)
+        val black=0xff000000.toInt()
+        assertTrue(fluid.pixels().all { it==black })
+        fluid.change(warm)
+        assertTrue(fluid.transitioning)
+        assertTrue(fluid.pixels().all { it==black })
+        repeat(35) { fluid.advance(.04f,.3f) }
+        val middle=fluid.pixels()
+        assertTrue(middle.any { red(it)>0 })
+        assertTrue(middle.map(::red).distinct().size>5)
+        assertTrue(fluid.transitioning)
+        repeat(90) { fluid.advance(.04f,.3f) }
+        assertFalse(fluid.transitioning)
+        assertTrue(fluid.pixels().all { red(it)>0 })
+    }
+
+    @Test fun dismissalMixesBackToBlackAndNewSongStartsFromBlack() {
+        val fluid=InkFluid(24,40)
+        fluid.change(warm); fluid.finishTransition()
+        val before=fluid.pixels()
+        fluid.change(null)
+        assertArrayEquals(before,fluid.pixels())
+        repeat(30) { fluid.advance(.04f,0f) }
+        assertTrue(fluid.transitioning)
+        assertTrue(fluid.pixels().any { red(it)>0 })
+        assertTrue(fluid.pixels().map(::red).average()<before.map(::red).average())
+        repeat(50) { fluid.advance(.04f,0f) }
+        assertFalse(fluid.transitioning)
+        assertTrue(fluid.pixels().all { it==0xff000000.toInt() })
+        fluid.change(cool)
+        assertTrue(fluid.transitioning)
+        assertTrue(fluid.pixels().all { it==0xff000000.toInt() })
+    }
+
+    @Test fun interruptingEitherBlackTransitionNeverJumps() {
+        val fluid=InkFluid(24,40)
+        fluid.change(warm)
+        repeat(27) { fluid.advance(.04f,.3f) }
+        val appearing=fluid.pixels()
+        fluid.change(null)
+        assertArrayEquals(appearing,fluid.pixels())
+        repeat(19) { fluid.advance(.04f,0f) }
+        val dissolving=fluid.pixels()
+        fluid.change(cool)
+        assertArrayEquals(dissolving,fluid.pixels())
+        repeat(120) { fluid.advance(.04f,.2f) }
+        assertFalse(fluid.transitioning)
+        assertTrue(fluid.pixels().all { red(it)==0 && blue(it)>0 })
     }
 }

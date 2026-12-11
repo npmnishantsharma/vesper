@@ -106,9 +106,23 @@ internal class InkFluid(private val w: Int = 80, private val h: Int = 144) {
     private var fade = 1f
     private var current: FluidPigment? = null
     private var initialized = false
+    private var mixingWithBlack = false
+    // Broad overlapping waves make black-to-color and color-to-black mixes
+    // spread unevenly through the field, instead of uniformly fading a bitmap.
+    // Precomputed once; no trigonometry in the per-frame pixel loop.
+    private val revealVariation = FloatArray(w*h) { i ->
+        val x=(i%w).toFloat()/(w-1)
+        val y=(i/w).toFloat()/(h-1)
+        .12f*sin(x*6.283f+y*4.2f) + .10f*cos(y*8.1f-x*3.6f)
+    }
     private fun mix(a: Float,b: Float,t: Float) = a+(b-a)*t
     // Blend starts immediately and eases gently without a delayed bloom.
     private fun blendWeight(): Float = fade*.7f + fade*fade*(3f-2f*fade)*.3f
+    private fun localBlendWeight(pixel:Int,amount:Float):Float =
+        if(mixingWithBlack) (amount+revealVariation[pixel]*4f*amount*(1f-amount)).coerceIn(0f,1f)
+        else amount
+    private fun blackBoundary():Boolean =
+        base.all { it==0f } || incomingBase.all { it==0f }
 
     companion object {
         const val MIX_SECONDS = 4.5f
@@ -166,19 +180,19 @@ internal class InkFluid(private val w: Int = 80, private val h: Int = 144) {
         if (transitioning) {
             val amount = blendWeight()
             for (i in dye.indices) {
-                dye[i] = mix(dye[i],incoming[i],amount)
-                base[i] = mix(base[i],incomingBase[i],amount)
+                val weight=localBlendWeight(i/3,amount)
+                dye[i] = mix(dye[i],incoming[i],weight)
+                base[i] = mix(base[i],incomingBase[i],weight)
             }
         }
         current = pigment
         initialized = true
         if (seed == null) incomingBase.fill(0f) else seed.copyInto(incomingBase)
         incomingBase.copyInto(incoming)
-        fade = if (hadPigment) 0f else 1f
-        if (!hadPigment) {
-            incoming.copyInto(dye)
-            incomingBase.copyInto(base)
-        }
+        // Treat an empty field as real black pigment, including a first-ever
+        // song and a new song after dismissing the entire queue.
+        fade = if (hadPigment || pigment!=null) 0f else 1f
+        mixingWithBlack=blackBoundary()
         // Keep fieldTime, velocity and beat envelope unchanged.
     }
 
@@ -250,9 +264,10 @@ internal class InkFluid(private val w: Int = 80, private val h: Int = 144) {
     private fun fillPixels(output:IntArray):IntArray {
         val amount = blendWeight()
         for(i in output.indices) {
+            val weight=localBlendWeight(i,amount)
             fun channel(k:Int): Int {
                 val j=i*3+k
-                val value=if(transitioning) mix(dye[j],incoming[j],amount) else dye[j]
+                val value=if(transitioning) mix(dye[j],incoming[j],weight) else dye[j]
                 return (value*255f).toInt().coerceIn(0,255)
             }
             output[i]=0xff000000.toInt() or (channel(0) shl 16) or (channel(1) shl 8) or channel(2)
@@ -269,7 +284,7 @@ internal class InkFluid(private val w: Int = 80, private val h: Int = 144) {
         snapshot.dye.copyInto(dye); snapshot.base.copyInto(base)
         snapshot.incoming.copyInto(incoming); snapshot.incomingBase.copyInto(incomingBase)
         fieldTime=snapshot.time; drive=snapshot.drive; driftX=snapshot.driftX; driftY=snapshot.driftY
-        fade=snapshot.fade; current=snapshot.pigment; initialized=true
+        fade=snapshot.fade; current=snapshot.pigment; initialized=true; mixingWithBlack=blackBoundary()
         return true
     }
 
@@ -308,7 +323,7 @@ internal fun rememberPreparedFluid(record: Record?, revision: Long): PreparedFlu
         } else CoverMemory.load(context, record.artUri)
         val next = saved ?: artwork?.let { withContext(Dispatchers.Default) { extractFluidPigment(it) } }
         // Keep rendering the existing fluid while preparing the incoming color field.
-        val chosen = next ?: if (value == null) {
+        val chosen = next ?: if (value?.key != key) {
             val colors = record.colors.take(18).map { it.toArgb() }.ifEmpty { listOf(0xff252126.toInt()) }.toIntArray()
             FluidPigment(colors,IntArray(144) { colors[it * colors.size / 144] })
         } else null
@@ -331,7 +346,7 @@ internal fun InkFluidBackground(record: Record?, active: Boolean, revision: Long
     val context=LocalContext.current.applicationContext
     val scope=remember(revision) { playbackScope(context) }
     val key=fluidArtworkKey(record,revision)
-    val currentPigment by rememberUpdatedState(prepared?.takeIf { it.scope==scope })
+    val currentPigment by rememberUpdatedState(prepared?.takeIf { it.scope==scope && it.key==key })
     val requestedKey by rememberUpdatedState(key)
     val playing by rememberUpdatedState(active)
     val currentDark by rememberUpdatedState(darkAmount)
@@ -462,8 +477,7 @@ internal fun InkFluidBackground(record: Record?, active: Boolean, revision: Long
             previousKey=targetKey
         }
     }
-    Box(modifier.background(Brush.verticalGradient(listOf(Color(0xff30242e),Color(0xff19151e),Color.Black)
-        .map { Color(darkLiquidColor(it.toArgb(),darkAmount)) }))) {
+    Box(modifier.background(Color.Black)) {
         Canvas(Modifier.fillMaxSize()) {
             frame?.let { drawImage(it,dstSize=IntSize(size.width.toInt().coerceAtLeast(1),size.height.toInt().coerceAtLeast(1)),
                 filterQuality=FilterQuality.Medium) }

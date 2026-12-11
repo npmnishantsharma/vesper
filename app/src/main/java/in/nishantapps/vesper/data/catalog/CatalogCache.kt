@@ -32,7 +32,10 @@ internal class CatalogCache<K, V>(
     }
 
     @Synchronized private fun task(key: K, force: Boolean, loader: suspend () -> V): Deferred<V> {
-        running[key]?.let { return it }
+        // An awaiting caller can resume just before the completed job's cleanup
+        // callback runs. Do not mistake a completed request for in-flight work,
+        // especially for an explicit forced refresh.
+        running[key]?.let { if(!it.isCompleted)return it else running.remove(key) }
         if (!force) peek(key)?.takeIf { it.fresh }?.let { return CompletableDeferred(it.value) }
         val epoch = generation
         val job = scope.async(Dispatchers.IO, start = CoroutineStart.LAZY) {
